@@ -14,6 +14,67 @@ window.__ModuleLoader__.load({
 
     /** Where the reusable voice-session id is remembered between page loads. */
     const SESSION_KEY = 'dsh.voice-global.session'
+    /** Where the call preferences are remembered between page loads. */
+    const SETTINGS_KEY = 'dsh.voice-global.settings'
+    /**
+     * Call preferences owned by this plugin. Defaults mirror the speech plugin's
+     * shipped values, so an untouched install behaves exactly like the profile
+     * it was installed into; the page lets each of them be overridden.
+     */
+    const DEFAULT_SETTINGS = {
+      hotkey: 'Alt+V',
+      sessionTitle: '语音频道',
+      volume: 1,
+      silenceMs: 900,
+      threshold: 0.012,
+      minSpeechMs: 200,
+      maxChars: 600,
+    }
+
+    /**
+     * Read the saved call preferences.
+     * @returns {object} settings merged over the defaults.
+     */
+    function loadSettings() {
+      try {
+        const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
+        return { ...DEFAULT_SETTINGS, ...(stored && typeof stored === 'object' ? stored : {}) }
+      } catch {
+        return { ...DEFAULT_SETTINGS }
+      }
+    }
+
+    /**
+     * Persist a partial settings change.
+     * @param {object} patch - fields to replace.
+     * @returns {object} the merged settings.
+     */
+    function saveSettings(patch) {
+      const next = { ...loadSettings(), ...patch }
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next))
+      return next
+    }
+
+    /**
+     * Match a keydown event against a `Modifier+Key` shortcut string.
+     * @param {KeyboardEvent} event - browser key event.
+     * @param {string} spec - shortcut such as `Alt+V` or `Meta+Shift+V`.
+     * @returns {boolean} whether the event matches.
+     */
+    function matchesHotkey(event, spec) {
+      const parts = String(spec || '').split('+').map(part => part.trim().toLowerCase()).filter(Boolean)
+      if (parts.length < 2) return false
+      const key = parts[parts.length - 1]
+      const needAlt = parts.includes('alt')
+      const needCtrl = parts.includes('ctrl') || parts.includes('control')
+      const needMeta = parts.includes('meta') || parts.includes('cmd')
+      const needShift = parts.includes('shift')
+      if (needAlt !== event.altKey) return false
+      if (needCtrl !== event.ctrlKey) return false
+      if (needMeta !== event.metaKey) return false
+      if (needShift !== event.shiftKey) return false
+      return event.key.toLowerCase() === key
+    }
     /** Preferred UI language; the dock is a single short label per state. */
     const ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
     const t = (zh, en) => (ZH ? zh : en)
@@ -316,18 +377,34 @@ window.__ModuleLoader__.load({
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
         this.update({ phase: 'starting', error: null, userText: '', assistantText: '' })
+        let stage = 'speech'
         try {
           const speech = this.speech()
           if (speech === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
+          stage = 'catalog'
           this.catalog = unwrap(await speech.catalog(new AbortController().signal))
-          this.speaker = new Speaker(Number(localStorage.getItem('dsh.voice-global.volume') ?? '1') || 1)
+          this.settings = loadSettings()
+          this.speaker = new Speaker(Number(this.settings.volume) || 1)
+          stage = 'session'
           await this.openSession()
+          stage = 'microphone'
           await this.openMicrophone()
           this.update({ phase: 'listening' })
         } catch (error) {
-          this.update({ phase: 'error', error: error instanceof Error ? error.message : String(error) })
+          this.report(stage, error)
           await this.stop(true)
         }
+      }
+
+      /**
+       * Publish a stage-tagged failure and keep the detail in the console.
+       * @param {string} stage - pipeline stage that failed.
+       * @param {unknown} error - thrown value.
+       */
+      report(stage, error) {
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        console.error(`[voice-global] ${stage} failed`, error)
+        this.update({ phase: 'error', error: `${stage} · ${detail}` })
       }
 
       /**
@@ -347,6 +424,7 @@ window.__ModuleLoader__.load({
           this.processor = null
         }
         if (this.source !== null) { try { this.source.disconnect() } catch { /* detached */ } this.source = null }
+        if (this.sink != null) { try { this.sink.disconnect() } catch { /* detached */ } this.sink = null }
         this.speaker?.dispose()
         this.speaker = null
         if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
@@ -380,7 +458,7 @@ window.__ModuleLoader__.load({
           await reference.ready
           this.reference = reference
           localStorage.setItem(SESSION_KEY, id)
-          try { await reference.binding.session.rename(t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
+          try { await reference.binding.session.rename(this.settings?.sessionTitle || t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
         }
         this.binding = this.reference.binding
         this.update({ sessionId: id })
@@ -401,8 +479,14 @@ window.__ModuleLoader__.load({
         const processor = context.createScriptProcessor(2048, 1, 1)
         this.processor = processor
         processor.onaudioprocess = event => { this.onFrame(event.inputBuffer.getChannelData(0), context.sampleRate) }
+        // The processor must be pulled by the destination, but routing the
+        // microphone back to the speakers would echo: sink it through silence.
+        const sink = context.createGain()
+        sink.gain.value = 0
+        this.sink = sink
         this.source.connect(processor)
-        processor.connect(context.destination)
+        processor.connect(sink)
+        sink.connect(context.destination)
       }
 
       /**
@@ -412,10 +496,11 @@ window.__ModuleLoader__.load({
        */
       onFrame(frame, rate) {
         const catalog = this.catalog ?? {}
-        const threshold = Number(catalog.threshold ?? 0.012)
-        const silenceMs = Number(catalog.silenceMs ?? 900)
+        const settings = this.settings ?? loadSettings()
+        const threshold = Number(settings.threshold ?? catalog.threshold ?? 0.012)
+        const silenceMs = Number(settings.silenceMs ?? catalog.silenceMs ?? 900)
         const maxUtteranceMs = Number(catalog.maxUtteranceMs ?? 60000)
-        const minSpeechMs = Number(catalog.minSpeechMs ?? 0)
+        const minSpeechMs = Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0)
         const frameMs = (frame.length / rate) * 1000
         const level = loudness(frame)
         const loud = level > threshold
@@ -568,7 +653,8 @@ window.__ModuleLoader__.load({
 
       /** Drain every complete sentence from the pending buffer. */
       flushSentences(flush) {
-        const maxChars = Number(this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
+        const settings = this.settings ?? loadSettings()
+        const maxChars = Number(settings.maxChars ?? this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
         const { sentences, rest } = splitSentences(this.pending, flush, maxChars)
         this.pending = rest
         for (const sentence of sentences) void this.speak(sentence)
@@ -614,7 +700,7 @@ window.__ModuleLoader__.load({
       setVolume(volume) {
         const clamped = Math.max(0, Math.min(1, volume))
         if (this.speaker !== null) this.speaker.volume = clamped
-        localStorage.setItem('dsh.voice-global.volume', String(clamped))
+        this.settings = saveSettings({ volume: clamped })
         this.update({})
       }
     }
@@ -652,7 +738,7 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           const unsubscribe = channel.subscribe(() => force(value => value + 1))
           const onKey = event => {
-            if (!(event.altKey && !event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== 'v') return
+            if (!matchesHotkey(event, loadSettings().hotkey)) return
             if (channel.getSnapshot().phase === 'idle') void channel.start()
             else void channel.stop()
           }
@@ -691,6 +777,12 @@ window.__ModuleLoader__.load({
                 onClick: () => setOpen(value => !value),
                 style: styles.ghost,
               }, open ? '▾' : '▴'),
+              state.phase === 'error' ? h('button', {
+                type: 'button',
+                title: t('重试', 'Retry'),
+                onClick: () => { setOpen(true); void channel.start() },
+                style: styles.ghost,
+              }, '↻') : null,
               h('button', {
                 type: 'button',
                 title: t('挂断（⌥V）', 'Hang up (⌥V)'),
@@ -715,7 +807,7 @@ window.__ModuleLoader__.load({
                 h('span', { style: styles.role }, t('音量', 'Volume')),
                 h('input', {
                   type: 'range', min: 0, max: 1, step: 0.05,
-                  defaultValue: localStorage.getItem('dsh.voice-global.volume') ?? '1',
+                  defaultValue: String(loadSettings().volume ?? 1),
                   onChange: event => channel.setVolume(Number(event.target.value)),
                   style: styles.slider,
                 }),
@@ -783,17 +875,143 @@ window.__ModuleLoader__.load({
       text: { flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflow: 'auto' },
       error: { color: '#c0392b' },
       slider: { flex: 1 },
+
+      // Settings page
+      page: { display: 'grid', gap: 10, maxWidth: 560, padding: '4px 0 16px' },
+      h3: { margin: 0, fontSize: 15 },
+      hint: { margin: 0, opacity: 0.65, fontSize: 12, lineHeight: 1.5 },
+      statusBox: {
+        display: 'grid', gap: 4, padding: 10, borderRadius: 10,
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
+        background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.06))',
+      },
+      statusLine: { display: 'flex', gap: 8, alignItems: 'baseline' },
+      field: { display: 'grid', gap: 4 },
+      fieldLabel: { fontSize: 12, opacity: 0.7, minWidth: 96 },
+      input: {
+        padding: '6px 8px', borderRadius: 8, fontSize: 13,
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.16))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'inherit',
+      },
+      actions: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 },
+      primary: {
+        padding: '6px 14px', borderRadius: 8, cursor: 'pointer', fontSize: 13,
+        border: '1px solid transparent', background: '#2f6fed', color: '#fff',
+      },
+    }
+
+    /**
+     * Settings page for the call preferences this plugin owns.
+     * @param {any} ctx - client plugin context.
+     * @returns {Function} React component.
+     */
+    function makeSettingsPage(ctx) {
+      return function VoiceGlobalSettings() {
+        const [draft, setDraft] = React.useState(() => loadSettings())
+        const [status, setStatus] = React.useState(null)
+        const [note, setNote] = React.useState('')
+
+        React.useEffect(() => {
+          let cancelled = false
+          const speech = ctx.remote && ctx.remote.voiceSpeech
+          if (!speech) { setStatus({ available: false }); return }
+          void (async () => {
+            try {
+              const catalog = unwrap(await speech.catalog(new AbortController().signal))
+              if (!cancelled) setStatus({ available: true, catalog })
+            } catch (error) {
+              if (!cancelled) setStatus({ available: false, error: String(error?.message ?? error) })
+            }
+          })()
+          return () => { cancelled = true }
+        }, [])
+
+        const field = (label, key, options) => h('label', { style: styles.field },
+          h('span', { style: styles.fieldLabel }, label),
+          h('input', {
+            ...options,
+            value: draft[key],
+            onChange: event => setDraft({ ...draft, [key]: options.type === 'number' ? Number(event.target.value) : event.target.value }),
+            style: styles.input,
+          }),
+        )
+
+        const save = () => {
+          setDraft(saveSettings(draft))
+          setNote(t('已保存', 'Saved'))
+          setTimeout(() => setNote(''), 1600)
+        }
+
+        return h('div', { style: styles.page },
+          h('h3', { style: styles.h3 }, t('语音频道', 'Voice channel')),
+          h('p', { style: styles.hint },
+            t('这些是通话侧参数，保存在本机浏览器里；厂商、音色和凭据属于语音服务，仍在「设置 → 语音通话」里改。',
+              'Call-side preferences stored in this browser. Provider, voice and credentials belong to the speech plugin under Settings → Voice call.')),
+
+          h('div', { style: styles.statusBox },
+            h('div', { style: styles.statusLine },
+              h('span', { style: styles.fieldLabel }, t('语音服务', 'Speech service')),
+              h('span', { style: styles.text }, status === null
+                ? t('检查中…', 'Checking…')
+                : status.available
+                  ? t('可用', 'Available')
+                  : t('不可用', 'Unavailable')),
+            ),
+            status?.available && status.catalog
+              ? h('div', null,
+                h('div', { style: styles.statusLine },
+                  h('span', { style: styles.fieldLabel }, t('识别 / 合成', 'ASR / TTS')),
+                  h('span', { style: styles.text }, `${status.catalog.asrProvider ?? '—'} / ${status.catalog.ttsProvider ?? '—'}`),
+                ),
+                h('div', { style: styles.statusLine },
+                  h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
+                  h('span', { style: styles.text }, status.catalog.voice?.speaker ?? '—'),
+                ),
+                h('div', { style: styles.statusLine },
+                  h('span', { style: styles.fieldLabel }, t('合成采样率', 'Sample rate')),
+                  h('span', { style: styles.text }, `${status.catalog.sampleRate ?? '—'} Hz`),
+                ),
+              )
+              : status?.error ? h('div', { style: styles.error }, status.error) : null,
+          ),
+
+          field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
+          field(t('会话名', 'Session title'), 'sessionTitle', { type: 'text' }),
+          field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
+          field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
+          field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
+          field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
+          field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
+
+          h('div', { style: styles.actions },
+            h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
+            h('button', {
+              type: 'button',
+              onClick: () => setDraft(saveSettings(DEFAULT_SETTINGS)),
+              style: styles.ghost,
+            }, t('恢复默认', 'Restore defaults')),
+            note ? h('span', { style: styles.hint }, note) : null,
+          ),
+        )
+      }
     }
 
     return {
       inject: ['slots', 'sessions', 'remote'],
       apply(ctx) {
         const Dock = makeDock(ctx)
+        const SettingsPage = makeSettingsPage(ctx)
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'voice-global',
           order: 40,
         }, Dock))
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'voice-global',
+          order: 30,
+          label: () => t('语音频道', 'Voice channel'),
+        }, SettingsPage))
       },
     }
   },
