@@ -1,0 +1,800 @@
+/**
+ * Browser half of dsh-voice-global.
+ *
+ * A frame-level floating dock that owns a *dedicated* voice session, so a
+ * conversation can start from any screen without touching the session the user
+ * is working in. Speech recognition and synthesis come from the speech plugin
+ * that is already mounted in the profile (`ctx.remote.voiceSpeech`).
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-voice-global',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    /** Where the reusable voice-session id is remembered between page loads. */
+    const SESSION_KEY = 'dsh.voice-global.session'
+    /** Preferred UI language; the dock is a single short label per state. */
+    const ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
+    const t = (zh, en) => (ZH ? zh : en)
+
+    /** Hard cap for one synthesis request, lowered by the provider catalog. */
+    const DEFAULT_MAX_TEXT = 600
+    /** How much audio before the detected onset is kept, in milliseconds. */
+    const PREROLL_MS = 320
+
+    // ---------------------------------------------------------------- helpers
+
+    /**
+     * Decode canonical base64 into bytes.
+     * @param {string} value - base64 payload.
+     * @returns {Uint8Array} decoded bytes.
+     */
+    function bytesOf(value) {
+      const binary = atob(value)
+      const out = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i)
+      return out
+    }
+
+    /**
+     * Encode bytes as canonical base64, chunked to stay clear of argument limits.
+     * @param {Uint8Array} bytes - source bytes.
+     * @returns {string} base64 payload.
+     */
+    function base64Of(bytes) {
+      let binary = ''
+      const step = 0x8000
+      for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step))
+      }
+      return btoa(binary)
+    }
+
+    /**
+     * Convert signed 16-bit PCM to normalized floats.
+     * @param {Uint8Array} bytes - little-endian PCM16 bytes.
+     * @returns {Float32Array} samples in [-1, 1].
+     */
+    function floatOfPcm16(bytes) {
+      const count = bytes.length >> 1
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const out = new Float32Array(count)
+      for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true) / 0x8000
+      return out
+    }
+
+    /**
+     * Resample mono float samples with linear interpolation.
+     * @param {Float32Array} input - source samples.
+     * @param {number} from - source sample rate in Hz.
+     * @param {number} to - target sample rate in Hz.
+     * @returns {Float32Array} resampled samples.
+     */
+    function resample(input, from, to) {
+      if (from === to || input.length === 0) return input
+      const ratio = from / to
+      const length = Math.max(1, Math.round(input.length / ratio))
+      const out = new Float32Array(length)
+      for (let i = 0; i < length; i += 1) {
+        const position = i * ratio
+        const left = Math.floor(position)
+        const right = Math.min(input.length - 1, left + 1)
+        const weight = position - left
+        out[i] = input[left] * (1 - weight) + input[right] * weight
+      }
+      return out
+    }
+
+    /**
+     * Encode mono float samples as a 16 kHz PCM16 WAV, base64.
+     * @param {Float32Array} samples - audio at any rate.
+     * @param {number} rate - sample rate of `samples`.
+     * @returns {string} canonical base64 WAV.
+     */
+    function wavOf(samples, rate) {
+      const pcm = resample(samples, rate, 16000)
+      const bytes = new Uint8Array(44 + pcm.length * 2)
+      const view = new DataView(bytes.buffer)
+      const ascii = (offset, text) => {
+        for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i))
+      }
+      ascii(0, 'RIFF')
+      view.setUint32(4, 36 + pcm.length * 2, true)
+      ascii(8, 'WAVE')
+      ascii(12, 'fmt ')
+      view.setUint32(16, 16, true)
+      view.setUint16(20, 1, true)
+      view.setUint16(22, 1, true)
+      view.setUint32(24, 16000, true)
+      view.setUint32(28, 32000, true)
+      view.setUint16(32, 2, true)
+      view.setUint16(34, 16, true)
+      ascii(36, 'data')
+      view.setUint32(40, pcm.length * 2, true)
+      for (let i = 0; i < pcm.length; i += 1) {
+        const clamped = Math.max(-1, Math.min(1, pcm[i]))
+        view.setInt16(44 + i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true)
+      }
+      return base64Of(bytes)
+    }
+
+    /**
+     * Root-mean-square loudness of one analysis frame.
+     * @param {Float32Array} frame - time-domain samples.
+     * @returns {number} normalized loudness.
+     */
+    function loudness(frame) {
+      let sum = 0
+      for (let i = 0; i < frame.length; i += 1) sum += frame[i] * frame[i]
+      return Math.sqrt(sum / frame.length)
+    }
+
+    /**
+     * Accept either a bare value or a Remote result envelope.
+     * @param {unknown} value - service return value.
+     * @returns {unknown} the unwrapped value.
+     */
+    function unwrap(value) {
+      if (value && typeof value === 'object' && 'ok' in value) {
+        if (!value.ok) throw new Error(`voice-global: ${String(value.error?.code ?? 'remote failure')}`)
+        return value.value
+      }
+      return value
+    }
+
+    /**
+     * Split streamed text into speakable sentences, keeping the remainder.
+     * @param {string} buffer - accumulated text.
+     * @param {boolean} flush - whether to emit trailing text without a terminator.
+     * @param {number} maxChars - longest single synthesis request.
+     * @returns {{ sentences: string[], rest: string }} split result.
+     */
+    function splitSentences(buffer, flush, maxChars) {
+      const sentences = []
+      let rest = buffer
+      const terminator = /[。！？!?；;\n]/
+      for (;;) {
+        const text = rest
+        if (text.trim().length === 0) {
+          rest = flush ? '' : rest
+          if (flush) return { sentences, rest: '' }
+          return { sentences, rest }
+        }
+        let cut = -1
+        for (let i = 0; i < text.length; i += 1) {
+          if (terminator.test(text[i])) { cut = i + 1; break }
+          if (i + 1 >= maxChars) { cut = i + 1; break }
+        }
+        if (cut < 0) {
+          if (!flush) return { sentences, rest }
+          const tail = text.trim()
+          if (tail) sentences.push(tail)
+          return { sentences, rest: '' }
+        }
+        const piece = text.slice(0, cut).trim()
+        if (piece) sentences.push(piece)
+        rest = text.slice(cut)
+        if (rest.trim().length === 0 && !flush) return { sentences, rest }
+      }
+    }
+
+    // --------------------------------------------------------------- playback
+
+    /** Queued PCM player; one instance per active call. */
+    class Speaker {
+      constructor(volume) {
+        this.volume = volume
+        this.context = null
+        this.cursor = 0
+        this.sources = new Set()
+      }
+
+      /** @returns {AudioContext} a running context, created on first use. */
+      contextOf() {
+        if (this.context === null || this.context.state === 'closed') {
+          this.context = new AudioContext()
+        }
+        if (this.context.state === 'suspended') void this.context.resume()
+        return this.context
+      }
+
+      /**
+       * Append one base64 PCM16 chunk to the playback queue.
+       * @param {string} audio - base64 PCM16 mono audio.
+       * @param {number} rate - sample rate of the chunk.
+       */
+      append(audio, rate) {
+        const samples = floatOfPcm16(bytesOf(audio))
+        if (samples.length === 0) return
+        const context = this.contextOf()
+        const buffer = context.createBuffer(1, samples.length, rate)
+        buffer.copyToChannel(samples, 0)
+        const source = context.createBufferSource()
+        source.buffer = buffer
+        const gain = context.createGain()
+        gain.gain.value = this.volume
+        source.connect(gain)
+        gain.connect(context.destination)
+        const start = Math.max(context.currentTime + 0.06, this.cursor)
+        source.start(start)
+        this.cursor = start + buffer.duration
+        this.sources.add(source)
+        source.onended = () => { this.sources.delete(source) }
+      }
+
+      /** @returns {boolean} whether audio is still queued or playing. */
+      get playing() {
+        return this.sources.size > 0
+      }
+
+      /** Drop everything queued, for barge-in or hang-up. */
+      stop() {
+        for (const source of this.sources) {
+          try { source.stop() } catch { /* already ended */ }
+        }
+        this.sources.clear()
+        this.cursor = 0
+      }
+
+      /** Release the audio context. */
+      dispose() {
+        this.stop()
+        if (this.context !== null && this.context.state !== 'closed') void this.context.close()
+        this.context = null
+      }
+    }
+
+    // ------------------------------------------------------------------- call
+
+    /** One live voice conversation: microphone, speech, and dedicated session. */
+    class VoiceChannel {
+      constructor(ctx) {
+        this.ctx = ctx
+        this.state = {
+          phase: 'idle',
+          level: 0,
+          userText: '',
+          assistantText: '',
+          error: null,
+          sessionId: null,
+        }
+        this.listeners = new Set()
+        this.reference = null
+        this.binding = null
+        this.unsubscribeWindow = null
+        this.stream = null
+        this.processor = null
+        this.source = null
+        this.analyser = null
+        this.catalog = null
+        this.speaker = null
+        this.speechTail = Promise.resolve()
+        this.awaiting = false
+        this.replyText = ''
+        this.pending = ''
+        this.recording = false
+        this.utterance = []
+        this.preroll = []
+        this.silentMs = 0
+        this.voicedMs = 0
+        this.elapsedMs = 0
+        this.watchdog = null
+      }
+
+      /**
+       * Subscribe to dock state changes.
+       * @param {() => void} listener - invalidation callback.
+       * @returns {() => void} unsubscribe.
+       */
+      subscribe(listener) {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+      }
+
+      /** @returns {object} the current immutable state. */
+      getSnapshot() {
+        return this.state
+      }
+
+      /**
+       * Publish a partial state update.
+       * @param {object} patch - fields to replace.
+       */
+      update(patch) {
+        this.state = { ...this.state, ...patch }
+        for (const listener of this.listeners) listener()
+      }
+
+      /** @returns {any} the speech service namespace, when the profile has one. */
+      speech() {
+        const remote = this.ctx.remote
+        return remote && remote.voiceSpeech ? remote.voiceSpeech : null
+      }
+
+      /** Start a call: open the session, then the microphone. */
+      async start() {
+        if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
+        this.update({ phase: 'starting', error: null, userText: '', assistantText: '' })
+        try {
+          const speech = this.speech()
+          if (speech === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
+          this.catalog = unwrap(await speech.catalog(new AbortController().signal))
+          this.speaker = new Speaker(Number(localStorage.getItem('dsh.voice-global.volume') ?? '1') || 1)
+          await this.openSession()
+          await this.openMicrophone()
+          this.update({ phase: 'listening' })
+        } catch (error) {
+          this.update({ phase: 'error', error: error instanceof Error ? error.message : String(error) })
+          await this.stop(true)
+        }
+      }
+
+      /**
+       * End the call and release every resource.
+       * @param {boolean} keepState - keep the current error/labels instead of resetting.
+       */
+      async stop(keepState) {
+        this.recording = false
+        this.utterance = []
+        this.preroll = []
+        if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
+        this.stream?.getTracks().forEach(track => track.stop())
+        this.stream = null
+        if (this.processor !== null) {
+          this.processor.onaudioprocess = null
+          try { this.processor.disconnect() } catch { /* detached */ }
+          this.processor = null
+        }
+        if (this.source !== null) { try { this.source.disconnect() } catch { /* detached */ } this.source = null }
+        this.speaker?.dispose()
+        this.speaker = null
+        if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
+        if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
+        this.binding = null
+        this.awaiting = false
+        this.replyText = ''
+        this.pending = ''
+        if (keepState) return
+        this.update({ phase: 'idle', level: 0, error: null })
+      }
+
+      /** Create or reopen the dedicated voice session and watch its replies. */
+      async openSession() {
+        const sessions = this.ctx.sessions
+        const stored = localStorage.getItem(SESSION_KEY)
+        let id = null
+        if (stored) {
+          try {
+            const reference = sessions.retain(stored, { source: 'voice-global' })
+            await reference.ready
+            this.reference = reference
+            id = stored
+          } catch {
+            this.reference = null
+          }
+        }
+        if (id === null) {
+          id = await sessions.create({})
+          const reference = sessions.retain(id, { source: 'voice-global' })
+          await reference.ready
+          this.reference = reference
+          localStorage.setItem(SESSION_KEY, id)
+          try { await reference.binding.session.rename(t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
+        }
+        this.binding = this.reference.binding
+        this.update({ sessionId: id })
+        this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
+      }
+
+      /** Open the microphone and start the utterance state machine. */
+      async openMicrophone() {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        })
+        this.stream = stream
+        const context = this.speaker.contextOf()
+        this.source = context.createMediaStreamSource(stream)
+        this.analyser = context.createAnalyser()
+        this.analyser.fftSize = 1024
+        this.source.connect(this.analyser)
+        const processor = context.createScriptProcessor(2048, 1, 1)
+        this.processor = processor
+        processor.onaudioprocess = event => { this.onFrame(event.inputBuffer.getChannelData(0), context.sampleRate) }
+        this.source.connect(processor)
+        processor.connect(context.destination)
+      }
+
+      /**
+       * Classify one analysis frame and drive recording or barge-in.
+       * @param {Float32Array} frame - time-domain samples.
+       * @param {number} rate - context sample rate in Hz.
+       */
+      onFrame(frame, rate) {
+        const catalog = this.catalog ?? {}
+        const threshold = Number(catalog.threshold ?? 0.012)
+        const silenceMs = Number(catalog.silenceMs ?? 900)
+        const maxUtteranceMs = Number(catalog.maxUtteranceMs ?? 60000)
+        const minSpeechMs = Number(catalog.minSpeechMs ?? 0)
+        const frameMs = (frame.length / rate) * 1000
+        const level = loudness(frame)
+        const loud = level > threshold
+
+        if (!this.recording && level > 0.002) this.update({ level: Math.min(1, level * 14) })
+
+        if (this.recording) {
+          this.utterance.push(new Float32Array(frame))
+          this.elapsedMs += frameMs
+          if (loud) this.silentMs = 0
+          else this.silentMs += frameMs
+          if (this.elapsedMs >= maxUtteranceMs || this.silentMs >= silenceMs) this.finishUtterance()
+          return
+        }
+
+        // Not recording: watch for the onset of speech, which also barges in.
+        this.preroll.push(new Float32Array(frame))
+        const keep = Math.ceil(PREROLL_MS / frameMs)
+        if (this.preroll.length > keep) this.preroll.shift()
+
+        if (loud) {
+          this.voicedMs += frameMs
+        } else {
+          this.voicedMs = 0
+        }
+        const needed = this.speaker?.playing ? Math.max(minSpeechMs, 120) : Math.max(minSpeechMs, 60)
+        if (this.voicedMs < needed) return
+
+        if (this.speaker?.playing) this.speaker.stop()
+        this.beginUtterance()
+      }
+
+      /** Promote the pre-roll buffer into a fresh utterance. */
+      beginUtterance() {
+        this.recording = true
+        this.utterance = this.preroll.slice()
+        this.preroll = []
+        this.silentMs = 0
+        this.voicedMs = 0
+        this.elapsedMs = 0
+        this.update({ phase: 'listening' })
+      }
+
+      /** Close the current utterance and send it for recognition. */
+      finishUtterance() {
+        if (!this.recording) return
+        this.recording = false
+        this.voicedMs = 0
+        const frames = this.utterance
+        this.utterance = []
+        if (frames.length === 0) return
+        let total = 0
+        for (const frame of frames) total += frame.length
+        const context = this.speaker?.contextOf()
+        const rate = context ? context.sampleRate : 48000
+        const samples = new Float32Array(total)
+        let offset = 0
+        for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
+        const wavBase64 = wavOf(samples, rate)
+        void this.recognize(wavBase64)
+      }
+
+      /**
+       * Transcribe one utterance and submit it to the voice session.
+       * @param {string} wavBase64 - canonical base64 16 kHz WAV.
+       */
+      async recognize(wavBase64) {
+        const speech = this.speech()
+        if (speech === null || this.binding === null) return
+        this.update({ phase: 'thinking' })
+        try {
+          const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
+          const text = String(result?.text ?? '').trim()
+          if (text === '') { this.update({ phase: 'listening' }); return }
+          this.update({ userText: text, assistantText: '' })
+          this.awaiting = true
+          this.replyText = ''
+          this.pending = ''
+          await this.binding.session.prompt([{ type: 'text', text }], 'queue')
+          this.armWatchdog()
+        } catch (error) {
+          this.awaiting = false
+          this.update({ phase: 'listening', error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+
+      /** Fail the current turn if the reply never arrives. */
+      armWatchdog() {
+        if (this.watchdog !== null) clearTimeout(this.watchdog)
+        this.watchdog = setTimeout(() => {
+          if (!this.awaiting) return
+          this.awaiting = false
+          this.update({ phase: 'listening', error: t('回复超时', 'Reply timed out') })
+        }, 120000)
+      }
+
+      /** Fold one event-window publication into speakable text. */
+      onEventWindow() {
+        if (this.binding === null) return
+        const snapshot = this.binding.eventSource.getSnapshot()
+        const change = snapshot.change
+        if (!change) return
+        if (change.kind === 'append') this.consume(change.entries)
+        else if (change.kind === 'settle-assistant' && change.entry) this.consume([change.entry], true)
+        else if (change.kind === 'replace') this.consume(change.entries)
+      }
+
+      /**
+       * Read assistant text out of newly arrived entries.
+       * @param {readonly object[]} entries - event-window entries.
+       * @param {boolean} settled - whether a durable settlement supersedes deltas.
+       */
+      consume(entries, settled) {
+        if (!this.awaiting) return
+        for (const entry of entries ?? []) {
+          if (entry.type === 'transient') {
+            const chunk = entry.event?.data?.chunk
+            if (!chunk || chunk.type !== 'text-delta') continue
+            this.appendReply(chunk.text, false)
+            continue
+          }
+          const event = entry.event
+          if (!event) continue
+          if (event.type === 'assistant/message') {
+            const text = assistantTextOf(event)
+            if (text && this.replyText.trim() === '') this.appendReply(text, true)
+            else this.flushReply()
+            this.awaiting = false
+            if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
+            this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening' })
+          } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
+            this.flushReply()
+          }
+        }
+        if (settled && this.speaker?.playing) this.update({ phase: 'speaking' })
+      }
+
+      /**
+       * Append streamed text and queue finished sentences for speech.
+       * @param {string} text - new text.
+       * @param {boolean} flush - treat the text as complete.
+       */
+      appendReply(text, flush) {
+        if (!text) return
+        this.replyText += text
+        this.pending += text
+        this.update({ assistantText: this.replyText })
+        this.flushSentences(flush)
+      }
+
+      /** Drain every complete sentence from the pending buffer. */
+      flushSentences(flush) {
+        const maxChars = Number(this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
+        const { sentences, rest } = splitSentences(this.pending, flush, maxChars)
+        this.pending = rest
+        for (const sentence of sentences) void this.speak(sentence)
+      }
+
+      /** Speak whatever is left, then mark the turn idle. */
+      flushReply() {
+        this.flushSentences(true)
+        this.awaiting = false
+        if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
+        if (!this.speaker?.playing) this.update({ phase: 'listening' })
+      }
+
+      /**
+       * Queue one sentence for synthesis and playback.
+       * @param {string} text - sentence to speak.
+       */
+      async speak(text) {
+        const speech = this.speech()
+        if (speech === null || this.speaker === null) return
+        const trimmed = text.trim()
+        if (trimmed === '') return
+        this.speechTail = this.speechTail.then(async () => {
+          if (this.speaker === null) return
+          this.update({ phase: 'speaking' })
+          const stream = speech.synthesize({ text: trimmed }, new AbortController().signal)
+          for await (const chunk of stream) {
+            if (!chunk?.audio) continue
+            this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
+          }
+        }).catch(error => {
+          this.update({ error: error instanceof Error ? error.message : String(error) })
+        }).finally(() => {
+          if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
+        })
+        await this.speechTail
+      }
+
+      /**
+       * Change playback volume and persist it.
+       * @param {number} volume - 0 through 1.
+       */
+      setVolume(volume) {
+        const clamped = Math.max(0, Math.min(1, volume))
+        if (this.speaker !== null) this.speaker.volume = clamped
+        localStorage.setItem('dsh.voice-global.volume', String(clamped))
+        this.update({})
+      }
+    }
+
+    /**
+     * Extract plain assistant text from a durable `assistant/message` event.
+     * @param {object} event - durable session event.
+     * @returns {string} concatenated text blocks.
+     */
+    function assistantTextOf(event) {
+      const content = event?.data?.content ?? event?.data?.message?.content
+      if (!Array.isArray(content)) return ''
+      let text = ''
+      for (const block of content) {
+        if (block && block.type === 'text' && typeof block.text === 'string') text += block.text
+      }
+      return text
+    }
+
+    // -------------------------------------------------------------------- dock
+
+    /**
+     * Bind the dock component to one channel and one context.
+     * @param {any} ctx - client plugin context.
+     * @returns {Function} React component.
+     */
+    function makeDock(ctx) {
+      const channel = new VoiceChannel(ctx)
+
+      return function VoiceDock() {
+        const [, force] = React.useState(0)
+        const [open, setOpen] = React.useState(false)
+        const state = channel.getSnapshot()
+
+        React.useEffect(() => {
+          const unsubscribe = channel.subscribe(() => force(value => value + 1))
+          const onKey = event => {
+            if (!(event.altKey && !event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== 'v') return
+            if (channel.getSnapshot().phase === 'idle') void channel.start()
+            else void channel.stop()
+          }
+          window.addEventListener('keydown', onKey)
+          return () => { unsubscribe(); window.removeEventListener('keydown', onKey) }
+        }, [])
+
+        const active = state.phase !== 'idle'
+        const label = {
+          starting: t('连接中', 'Connecting'),
+          listening: t('在听', 'Listening'),
+          thinking: t('思考中', 'Thinking'),
+          speaking: t('回答中', 'Speaking'),
+          error: t('出错', 'Error'),
+          idle: t('语音', 'Voice'),
+        }[state.phase] ?? ''
+
+        if (!active) {
+          return h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
+            h('button', {
+              type: 'button',
+              title: t('开始全局语音通话（⌥V）', 'Start a global voice call (⌥V)'),
+              onClick: () => void channel.start(),
+              style: styles.orb,
+            }, phoneIcon(false)))
+        }
+
+        return h('div', { style: styles.root, 'data-testid': 'voice-global-active' },
+          h('div', { style: styles.card },
+            h('div', { style: styles.header },
+              h('span', { style: styles.dot(state.phase) }),
+              h('span', { style: styles.label }, label),
+              h('button', {
+                type: 'button',
+                title: t('展开', 'Expand'),
+                onClick: () => setOpen(value => !value),
+                style: styles.ghost,
+              }, open ? '▾' : '▴'),
+              h('button', {
+                type: 'button',
+                title: t('挂断（⌥V）', 'Hang up (⌥V)'),
+                onClick: () => void channel.stop(),
+                style: styles.hangup,
+              }, phoneIcon(true)),
+            ),
+            h('div', { style: styles.meter },
+              h('div', { style: { ...styles.meterFill, width: `${Math.round(Math.min(1, state.level) * 100)}%` } }),
+            ),
+            open ? h('div', { style: styles.body },
+              h('div', { style: styles.row },
+                h('span', { style: styles.role }, t('你', 'You')),
+                h('span', { style: styles.text }, state.userText || '—'),
+              ),
+              h('div', { style: styles.row },
+                h('span', { style: styles.role }, 'AI'),
+                h('span', { style: styles.text }, state.assistantText || '—'),
+              ),
+              state.error ? h('div', { style: styles.error }, state.error) : null,
+              h('div', { style: styles.row },
+                h('span', { style: styles.role }, t('音量', 'Volume')),
+                h('input', {
+                  type: 'range', min: 0, max: 1, step: 0.05,
+                  defaultValue: localStorage.getItem('dsh.voice-global.volume') ?? '1',
+                  onChange: event => channel.setVolume(Number(event.target.value)),
+                  style: styles.slider,
+                }),
+              ),
+            ) : null,
+          ),
+        )
+      }
+    }
+
+    /**
+     * Phone glyph, mirrored for the hang-up affordance.
+     * @param {boolean} down - whether the handset points down.
+     * @returns {object} React element.
+     */
+    function phoneIcon(down) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': true,
+        style: { display: 'block', transform: down ? 'rotate(135deg)' : 'none' },
+      }, h('path', {
+        fill: 'currentColor',
+        d: 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z',
+      }))
+    }
+
+    /** Inline styles: the dock is self-contained and inherits host theme tokens. */
+    const styles = {
+      root: {
+        position: 'fixed',
+        right: 18,
+        bottom: 84,
+        zIndex: 2147483000,
+        pointerEvents: 'auto',
+        font: 'inherit',
+      },
+      orb: {
+        width: 44, height: 44, borderRadius: 22, border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-text-primary, #111)',
+        display: 'grid', placeItems: 'center', cursor: 'pointer',
+        boxShadow: '0 2px 10px rgba(0,0,0,.14)',
+      },
+      card: {
+        width: 268, padding: 10, borderRadius: 12,
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
+        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-text-primary, #111)',
+        boxShadow: '0 6px 24px rgba(0,0,0,.16)', fontSize: 12,
+      },
+      header: { display: 'flex', alignItems: 'center', gap: 8 },
+      label: { flex: 1, fontWeight: 600 },
+      dot: phase => ({
+        width: 8, height: 8, borderRadius: 4,
+        background: phase === 'error' ? '#d9534f' : phase === 'speaking' ? '#2f9e6e' : '#3b82f6',
+      }),
+      ghost: { border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, padding: 2 },
+      hangup: {
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))', borderRadius: 8,
+        background: '#fdecec', color: '#c0392b', cursor: 'pointer', padding: '3px 6px',
+        display: 'grid', placeItems: 'center',
+      },
+      meter: { height: 3, borderRadius: 2, marginTop: 8, background: 'rgba(127,127,127,.18)', overflow: 'hidden' },
+      meterFill: { height: '100%', background: '#3b82f6', transition: 'width .08s linear' },
+      body: { marginTop: 8, display: 'grid', gap: 6 },
+      row: { display: 'flex', gap: 6, alignItems: 'flex-start' },
+      role: { opacity: 0.55, minWidth: 28 },
+      text: { flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflow: 'auto' },
+      error: { color: '#c0392b' },
+      slider: { flex: 1 },
+    }
+
+    return {
+      inject: ['slots', 'sessions', 'remote'],
+      apply(ctx) {
+        const Dock = makeDock(ctx)
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'voice-global',
+          order: 40,
+        }, Dock))
+      },
+    }
+  },
+})

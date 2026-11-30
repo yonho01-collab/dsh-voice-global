@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Global voice channel">
+  <rect width="64" height="64" rx="14" fill="#2f6fed"/>
+  <path fill="#ffffff" d="M22 15.5a3.4 3.4 0 0 1 4.6.9l2.4 3.4a3.4 3.4 0 0 1-.5 4.4l-1.4 1.2a13.6 13.6 0 0 0 5.5 5.5l1.2-1.4a3.4 3.4 0 0 1 4.4-.5l3.4 2.4a3.4 3.4 0 0 1 .9 4.6l-1.7 2.4a4.1 4.1 0 0 1-4.3 1.7C28.6 39 22.9 33.3 19.9 25.5a4.1 4.1 0 0 1 1.7-4.3z"/>
+  <circle cx="46" cy="19" r="7" fill="#8fe3b2"/>
+  <circle cx="46" cy="19" r="3" fill="#166b3d"/>
+</svg>
