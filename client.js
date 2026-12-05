@@ -30,12 +30,14 @@ window.__ModuleLoader__.load({
       hotkey: 'Alt+V',
       sessionTitle: '语音频道',
       volume: 1,
-      silenceMs: 900,
+      // Shorter than the speech plugin default: a phone call should answer as
+      // soon as the sentence is over, and 600 ms still leaves room for a breath.
+      silenceMs: 600,
       threshold: 0.012,
       minSpeechMs: 200,
       maxUtteranceMs: 14000,
       maxChars: 600,
-      maxSpokenSentences: 3,
+      maxSpokenSentences: 2,
       inputDevice: '',
       agentPreset: 'voice-global',
       /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
