@@ -399,6 +399,8 @@ window.__ModuleLoader__.load({
         this.interrupted = false
         /** Incremented whenever queued speech must be abandoned. */
         this.speakGeneration = 0
+        /** Playback echo grace window; frames inside it never count as speech. */
+        this.playbackGuardUntil = 0
         /** Sentences already spoken in this turn, and whether more were cut. */
         this.spokenSentences = 0
         this.spokenOverflow = false
@@ -749,7 +751,11 @@ window.__ModuleLoader__.load({
         } else {
           this.voicedMs = 0
         }
-        const needed = this.speaker?.playing ? Math.max(minSpeechMs, 120) : Math.max(minSpeechMs, 60)
+        // Right after playback starts the echo canceller has not converged yet;
+        // counting that tail as speech would barge in on our own voice.
+        const guarded = Date.now() < this.playbackGuardUntil
+        if (guarded) this.voicedMs = 0
+        const needed = this.speaker?.playing ? Math.max(minSpeechMs, 180) : Math.max(minSpeechMs, 60)
         if (this.voicedMs < needed) return
 
         if (this.speaker?.playing || this.state.phase === 'speaking') {
@@ -1008,6 +1014,7 @@ window.__ModuleLoader__.load({
             // A barge-in bumps the generation; anything in flight for the old
             // one must not keep appending, or the cut answer resumes speaking.
             if (this.speaker === null || generation !== this.speakGeneration) return
+            this.playbackGuardUntil = Date.now() + 350
             this.update({ phase: 'speaking' })
             for await (const chunk of stream) {
               if (generation !== this.speakGeneration) break
