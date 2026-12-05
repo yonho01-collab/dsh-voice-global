@@ -661,9 +661,13 @@ window.__ModuleLoader__.load({
           const event = entry.event
           if (!event) continue
           if (event.type === 'assistant/message') {
-            const text = assistantTextOf(event)
-            if (text && this.replyText.trim() === '') this.appendReply(text, true)
-            else this.flushReply()
+            // A window may replay past assistant messages when it is replaced.
+            // Only the message of the turn we are waiting for may become speech.
+            if (this.replyText.trim() === '') {
+              const text = assistantTextOf(event)
+              if (text) this.appendReply(text, true)
+            }
+            this.flushReply()
             this.awaiting = false
             if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
             this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening' })
