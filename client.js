@@ -1014,6 +1014,7 @@ window.__ModuleLoader__.load({
     function registerContributions(ctx, outer) {
       const Dock = makeDock(ctx)
       if (outer) outer.voiceGlobal = { channel: makeDock.channel }
+      trace('slots:registering')
       const SettingsPage = makeSettingsPage(ctx)
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
@@ -1037,9 +1038,53 @@ window.__ModuleLoader__.load({
      * @param {object | undefined} contribution - generated Remote definitions.
      * @returns {Function} disposer that withdraws this plugin's claim.
      */
-    async function mountSpeech(ctx, contribution) {
-      if (!contribution || typeof ctx?.remote?.$mount !== 'function') return () => {}
-      return await ctx.remote.$mount(contribution)
+    async function mountSpeech(ctx, rawContribution) {
+      if (!rawContribution || typeof ctx?.remote?.$mount !== 'function') return () => {}
+      const contribution = normalizeContribution(rawContribution)
+      if (!contribution) {
+        trace('mount:skipped contribution lacks descriptors')
+        return () => {}
+      }
+      trace('mount:start')
+      try {
+        const unmount = await ctx.remote.$mount(contribution)
+        trace('mount:ok')
+        return unmount
+      } catch (error) {
+        trace(`mount:failed ${String(error?.message ?? error).slice(0, 160)}`)
+        throw error
+      }
+    }
+
+    /**
+     * Reduce a generated Remote artifact to the gateway's contribution shape.
+     * @param {any} artifact - module export or its default.
+     * @returns {{ package: string, descriptors: unknown[] } | undefined} the contribution.
+     */
+    function normalizeContribution(artifact) {
+      if (!artifact || typeof artifact !== 'object') return undefined
+      const owner = artifact.package
+      const descriptors = artifact.descriptors
+      if (typeof owner !== 'string' || !descriptors) return undefined
+      let list
+      try {
+        list = Array.from(descriptors)
+      } catch {
+        return undefined
+      }
+      if (list.length === 0) return undefined
+      return { package: owner, descriptors: list }
+    }
+
+    /**
+     * Record an activation step for diagnostics when the debug flag is set.
+     * @param {string} message - step description.
+     */
+    function trace(message) {
+      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') !== '1') return
+      globalThis.__vgTrace = globalThis.__vgTrace ?? []
+      globalThis.__vgTrace.push(message)
+      console.info(`[voice-global] ${message}`)
     }
 
     /**
@@ -1052,14 +1097,25 @@ window.__ModuleLoader__.load({
     async function loadSpeechContribution(load) {
       for (const specifier of [
         '@deepseek-ai/dsh-voice-speech-doubao/remote',
+        'voice-call/node_modules/@deepseek-ai/dsh-voice-speech-doubao/remote',
         '@deepseek-ai/dsh-voice-speech-doubao',
+        'voice-call/node_modules/@deepseek-ai/dsh-voice-speech-doubao',
       ]) {
         try {
-          const loaded = await load(specifier)
+          trace(`import:${specifier}`)
+          const importer = typeof load === 'function' ? load : load?.async
+          if (typeof importer !== 'function') {
+            trace('import:no-loader')
+            return undefined
+          }
+          const loaded = await importer.call(load, specifier)
           const candidate = loaded?.default ?? loaded
-          if (candidate && typeof candidate === 'object') return candidate
-        } catch {
-          // Not installed under this name; try the next specifier.
+          if (candidate && typeof candidate === 'object') {
+            trace(`import:ok ${Object.keys(candidate).join(',')}`)
+            return candidate
+          }
+        } catch (error) {
+          trace(`import:miss ${specifier} ${String(error?.message ?? error).slice(0, 100)}`)
         }
       }
       return undefined
@@ -1073,9 +1129,12 @@ window.__ModuleLoader__.load({
        * @param {Function} load - host `require` used for the optional dynamic import.
        */
       async apply(ctx, load) {
+        trace('apply:start')
         const contribution = await loadSpeechContribution(load)
+        trace(contribution ? 'apply:contribution-loaded' : 'apply:no-contribution')
         const unmount = await mountSpeech(ctx, contribution)
         try {
+          trace('apply:injecting')
           await ctx.inject(['slots', 'sessions', 'remote', 'remote.voiceSpeech'], injected => {
             registerContributions(injected, ctx)
           })
