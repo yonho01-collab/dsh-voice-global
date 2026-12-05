@@ -242,3 +242,11 @@ VG_URL=... VG_COOKIE=... node test/e2e-hotkey.mjs
 最近一次结果：
 - 插话：说话中 → `interrupted` → 麦克风接管 → 新一轮播了 9 段音频 → 回到在听
 - 快捷键：Alt+X 无反应，Alt+V 进入启动流程
+
+## 口语人设从哪来
+
+预设里的提示词不是自己编的：主体取自 DSH 官方语音通话使用的
+`personalAgent.catalog().callPrompt`（"先直接回答核心问题，默认每次说 1–3 句……"），
+再补两条本插件需要的约定：这段文字来自用户说话、回答会被朗读，因此不要讨论媒介、不要用 emoji 和 Markdown。
+
+官方提示词通过 `ctx.remote.personalAgent.catalog()` 就能读到，升级 DSH 后可以对比一下有没有变化。
