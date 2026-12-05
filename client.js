@@ -213,6 +213,25 @@ window.__ModuleLoader__.load({
      * @param {number} maxChars - longest single synthesis request.
      * @returns {{ sentences: string[], rest: string }} split result.
      */
+    /**
+     * Strip what a voice reply should not read aloud: emoji, markdown emphasis,
+     * list markers, code fences and links, keeping the words.
+     * @param {string} text - raw reply text.
+     * @returns {string} speakable text.
+     */
+    function speakable(text) {
+      return String(text ?? '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '')
+        .replace(/[*_~#>]+/g, '')
+        .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\n{2,}/g, '。')
+        .replace(/\n/g, '，')
+    }
+
     function splitSentences(buffer, flush, maxChars) {
       const sentences = []
       let rest = buffer
@@ -614,9 +633,23 @@ window.__ModuleLoader__.load({
        * Transcribe one utterance and submit it to the voice session.
        * @param {string} wavBase64 - canonical base64 16 kHz WAV.
        */
+      /**
+       * Make sure the speech namespace exists; a profile without a speech
+       * plugin has nothing to offer, so the dock says so instead of failing later.
+       * @returns {any} the speech service in use.
+       */
+      speechForCall() {
+        const service = this.speech()
+        if (service === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
+        return service
+      }
+
       async recognize(wavBase64) {
-        const speech = this.speech()
-        if (speech === null || this.binding === null) return
+        const speech = this.speechForCall()
+        if (this.binding === null) {
+          await this.openSession()
+          if (this.binding === null) return
+        }
         this.update({ phase: 'thinking' })
         try {
           const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
@@ -708,7 +741,10 @@ window.__ModuleLoader__.load({
         const maxChars = Number(settings.maxChars ?? this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
         const { sentences, rest } = splitSentences(this.pending, flush, maxChars)
         this.pending = rest
-        for (const sentence of sentences) void this.speak(sentence)
+        for (const sentence of sentences) {
+          const clean = speakable(sentence).replace(/[，,]+$/, '').trim()
+          if (clean !== '') void this.speak(clean)
+        }
       }
 
       /** Speak whatever is left, then mark the turn idle. */

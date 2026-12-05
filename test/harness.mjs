@@ -104,5 +104,17 @@ if (hotkeySource) {
   assert(!matchesHotkey({ ...event, key: 'b' }, 'Alt+V'), 'rejects a different key')
 }
 
+// Speakable cleanup: emoji, markdown and list markers must not be read aloud.
+const speakableSource = source.match(/function speakable[\s\S]*?\n    }\n/)?.[0]
+assert(typeof speakableSource === 'string', 'speakable cleanup is present')
+if (speakableSource) {
+  const speakable = new Function(`${speakableSource}; return speakable`)()
+  assert(speakable('Hello! 👋') === 'Hello! ', 'drops emoji')
+  assert(speakable('**重点**内容') === '重点内容', 'drops emphasis markers')
+  assert(speakable('- 第一项\n- 第二项') === '第一项，第二项', 'drops list markers')
+  assert(speakable('看 [文档](https://example.com) 吧') === '看 文档 吧', 'keeps link text')
+  assert(speakable('用 `code` 说明') === '用 code 说明', 'unwraps inline code')
+}
+
 console.log(failures === 0 ? '\nall checks passed' : `\n${failures} check(s) failed`)
 process.exit(failures === 0 ? 0 : 1)
