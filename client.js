@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
       threshold: 0.012,
       minSpeechMs: 200,
       maxChars: 600,
+      inputDevice: '',
+      agentPreset: '',
     }
 
     /**
@@ -458,7 +460,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (id === null) {
-          id = await sessions.create({})
+          id = await sessions.create(this.settings?.agentPreset ? { agentPreset: this.settings.agentPreset } : {})
           const reference = sessions.retain(id, { source: 'voice-global' })
           await reference.ready
           this.reference = reference
@@ -472,9 +474,16 @@ window.__ModuleLoader__.load({
 
       /** Open the microphone and start the utterance state machine. */
       async openMicrophone() {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        })
+        const settings = this.settings ?? loadSettings()
+        const deviceId = settings.inputDevice
+        const audio = {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio })
         this.stream = stream
         const context = this.speaker.contextOf()
         this.deviceRate = context.sampleRate
@@ -921,6 +930,13 @@ window.__ModuleLoader__.load({
         const [draft, setDraft] = React.useState(() => loadSettings())
         const [status, setStatus] = React.useState(null)
         const [note, setNote] = React.useState('')
+        const [microphones, setMicrophones] = React.useState([])
+
+        React.useEffect(() => {
+          navigator.mediaDevices?.enumerateDevices?.().then(devices => {
+            setMicrophones(devices.filter(device => device.kind === 'audioinput' && device.deviceId))
+          }).catch(() => {})
+        }, [])
 
         React.useEffect(() => {
           let cancelled = false
@@ -988,11 +1004,25 @@ window.__ModuleLoader__.load({
 
           field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
           field(t('会话名', 'Session title'), 'sessionTitle', { type: 'text' }),
+          field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
           field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
           field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
           field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
           field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
           field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
+
+          h('div', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('麦克风', 'Microphone')),
+            h('select', {
+              value: draft.inputDevice || '',
+              onChange: event => setDraft({ ...draft, inputDevice: event.target.value }),
+              style: styles.input,
+            },
+            h('option', { value: '' }, t('系统默认', 'System default')),
+            microphones.map(device => h('option', { key: device.deviceId, value: device.deviceId },
+              device.label || t('未命名设备', 'Unnamed device'))),
+            ),
+          ),
 
           h('div', { style: styles.actions },
             h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
@@ -1035,52 +1065,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Generated voiceSpeech Remote must be mounted before its namespace exists;
-     * the same contribution the speech plugin publishes is mounted again here
-     * because Registry mounting is idempotent, so whichever plugin mounts first
-     * makes `remote.voiceSpeech` available to both.
-     * @param {any} ctx - client plugin context.
-     * @param {object | undefined} contribution - generated Remote definitions.
-     * @returns {Function} disposer that withdraws this plugin's claim.
-     */
-    async function mountSpeech(ctx, rawContribution) {
-      if (!rawContribution || typeof ctx?.remote?.$mount !== 'function') return
-      const contribution = normalizeContribution(rawContribution)
-      if (!contribution) {
-        trace('mount:skipped contribution lacks descriptors')
-        return
-      }
-      trace('mount:start')
-      try {
-        await ctx.remote.$mount(contribution)
-        trace('mount:ok')
-      } catch (error) {
-        trace(`mount:failed ${String(error?.message ?? error).slice(0, 160)}`)
-        throw error
-      }
-    }
-
-    /**
-     * Reduce a generated Remote artifact to the gateway's contribution shape.
-     * @param {any} artifact - module export or its default.
-     * @returns {{ package: string, descriptors: unknown[] } | undefined} the contribution.
-     */
-    function normalizeContribution(artifact) {
-      if (!artifact || typeof artifact !== 'object') return undefined
-      const owner = artifact.package
-      const descriptors = artifact.descriptors
-      if (typeof owner !== 'string' || !descriptors) return undefined
-      let list
-      try {
-        list = Array.from(descriptors)
-      } catch {
-        return undefined
-      }
-      if (list.length === 0) return undefined
-      return { package: owner, descriptors: list }
-    }
-
-    /**
      * Record an activation step for diagnostics when the debug flag is set.
      * @param {string} message - step description.
      */
@@ -1089,40 +1073,6 @@ window.__ModuleLoader__.load({
       globalThis.__vgTrace = globalThis.__vgTrace ?? []
       globalThis.__vgTrace.push(message)
       console.info(`[voice-global] ${message}`)
-    }
-
-    /**
-     * Load the speech plugin's generated Remote definitions by dynamic import.
-     * The browser module table resolves installed packages, and a profile
-     * without a speech plugin simply leaves the namespace absent.
-     * @param {Function} load - host `require` narrowed to dynamic imports.
-     * @returns {Promise<object | undefined>} the contribution, or undefined.
-     */
-    async function loadSpeechContribution(load) {
-      for (const specifier of [
-        '@deepseek-ai/dsh-voice-speech-doubao/remote',
-        'voice-call/node_modules/@deepseek-ai/dsh-voice-speech-doubao/remote',
-        '@deepseek-ai/dsh-voice-speech-doubao',
-        'voice-call/node_modules/@deepseek-ai/dsh-voice-speech-doubao',
-      ]) {
-        try {
-          trace(`import:${specifier}`)
-          const importer = typeof load === 'function' ? load : load?.async
-          if (typeof importer !== 'function') {
-            trace('import:no-loader')
-            return undefined
-          }
-          const loaded = await importer.call(load, specifier)
-          const candidate = loaded?.default ?? loaded
-          if (candidate && typeof candidate === 'object') {
-            trace(`import:ok ${Object.keys(candidate).join(',')}`)
-            return candidate
-          }
-        } catch (error) {
-          trace(`import:miss ${specifier} ${String(error?.message ?? error).slice(0, 100)}`)
-        }
-      }
-      return undefined
     }
 
     return {
