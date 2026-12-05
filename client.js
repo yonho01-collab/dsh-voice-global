@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
       silenceMs: 900,
       threshold: 0.012,
       minSpeechMs: 200,
+      maxUtteranceMs: 14000,
       maxChars: 600,
       inputDevice: '',
       agentPreset: '',
@@ -581,7 +582,12 @@ window.__ModuleLoader__.load({
         const settings = this.settings ?? loadSettings()
         const threshold = Number(settings.threshold ?? catalog.threshold ?? 0.012)
         const silenceMs = Number(settings.silenceMs ?? catalog.silenceMs ?? 900)
-        const maxUtteranceMs = Number(catalog.maxUtteranceMs ?? 60000)
+        // The speech provider rejects recordings longer than its own limit
+        // (15 s by default, payload plus a small safety margin), and an
+        // oversized utterance would simply be lost. Stop a little earlier and
+        // submit what was said instead.
+        const serverLimit = Number(catalog.maxUtteranceMs ?? 15000)
+        const maxUtteranceMs = Math.max(1000, Math.min(Number(settings.maxUtteranceMs ?? serverLimit), serverLimit) - 500)
         const minSpeechMs = Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0)
         const frameMs = (frame.length / rate) * 1000
         const level = loudness(frame)
@@ -594,7 +600,10 @@ window.__ModuleLoader__.load({
           this.elapsedMs += frameMs
           if (loud) this.silentMs = 0
           else this.silentMs += frameMs
-          if (this.elapsedMs >= maxUtteranceMs || this.silentMs >= silenceMs) this.finishUtterance()
+          if (this.elapsedMs >= maxUtteranceMs || this.silentMs >= silenceMs) {
+            trace(`utterance:end ${Math.round(this.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(this.silentMs)})`)
+            this.finishUtterance()
+          }
           return
         }
 
@@ -1138,6 +1147,7 @@ window.__ModuleLoader__.load({
           field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
           field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
           field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
+          field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
           field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
           field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
 
