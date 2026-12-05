@@ -354,6 +354,7 @@ window.__ModuleLoader__.load({
           assistantText: '',
           error: null,
           sessionId: null,
+          duration: 0,
         }
         this.listeners = new Set()
         this.reference = null
@@ -385,6 +386,10 @@ window.__ModuleLoader__.load({
         this.turnOpen = false
         this.turnTail = Promise.resolve()
         this.turnRelease = null
+        /** Seconds the call has been up, mirrored into the snapshot. */
+        this.durationSec = 0
+        this.durationStartedAt = 0
+        this.durationTimer = null
         /** Poll that returns the call to `listening` after playback drains. */
         this.settleTimer = null
       }
@@ -429,13 +434,37 @@ window.__ModuleLoader__.load({
           // The namespace can be transiently absent while its owner reloads.
           remote = null
         }
-        const service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
+        // The runner gates every service read on the declared inject list, so an
+        // undeclared namespace throws on ACCESS (not on use). Probe inside try.
+        let service = null
+        try {
+          service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
+        } catch {
+          service = null
+        }
         if (service !== null) this.voiceService = service
         // The remote namespace can disappear when its owning fiber reloads
         // (for example after a hot update); the cached face keeps the call alive.
         return service ?? this.voiceService ?? null
       }
 
+
+      /** Run the call timer and publish elapsed seconds once per tick. */
+      startCallClock() {
+        this.stopCallClock()
+        this.durationStartedAt = Date.now()
+        this.durationSec = 0
+        this.update({ duration: 0 })
+        this.durationTimer = setInterval(() => {
+          this.durationSec = Math.floor((Date.now() - this.durationStartedAt) / 1000)
+          this.update({ duration: this.durationSec })
+        }, 1000)
+      }
+
+      /** Stop the call timer and keep the last elapsed value. */
+      stopCallClock() {
+        if (this.durationTimer !== null) { clearInterval(this.durationTimer); this.durationTimer = null }
+      }
 
       /** Start a call: open the session, then the microphone. */
       async start() {
@@ -456,6 +485,7 @@ window.__ModuleLoader__.load({
           await this.openSession()
           stage = 'microphone'
           await this.openMicrophone()
+          this.startCallClock()
           this.update({ phase: 'listening' })
         } catch (error) {
           this.report(stage, error)
@@ -488,6 +518,7 @@ window.__ModuleLoader__.load({
         this.preroll = []
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
+        this.stopCallClock()
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
         if (this.processor !== null) {
@@ -919,9 +950,35 @@ window.__ModuleLoader__.load({
         globalThis.__vgChannel = channel
       }
 
+      /** @param {number} total - elapsed seconds. @returns {string} mm:ss. */
+      function clockText(total) {
+        const seconds = Math.max(0, Math.floor(Number(total) || 0))
+        const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
+        const ss = String(seconds % 60).padStart(2, '0')
+        return `${mm}:${ss}`
+      }
+
+      /** Five bars whose heights follow the microphone level. */
+      function Waveform({ level, active }) {
+        const bars = [0.45, 0.8, 1, 0.75, 0.5]
+        return h('div', { style: styles.wave, 'aria-hidden': true },
+          bars.map((scale, index) => {
+            const amplitude = Math.min(1, Math.max(0.08, (active ? level : 0.12) * scale * 2.2))
+            return h('span', {
+              key: index,
+              style: {
+                ...styles.waveBar,
+                height: `${Math.round(6 + amplitude * 26)}px`,
+                opacity: active ? 1 : 0.35,
+              },
+            })
+          }),
+        )
+      }
+
       function VoiceDock() {
         const [, force] = React.useState(0)
-        const [open, setOpen] = React.useState(false)
+        const [menuOpen, setMenuOpen] = React.useState(false)
         const state = channel.getSnapshot()
 
         React.useEffect(() => {
@@ -940,77 +997,88 @@ window.__ModuleLoader__.load({
           starting: t('连接中', 'Connecting'),
           listening: t('在听', 'Listening'),
           thinking: t('思考中', 'Thinking'),
-          speaking: t('回答中', 'Speaking'),
+          speaking: t('AI 说话中', 'AI speaking'),
           error: t('出错', 'Error'),
           idle: t('语音', 'Voice'),
         }[state.phase] ?? ''
+        const speaking = state.phase === 'speaking'
+        const listening = state.phase === 'listening'
 
         if (!active) {
-          // A labelled pill, not a bare orb: a lone circle at the window edge
-          // is easy to miss among the host's own floating controls.
           return h('div', { style: styles.layer, 'data-testid': 'voice-global-layer' },
             h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
-            h('button', {
-              type: 'button',
-              title: t('开始全局语音通话（⌥V）', 'Start a global voice call (⌥V)'),
-              onClick: () => void channel.start(),
-              style: styles.pill,
-            },
-            h('span', { style: styles.pillIcon }, phoneIcon(false)),
-            h('span', { style: styles.pillLabel }, t('语音通话 ⌥V', 'Voice ⌥V')),
-            )),
+              h('button', {
+                type: 'button',
+                title: t('开始语音通话（⌥V）', 'Start a voice call (⌥V)'),
+                onClick: () => void channel.start(),
+                style: styles.startButton,
+              },
+              h('span', { style: styles.startIcon }, phoneIcon(false)),
+              h('span', null, t('语音通话', 'Voice call')),
+              ),
+            ),
           )
         }
 
-        return h('div', { style: styles.layer, 'data-testid': 'voice-global-layer' },
-          h('div', { style: styles.root, 'data-testid': 'voice-global-active' },
-          h('div', { style: styles.card },
-            h('div', { style: styles.header },
-              h('span', { style: styles.dot(state.phase) }),
-              h('span', { style: styles.label }, label),
+        return h('div', { style: styles.layer, 'data-testid': 'voice-global-active' },
+          h('div', { style: styles.callCard },
+            h('div', { style: styles.callHeader },
+              h('span', { style: styles.callStatusDot(speaking, state.phase) }),
+              h('span', { style: styles.callStatusText }, label),
+              h('span', { style: styles.callTimer, 'data-testid': 'voice-global-timer' }, clockText(state.duration)),
+            ),
+
+            h('div', { style: styles.callBody },
+              h(Waveform, { level: state.level, active: listening || speaking }),
+              h('div', { style: styles.callHint },
+                speaking
+                  ? t('开口说话可以打断', 'Speak to interrupt')
+                  : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') : t('处理中…', 'Working…'),
+              ),
+              state.error ? h('div', { style: styles.callError }, state.error) : null,
+              (state.userText || state.assistantText) ? h('div', { style: styles.transcript },
+                state.userText ? h('div', { style: styles.transcriptRow },
+                  h('span', { style: styles.transcriptRole }, t('你', 'You')),
+                  h('span', { style: styles.transcriptText }, state.userText),
+                ) : null,
+                state.assistantText ? h('div', { style: styles.transcriptRow },
+                  h('span', { style: styles.transcriptRole }, 'AI'),
+                  h('span', { style: styles.transcriptText }, state.assistantText),
+                ) : null,
+              ) : null,
+            ),
+
+            h('div', { style: styles.callActions },
               h('button', {
                 type: 'button',
-                title: t('展开', 'Expand'),
-                onClick: () => setOpen(value => !value),
-                style: styles.ghost,
-              }, open ? '▾' : '▴'),
-              state.phase === 'error' ? h('button', {
-                type: 'button',
-                title: t('重试', 'Retry'),
-                onClick: () => { setOpen(true); void channel.start() },
-                style: styles.ghost,
-              }, '↻') : null,
+                title: menuOpen ? t('收起', 'Collapse') : t('更多', 'More'),
+                onClick: () => setMenuOpen(value => !value),
+                style: styles.circleButton,
+              }, menuOpen ? '⌄' : '⋯'),
               h('button', {
                 type: 'button',
                 title: t('挂断（⌥V）', 'Hang up (⌥V)'),
                 onClick: () => void channel.stop(),
-                style: styles.hangup,
+                style: styles.hangupButton,
               }, phoneIcon(true)),
             ),
-            h('div', { style: styles.meter },
-              h('div', { style: { ...styles.meterFill, width: `${Math.round(Math.min(1, state.level) * 100)}%` } }),
-            ),
-            open ? h('div', { style: styles.body },
-              h('div', { style: styles.row },
-                h('span', { style: styles.role }, t('你', 'You')),
-                h('span', { style: styles.text }, state.userText || '—'),
-              ),
-              h('div', { style: styles.row },
-                h('span', { style: styles.role }, 'AI'),
-                h('span', { style: styles.text }, state.assistantText || '—'),
-              ),
-              state.error ? h('div', { style: styles.error }, state.error) : null,
-              h('div', { style: styles.row },
-                h('span', { style: styles.role }, t('音量', 'Volume')),
+
+            menuOpen ? h('div', { style: styles.sheet },
+              state.phase === 'error' ? h('button', {
+                type: 'button',
+                onClick: () => void channel.start(),
+                style: styles.sheetButton,
+              }, t('重试', 'Retry')) : null,
+              h('label', { style: styles.sheetRow },
+                h('span', { style: styles.sheetLabel }, t('音量', 'Volume')),
                 h('input', {
                   type: 'range', min: 0, max: 1, step: 0.05,
                   defaultValue: String(loadSettings().volume ?? 1),
                   onChange: event => channel.setVolume(Number(event.target.value)),
-                  style: styles.slider,
+                  style: styles.sheetSlider,
                 }),
               ),
             ) : null,
-          ),
           ),
         )
       }
@@ -1033,11 +1101,9 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    /** Inline styles: the dock is self-contained and inherits host theme tokens. */
+    /** Inline styles: self-contained, and written against host theme tokens. */
     const styles = {
       layer: {
-        // One fixed-position layer of its own, so the control cannot be pushed
-        // around by the host's grid frame or by this layer's own contents.
         position: 'fixed',
         inset: '0',
         pointerEvents: 'none',
@@ -1048,54 +1114,85 @@ window.__ModuleLoader__.load({
         right: '24px',
         bottom: '110px',
         margin: 0,
-        zIndex: 2147483000,
-        pointerEvents: 'auto',
-        font: 'inherit',
       },
-      pill: {
+
+      // Idle control
+      startButton: {
         display: 'inline-flex', alignItems: 'center', gap: 8,
-        height: 40, padding: '0 14px 0 10px', borderRadius: 20,
+        height: 40, padding: '0 16px 0 12px', borderRadius: 20,
         border: '1px solid rgba(47,111,237,.55)',
         background: '#2f6fed', color: '#fff',
         font: 'inherit', fontSize: 13, fontWeight: 600,
         cursor: 'pointer', boxShadow: '0 4px 14px rgba(47,111,237,.35)',
       },
-      pillIcon: { display: 'grid', placeItems: 'center', width: 20, height: 20 },
-      pillLabel: { whiteSpace: 'nowrap' },
-      orb: {
-        width: 44, height: 44, borderRadius: 22, border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
-        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-text-primary, #111)',
-        display: 'grid', placeItems: 'center', cursor: 'pointer',
-        boxShadow: '0 2px 10px rgba(0,0,0,.14)',
-      },
-      card: {
-        width: 268, padding: 10, borderRadius: 12,
-        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
-        background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-text-primary, #111)',
-        boxShadow: '0 6px 24px rgba(0,0,0,.16)', fontSize: 12,
-      },
-      header: { display: 'flex', alignItems: 'center', gap: 8 },
-      label: { flex: 1, fontWeight: 600 },
-      dot: phase => ({
-        width: 8, height: 8, borderRadius: 4,
-        background: phase === 'error' ? '#d9534f' : phase === 'speaking' ? '#2f9e6e' : '#3b82f6',
-      }),
-      ghost: { border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, padding: 2 },
-      hangup: {
-        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))', borderRadius: 8,
-        background: '#fdecec', color: '#c0392b', cursor: 'pointer', padding: '3px 6px',
-        display: 'grid', placeItems: 'center',
-      },
-      meter: { height: 3, borderRadius: 2, marginTop: 8, background: 'rgba(127,127,127,.18)', overflow: 'hidden' },
-      meterFill: { height: '100%', background: '#3b82f6', transition: 'width .08s linear' },
-      body: { marginTop: 8, display: 'grid', gap: 6 },
-      row: { display: 'flex', gap: 6, alignItems: 'flex-start' },
-      role: { opacity: 0.55, minWidth: 28 },
-      text: { flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflow: 'auto' },
-      error: { color: '#c0392b' },
-      slider: { flex: 1 },
+      startIcon: { display: 'grid', placeItems: 'center', width: 18, height: 18 },
 
-      // Settings page
+      // Active call card
+      callCard: {
+        width: 236, borderRadius: 18, padding: '12px 14px 10px',
+        background: 'var(--dsw-alias-bg-elevated, #fff)',
+        color: 'var(--dsw-alias-text-primary, #111)',
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.10))',
+        boxShadow: '0 12px 36px rgba(0,0,0,.18)',
+        font: 'inherit', pointerEvents: 'auto',
+      },
+      callHeader: { display: 'flex', alignItems: 'center', gap: 8 },
+      callStatusDot: (speaking, phase) => ({
+        width: 8, height: 8, borderRadius: 4,
+        background: phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : '#3b82f6',
+        boxShadow: `0 0 0 4px ${phase === 'error' ? 'rgba(217,83,79,.15)' : speaking ? 'rgba(47,158,110,.15)' : 'rgba(59,130,246,.15)'}`,
+      }),
+      callStatusText: { flex: 1, fontSize: 13, fontWeight: 600 },
+      callTimer: {
+        fontSize: 13, fontVariantNumeric: 'tabular-nums',
+        opacity: 0.6, letterSpacing: 0.3,
+      },
+      callBody: { display: 'grid', gap: 8, justifyItems: 'center', padding: '10px 0 6px' },
+      wave: { display: 'flex', alignItems: 'center', gap: 4, height: 34 },
+      waveBar: {
+        display: 'block', width: 4, borderRadius: 2, background: '#2f6fed',
+        transition: 'height .12s ease-out',
+      },
+      callHint: { fontSize: 11.5, opacity: 0.62, textAlign: 'center' },
+      callError: {
+        fontSize: 11.5, color: '#c0392b', textAlign: 'center',
+        wordBreak: 'break-word', maxWidth: 200,
+      },
+      transcript: {
+        width: '100%', display: 'grid', gap: 4, maxHeight: 92, overflow: 'auto',
+        padding: '6px 8px', borderRadius: 10,
+        background: 'var(--dsw-alias-bg-subtle, rgba(127,127,127,.07))',
+      },
+      transcriptRow: { display: 'flex', gap: 6, fontSize: 11.5, alignItems: 'baseline' },
+      transcriptRole: { opacity: 0.5, minWidth: 20 },
+      transcriptText: { flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
+      callActions: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14, paddingTop: 4 },
+      circleButton: {
+        width: 34, height: 34, borderRadius: 17, cursor: 'pointer',
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
+        background: 'transparent', color: 'inherit', fontSize: 15,
+        display: 'grid', placeItems: 'center', opacity: 0.7,
+      },
+      hangupButton: {
+        width: 46, height: 34, borderRadius: 17, cursor: 'pointer',
+        border: 'none', background: '#e5484d', color: '#fff',
+        display: 'grid', placeItems: 'center',
+        boxShadow: '0 4px 12px rgba(229,72,77,.35)',
+      },
+      sheet: {
+        display: 'grid', gap: 8, marginTop: 8, paddingTop: 8,
+        borderTop: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.08))',
+      },
+      sheetRow: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 },
+      sheetLabel: { opacity: 0.6, minWidth: 28 },
+      sheetSlider: { flex: 1 },
+      sheetButton: {
+        padding: '6px 10px', borderRadius: 8, cursor: 'pointer', fontSize: 12,
+        border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
+        background: 'transparent', color: 'inherit',
+      },
+
+      // Settings page (unchanged shapes, kept names)
       page: { display: 'grid', gap: 10, maxWidth: 560, padding: '4px 0 16px' },
       h3: { margin: 0, fontSize: 15 },
       hint: { margin: 0, opacity: 0.65, fontSize: 12, lineHeight: 1.5 },
@@ -1112,11 +1209,14 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.16))',
         background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'inherit',
       },
+      text: { flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflow: 'auto' },
+      error: { color: '#c0392b' },
       actions: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 },
       primary: {
         padding: '6px 14px', borderRadius: 8, cursor: 'pointer', fontSize: 13,
         border: '1px solid transparent', background: '#2f6fed', color: '#fff',
       },
+      ghost: { border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', opacity: 0.6, padding: '4px 6px' },
     }
 
     /**
@@ -1259,13 +1359,12 @@ window.__ModuleLoader__.load({
       /**
        * Static declaration: the dynamic client runner activates a plugin only
        * from this exported list, and a plain function's properties are not
-       * read. The speech namespace is required for a call but NOT declared
-       * here: voice-call ships it from its own nested node_modules, which the
-       * client runner cannot resolve, so declaring it left the whole plugin
-       * waiting forever and the dock never appeared. Availability is checked
-       * when a call starts instead.
+       * read. `remote.voiceSpeech` is declared so the runner lets this plugin
+       * read the namespace; it only resolves once the Host has the speech
+       * package at the profile root, which is why voice-call's nested copy had
+       * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote'],
+      inject: ['slots', 'sessions', 'remote', 'remote.voiceSpeech'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.

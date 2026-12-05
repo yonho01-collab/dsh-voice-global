@@ -166,3 +166,17 @@ MIT
 | **真人对着麦克风说话** | **需要真实客户端** | **未验证** |
 
 最后一项只有一个原因：自动化浏览器跑在一台没有音频输入设备的机器上，`getUserMedia` 拿不到真实采样。代码侧的每一段都用等价手段打通过，但按"端到端"的严格标准，这一格必须由真人在真实客户端里填。
+
+---
+
+## 一个必须知道的坑：语音包位置
+
+`voice-call` 把 `@deepseek-ai/dsh-voice-speech-doubao` 装在自己的嵌套 `node_modules` 里，而 profile 的 `cordis.patch.yml` 是从 **profile 根目录**加载这一行的。结果 Host 端一直解析不到它，语音服务静默不启动，任何依赖它的插件都会表现为「找不到语音服务」。
+
+修复：把语音包提升到 profile 顶层（用 `link:` 指向 voice-call 里的那份）：
+
+```json
+"@deepseek-ai/dsh-voice-speech-doubao": "link:./node_modules/voice-call/node_modules/@deepseek-ai/dsh-voice-speech-doubao"
+```
+
+装完必须完全重启应用。验证方式：插件管理器里 `include:voice-speech-doubao` 的 `fiberPhase` 要显示 `active`。
