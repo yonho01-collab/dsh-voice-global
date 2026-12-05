@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
       minSpeechMs: 200,
       maxUtteranceMs: 14000,
       maxChars: 600,
+      maxSpokenSentences: 3,
       inputDevice: '',
       agentPreset: '',
       /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
@@ -363,6 +364,7 @@ window.__ModuleLoader__.load({
           error: null,
           sessionId: null,
           duration: 0,
+          truncated: false,
         }
         this.listeners = new Set()
         this.reference = null
@@ -395,6 +397,9 @@ window.__ModuleLoader__.load({
         this.interrupted = false
         /** Incremented whenever queued speech must be abandoned. */
         this.speakGeneration = 0
+        /** Sentences already spoken in this turn, and whether more were cut. */
+        this.spokenSentences = 0
+        this.spokenOverflow = false
         /** Whether an answer is outstanding, and the gate a queued utterance waits on. */
         this.turnOpen = false
         this.turnTail = Promise.resolve()
@@ -816,6 +821,9 @@ window.__ModuleLoader__.load({
           this.replyText = ''
           this.pending = ''
           this.seenEntries = new Set()
+          this.spokenSentences = 0
+          this.spokenOverflow = false
+          this.update({ truncated: false })
           const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
           this.interrupted = false
           trace(`prompt:${mode}`)
@@ -927,9 +935,21 @@ window.__ModuleLoader__.load({
         const maxChars = Number(settings.maxChars ?? this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
         const { sentences, rest } = splitSentences(this.pending, flush, maxChars)
         this.pending = rest
+        const budget = Number(settings.maxSpokenSentences ?? 3)
         for (const sentence of sentences) {
           const clean = speakable(sentence).replace(/[，,]+$/, '').trim()
-          if (clean !== '') void this.speak(clean)
+          if (clean === '') continue
+          // A phone call should not read an essay aloud: once the spoken budget
+          // is spent the rest stays visible in the panel but is not spoken.
+          if (this.spokenSentences >= budget) {
+            if (!this.spokenOverflow) {
+              this.spokenOverflow = true
+              this.update({ truncated: true })
+            }
+            continue
+          }
+          this.spokenSentences += 1
+          void this.speak(clean)
         }
       }
 
@@ -1109,6 +1129,7 @@ window.__ModuleLoader__.load({
                   ? t('开口说话可以打断', 'Speak to interrupt')
                   : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') : t('处理中…', 'Working…'),
               ),
+              state.truncated ? h('div', { style: styles.callHint }, t('这段话后面还有内容，展开看文字', 'More was written than spoken — expand to read')) : null,
               state.error ? h('div', { style: styles.callError }, state.error) : null,
               (state.userText || state.assistantText) ? h('div', { style: styles.transcript },
                 state.userText ? h('div', { style: styles.transcriptRow },
@@ -1385,6 +1406,7 @@ window.__ModuleLoader__.load({
           field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
           field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
           field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
+          field(t('最多念几句（其余只显示）', 'Spoken sentences per reply'), 'maxSpokenSentences', { type: 'number', min: 1, max: 10, step: 1 }),
           field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
           field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
 
