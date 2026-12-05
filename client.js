@@ -648,7 +648,19 @@ window.__ModuleLoader__.load({
           // Either the Session is gone or the Host reported a conflict; asking
           // create with the same identity reuses it when it is reusable and
           // mints a fresh one otherwise.
-          id = await sessions.create(preset ? { sessionId: id, agentPreset: preset } : { sessionId: id })
+          if (preset) {
+            try {
+              id = await sessions.create({ sessionId: id, agentPreset: preset })
+            } catch (error) {
+              // A profile without this preset must still be able to call; the
+              // voice session then runs whatever the default preset is.
+              trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
+              this.update({ presetMissing: true })
+              id = await sessions.create({ sessionId: id })
+            }
+          } else {
+            id = await sessions.create({ sessionId: id })
+          }
           reference = sessions.retain(id, { source: 'voice-global' })
           await reference.ready
           localStorage.setItem(SESSION_KEY, id)
@@ -1142,6 +1154,7 @@ window.__ModuleLoader__.load({
                   ? t('开口说话可以打断', 'Speak to interrupt')
                   : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') : t('处理中…', 'Working…'),
               ),
+              state.presetMissing ? h('div', { style: styles.callHint }, t('口语预设未生效，重启应用后会自动用上', 'Spoken preset inactive — restart the app to apply it')) : null,
               state.truncated ? h('div', { style: styles.callHint }, t('这段话后面还有内容，展开看文字', 'More was written than spoken — expand to read')) : null,
               state.error ? h('div', { style: styles.callError }, state.error) : null,
               (state.userText || state.assistantText) ? h('div', { style: styles.transcript },
