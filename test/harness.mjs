@@ -55,14 +55,21 @@ assert(Array.isArray(plugin.inject) && plugin.inject.includes('slots'), 'declare
 const registered = []
 /** Slot keys the module asked to inject into. */
 const injected = []
-plugin.apply({
+/** Minimal client context with both inject styles the module uses. */
+const context = {
   sessions: {},
   remote: {},
   slots: {
     inject(name, callback) { injected.push(name); callback() },
     register(spec, component) { registered.push({ ...spec, component }); return () => {} },
   },
-})
+  /** Activates a plugin once its service dependencies resolve. */
+  inject(services, apply) {
+    for (const service of services) injected.push(service)
+    return apply(context)
+  },
+}
+await plugin.apply(context, async () => { throw new Error('not installed in the harness') })
 
 assert(injected.includes('shell.overlay'), 'contributes to shell.overlay')
 assert(injected.includes('settings.section'), 'contributes to settings.section')

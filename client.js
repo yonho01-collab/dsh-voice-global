@@ -341,6 +341,7 @@ window.__ModuleLoader__.load({
         this.voicedMs = 0
         this.elapsedMs = 0
         this.watchdog = null
+        this.deviceRate = 48000
       }
 
       /**
@@ -475,6 +476,7 @@ window.__ModuleLoader__.load({
         })
         this.stream = stream
         const context = this.speaker.contextOf()
+        this.deviceRate = context.sampleRate
         this.source = context.createMediaStreamSource(stream)
         this.analyser = context.createAnalyser()
         this.analyser.fftSize = 1024
@@ -557,20 +559,18 @@ window.__ModuleLoader__.load({
         if (frames.length === 0) return
         let total = 0
         for (const frame of frames) total += frame.length
-        const context = this.speaker?.contextOf()
-        const rate = context ? context.sampleRate : 48000
+        const rate = this.deviceRate || 48000
         const samples = new Float32Array(total)
         let offset = 0
         for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
-        const wavBase64 = wavOf(samples, rate)
-        void this.recognize(wavBase64)
+        void this.recognize(wavOf(samples, rate), rate)
       }
 
       /**
        * Transcribe one utterance and submit it to the voice session.
        * @param {string} wavBase64 - canonical base64 16 kHz WAV.
        */
-      async recognize(wavBase64) {
+      async recognize(wavBase64, rate) {
         const speech = this.speech()
         if (speech === null || this.binding === null) return
         this.update({ phase: 'thinking' })
@@ -999,22 +999,77 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Mount the two slot contributions once their dependencies are served. */
+    function registerContributions(ctx) {
+      const Dock = makeDock(ctx)
+      const SettingsPage = makeSettingsPage(ctx)
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'voice-global',
+        order: 40,
+      }, Dock))
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: 'voice-global',
+        order: 30,
+        label: () => t('语音频道', 'Voice channel'),
+      }, SettingsPage))
+    }
+
+    /**
+     * Generated voiceSpeech Remote must be mounted before its namespace exists;
+     * the same contribution the speech plugin publishes is mounted again here
+     * because Registry mounting is idempotent, so whichever plugin mounts first
+     * makes `remote.voiceSpeech` available to both.
+     * @param {any} ctx - client plugin context.
+     * @param {object | undefined} contribution - generated Remote definitions.
+     * @returns {Function} disposer that withdraws this plugin's claim.
+     */
+    async function mountSpeech(ctx, contribution) {
+      if (!contribution || typeof ctx?.remote?.$mount !== 'function') return () => {}
+      return await ctx.remote.$mount(contribution)
+    }
+
+    /**
+     * Load the speech plugin's generated Remote definitions by dynamic import.
+     * The browser module table resolves installed packages, and a profile
+     * without a speech plugin simply leaves the namespace absent.
+     * @param {Function} load - host `require` narrowed to dynamic imports.
+     * @returns {Promise<object | undefined>} the contribution, or undefined.
+     */
+    async function loadSpeechContribution(load) {
+      for (const specifier of [
+        '@deepseek-ai/dsh-voice-speech-doubao/remote',
+        '@deepseek-ai/dsh-voice-speech-doubao',
+      ]) {
+        try {
+          const loaded = await load(specifier)
+          const candidate = loaded?.default ?? loaded
+          if (candidate && typeof candidate === 'object') return candidate
+        } catch {
+          // Not installed under this name; try the next specifier.
+        }
+      }
+      return undefined
+    }
+
     return {
       inject: ['slots', 'sessions', 'remote'],
-      apply(ctx) {
-        const Dock = makeDock(ctx)
-        const SettingsPage = makeSettingsPage(ctx)
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'voice-global',
-          order: 40,
-        }, Dock))
-        ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: 'voice-global',
-          order: 30,
-          label: () => t('语音频道', 'Voice channel'),
-        }, SettingsPage))
+      /**
+       * Mount the speech namespace first, then the slot contributions that use it.
+       * @param {any} ctx - client plugin context.
+       * @param {Function} load - host `require` used for the optional dynamic import.
+       */
+      async apply(ctx, load) {
+        const contribution = await loadSpeechContribution(load)
+        const unmount = await mountSpeech(ctx, contribution)
+        try {
+          await ctx.inject(['slots', 'sessions', 'remote', 'remote.voiceSpeech'], registerContributions)
+        } catch (error) {
+          await unmount()
+          throw error
+        }
+        return async () => { await unmount() }
       },
     }
   },
