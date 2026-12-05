@@ -942,7 +942,8 @@ window.__ModuleLoader__.load({
         if (!active) {
           // A labelled pill, not a bare orb: a lone circle at the window edge
           // is easy to miss among the host's own floating controls.
-          return h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
+          return h('div', { style: styles.layer, 'data-testid': 'voice-global-layer' },
+            h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
             h('button', {
               type: 'button',
               title: t('开始全局语音通话（⌥V）', 'Start a global voice call (⌥V)'),
@@ -951,10 +952,12 @@ window.__ModuleLoader__.load({
             },
             h('span', { style: styles.pillIcon }, phoneIcon(false)),
             h('span', { style: styles.pillLabel }, t('语音通话 ⌥V', 'Voice ⌥V')),
-            ))
+            )),
+          )
         }
 
-        return h('div', { style: styles.root, 'data-testid': 'voice-global-active' },
+        return h('div', { style: styles.layer, 'data-testid': 'voice-global-layer' },
+          h('div', { style: styles.root, 'data-testid': 'voice-global-active' },
           h('div', { style: styles.card },
             h('div', { style: styles.header },
               h('span', { style: styles.dot(state.phase) }),
@@ -1002,6 +1005,7 @@ window.__ModuleLoader__.load({
               ),
             ) : null,
           ),
+          ),
         )
       }
 
@@ -1025,10 +1029,19 @@ window.__ModuleLoader__.load({
 
     /** Inline styles: the dock is self-contained and inherits host theme tokens. */
     const styles = {
-      root: {
+      layer: {
+        // One fixed-position layer of its own, so the control cannot be pushed
+        // around by the host's grid frame or by this layer's own contents.
         position: 'fixed',
-        right: 24,
-        bottom: 110,
+        inset: '0',
+        pointerEvents: 'none',
+        zIndex: 2147483600,
+      },
+      root: {
+        position: 'absolute',
+        right: '24px',
+        bottom: '110px',
+        margin: 0,
         zIndex: 2147483000,
         pointerEvents: 'auto',
         font: 'inherit',
