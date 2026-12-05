@@ -393,6 +393,8 @@ window.__ModuleLoader__.load({
         this.seenEntries = new Set()
         /** Set when the user cut the assistant off, so the next prompt steers. */
         this.interrupted = false
+        /** Incremented whenever queued speech must be abandoned. */
+        this.speakGeneration = 0
         /** Whether an answer is outstanding, and the gate a queued utterance waits on. */
         this.turnOpen = false
         this.turnTail = Promise.resolve()
@@ -480,6 +482,13 @@ window.__ModuleLoader__.load({
           pitch: Number(settings.pitch) || 0,
           style,
         }
+      }
+
+      /** Abandon whatever is queued or still streaming to the speaker. */
+      cutSpeech() {
+        this.speakGeneration += 1
+        this.speaker?.stop()
+        this.speechTail = Promise.resolve()
       }
 
       /** Run the call timer and publish elapsed seconds once per tick. */
@@ -713,10 +722,9 @@ window.__ModuleLoader__.load({
         const needed = this.speaker?.playing ? Math.max(minSpeechMs, 120) : Math.max(minSpeechMs, 60)
         if (this.voicedMs < needed) return
 
-        if (this.speaker?.playing) {
-          // Real barge-in: stop the voice immediately and tell the next prompt
-          // to steer the running turn instead of queueing behind it.
-          this.speaker.stop()
+        if (this.speaker?.playing || this.state.phase === 'speaking') {
+          // Real barge-in: drop the queued voice and steer the running turn.
+          this.cutSpeech()
           this.interrupted = true
           this.update({ phase: 'listening' })
         }
@@ -837,7 +845,7 @@ window.__ModuleLoader__.load({
           // the call stuck on "speaking" forever.
           this.awaiting = false
           this.closeTurn()
-          if (this.speaker?.playing) this.speaker.stop()
+          this.cutSpeech()
           this.update({ phase: 'listening', error: t('回复超时', 'Reply timed out') })
         }, 120000)
       }
@@ -950,10 +958,14 @@ window.__ModuleLoader__.load({
         const handle = speech.synthesize(request, new AbortController().signal)
         try {
           const stream = unwrap(handle)
+          const generation = this.speakGeneration
           this.speechTail = this.speechTail.then(async () => {
-            if (this.speaker === null) return
+            // A barge-in bumps the generation; anything in flight for the old
+            // one must not keep appending, or the cut answer resumes speaking.
+            if (this.speaker === null || generation !== this.speakGeneration) return
             this.update({ phase: 'speaking' })
             for await (const chunk of stream) {
+              if (generation !== this.speakGeneration) break
               if (!chunk?.audio) continue
               this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
               this.scheduleSettle()
