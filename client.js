@@ -1168,7 +1168,13 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
             h('button', {
               type: 'button',
-              onClick: () => setDraft(saveSettings(DEFAULT_SETTINGS)),
+              onClick: () => {
+                // Clear overrides and reset the draft; the page never persists
+                // on its own, saving stays an explicit action.
+                localStorage.removeItem(SETTINGS_KEY)
+                setDraft({ ...DEFAULT_SETTINGS })
+                setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
+              },
               style: styles.ghost,
             }, t('恢复默认', 'Restore defaults')),
             note ? h('span', { style: styles.hint }, note) : null,
