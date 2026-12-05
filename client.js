@@ -634,6 +634,7 @@ window.__ModuleLoader__.load({
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
+        this.closePresence()
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
         if (this.processor !== null) {
