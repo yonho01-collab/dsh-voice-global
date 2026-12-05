@@ -454,25 +454,38 @@ window.__ModuleLoader__.load({
       async openSession() {
         const sessions = this.ctx.sessions
         const stored = localStorage.getItem(SESSION_KEY)
-        let id = null
-        if (stored) {
-          try {
-            const reference = sessions.retain(stored, { source: 'voice-global' })
-            await reference.ready
-            this.reference = reference
-            id = stored
-          } catch {
-            this.reference = null
-          }
-        }
-        if (id === null) {
-          id = await sessions.create(this.settings?.agentPreset ? { agentPreset: this.settings.agentPreset } : {})
-          const reference = sessions.retain(id, { source: 'voice-global' })
+        // One stable identity for this browser: remembered across reloads, and
+        // reused by the Host whenever that Session is still blank, so retrying
+        // a failed call does not leave blank Sessions behind.
+        let id = stored || `voice-global-${crypto.randomUUID()}`
+        if (!stored) localStorage.setItem(SESSION_KEY, id)
+        const preset = this.settings?.agentPreset
+        let reference = null
+        try {
+          reference = sessions.retain(id, { source: 'voice-global' })
           await reference.ready
-          this.reference = reference
+        } catch (error) {
+          trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
+          reference = null
+        }
+        // A retained Session without a live binding is not usable (the Host
+        // never materialized it); treat it as absent instead of reusing it.
+        if (reference !== null && !reference.binding) {
+          trace('session:no-binding')
+          try { reference.release() } catch { /* released */ }
+          reference = null
+        }
+        if (reference === null) {
+          // Either the Session is gone or the Host reported a conflict; asking
+          // create with the same identity reuses it when it is reusable and
+          // mints a fresh one otherwise.
+          id = await sessions.create(preset ? { sessionId: id, agentPreset: preset } : { sessionId: id })
+          reference = sessions.retain(id, { source: 'voice-global' })
+          await reference.ready
           localStorage.setItem(SESSION_KEY, id)
           try { await reference.binding.session.rename(this.settings?.sessionTitle || t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
         }
+        this.reference = reference
         this.binding = this.reference.binding
         this.update({ sessionId: id })
         this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
