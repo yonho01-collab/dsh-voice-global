@@ -940,13 +940,18 @@ window.__ModuleLoader__.load({
         }[state.phase] ?? ''
 
         if (!active) {
+          // A labelled pill, not a bare orb: a lone circle at the window edge
+          // is easy to miss among the host's own floating controls.
           return h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
             h('button', {
               type: 'button',
               title: t('开始全局语音通话（⌥V）', 'Start a global voice call (⌥V)'),
               onClick: () => void channel.start(),
-              style: styles.orb,
-            }, phoneIcon(false)))
+              style: styles.pill,
+            },
+            h('span', { style: styles.pillIcon }, phoneIcon(false)),
+            h('span', { style: styles.pillLabel }, t('语音通话 ⌥V', 'Voice ⌥V')),
+            ))
         }
 
         return h('div', { style: styles.root, 'data-testid': 'voice-global-active' },
@@ -1022,12 +1027,22 @@ window.__ModuleLoader__.load({
     const styles = {
       root: {
         position: 'fixed',
-        right: 18,
-        bottom: 84,
+        right: 24,
+        bottom: 110,
         zIndex: 2147483000,
         pointerEvents: 'auto',
         font: 'inherit',
       },
+      pill: {
+        display: 'inline-flex', alignItems: 'center', gap: 8,
+        height: 40, padding: '0 14px 0 10px', borderRadius: 20,
+        border: '1px solid rgba(47,111,237,.55)',
+        background: '#2f6fed', color: '#fff',
+        font: 'inherit', fontSize: 13, fontWeight: 600,
+        cursor: 'pointer', boxShadow: '0 4px 14px rgba(47,111,237,.35)',
+      },
+      pillIcon: { display: 'grid', placeItems: 'center', width: 20, height: 20 },
+      pillLabel: { whiteSpace: 'nowrap' },
       orb: {
         width: 44, height: 44, borderRadius: 22, border: '1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))',
         background: 'var(--dsw-alias-bg-elevated, #fff)', color: 'var(--dsw-alias-text-primary, #111)',
