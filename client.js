@@ -15,6 +15,13 @@ window.__ModuleLoader__.load({
     /** Speech namespace handed over by the optional inject stage; null until it lands. */
     const speechHolder = { service: null }
 
+    /**
+     * The personal-agent call channel. Opening its stream makes the Host treat
+     * this session as a live voice call and inject its own call prompt, which is
+     * how the official voice UI gets its spoken-language behaviour.
+     */
+    const personalHolder = { service: null }
+
     /** Where the reusable voice-session id is remembered between page loads. */
     const SESSION_KEY = 'dsh.voice-global.session'
     /** Which Agent preset that remembered session was created with. */
@@ -39,7 +46,9 @@ window.__ModuleLoader__.load({
       maxChars: 600,
       maxSpokenSentences: 2,
       inputDevice: '',
-      agentPreset: 'voice-global',
+      // Empty: the voice session uses the normal agent, and the Host's own call
+      // prompt (opened through personalAgent.call) supplies the spoken style.
+      agentPreset: '',
       /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
       speaker: '',
       speechRate: 0,
@@ -382,6 +391,7 @@ window.__ModuleLoader__.load({
         this.catalog = null
         this.speaker = null
         this.speechTail = Promise.resolve()
+        this.closePresence()
         this.awaiting = false
         this.interrupted = false
         this.replyText = ''
@@ -402,6 +412,9 @@ window.__ModuleLoader__.load({
         this.interrupted = false
         /** Incremented whenever queued speech must be abandoned. */
         this.speakGeneration = 0
+        /** Live personal-agent call stream; null when not on a call. */
+        this.presenceStream = null
+        this.presenceAbort = null
         /** Playback echo grace window; frames inside it never count as speech. */
         this.playbackGuardUntil = 0
         /** Sentences already spoken in this turn, and whether more were cut. */
@@ -494,6 +507,37 @@ window.__ModuleLoader__.load({
           pitch: Number(settings.pitch) || 0,
           style,
         }
+      }
+
+      /** Tell the Host this session is on a call, so it injects the call prompt. */
+      openPresence(sessionId) {
+        const service = personalHolder.service
+        if (!service || typeof service.call !== 'function' || !sessionId) return
+        this.closePresence()
+        const abort = new AbortController()
+        this.presenceAbort = abort
+        try {
+          const stream = service.call(sessionId, abort.signal)
+          this.presenceStream = stream
+          void (async () => {
+            try {
+              for await (const _ of stream) { /* keep the call open */ }
+            } catch {
+              // Ending the call aborts the stream; that is the normal exit.
+            }
+          })()
+          trace('presence:open')
+        } catch (error) {
+          trace(`presence:failed ${String(error?.message ?? error).slice(0, 80)}`)
+        }
+      }
+
+      /** Close the personal-agent call channel, restoring the normal prompt. */
+      closePresence() {
+        try { this.presenceStream?.dispose?.() } catch { /* already gone */ }
+        try { this.presenceAbort?.abort() } catch { /* already gone */ }
+        this.presenceStream = null
+        this.presenceAbort = null
       }
 
       /** Abandon whatever is queued or still streaming to the speaker. */
@@ -673,6 +717,7 @@ window.__ModuleLoader__.load({
         }
         this.reference = reference
         this.binding = this.reference.binding
+        this.openPresence(id)
         this.update({ sessionId: id })
         this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
       }
@@ -1748,14 +1793,20 @@ window.__ModuleLoader__.load({
         // Speech is awaited separately: making it a hard dependency meant the
         // whole plugin (and its dock) disappeared whenever the namespace had
         // not been mounted yet, which is a cold-start race.
-        try {
-          ctx.inject?.(['remote.voiceSpeech'], inner => {
-            speechHolder.service = inner.remote.voiceSpeech
-            trace('speech:attached')
-            return () => { speechHolder.service = null }
-          })
-        } catch (error) {
-          trace(`speech:pending ${String(error?.message ?? error).slice(0, 80)}`)
+        for (const attach of [
+          ['remote.voiceSpeech', speechHolder, 'speech'],
+          ['remote.personalAgent', personalHolder, 'personal'],
+        ]) {
+          const [namespace, holder, label] = attach
+          try {
+            ctx.inject?.([namespace], inner => {
+              holder.service = namespace === 'remote.voiceSpeech' ? inner.remote.voiceSpeech : inner.remote.personalAgent
+              trace(`${label}:attached`)
+              return () => { holder.service = null }
+            })
+          } catch (error) {
+            trace(`${label}:pending ${String(error?.message ?? error).slice(0, 60)}`)
+          }
         }
         const SettingsPage = makeSettingsPage(ctx)
         ctx.effect(() => attachDock(ctx), 'voice-global: dock')

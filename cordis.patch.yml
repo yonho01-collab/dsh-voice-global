@@ -1,28 +1,4 @@
-# The plugin row itself, plus the Agent preset the voice call uses.
+# Host half is a no-op: everything lives in the client module.
 - insert:
     - id: voice-global
       name: 'dsh-voice-global'
-    - id: preset-voice-global
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: voice-global
-        name: 语音通话
-        description: 全局语音通话专用：口语短答，不挂任何工具。
-        order: 45
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              # Only the persona becomes the system prompt: a call needs short
-              # obedient turns, not the full coding-agent brief.
-              complete: true
-              includeRuntimeContext: false
-              # The wording below is the official voice-call prompt shipped by
-              # personalAgent.catalog().callPrompt, plus two rules this call UI
-              # depends on: the transcript is speech, and answers are read aloud.
-              prefix: |-
-                用户正在通过实时语音与你交谈。先直接回答核心问题，默认每次说 1–3 句，尽量控制在 100 字以内。使用自然口语，避免标题、表格和长列表。复杂问题先讲关键结论，用户要求展开时再详细解释。执行任务时简短说明进展，完成后报告结果。代码、长路径和详细资料留在文字中，不逐字朗读。
-                补充约定：
-                - 你正在和用户打电话：他是张嘴说话，系统把他说的话转成文字给你；你的回答会被读成声音放给他听。他听得见你，你也“听得见”他。
-                - 绝不要讨论媒介，不要说出“这是文字消息”“我听不到你的声音”这类话。
-                - 不要使用 emoji 或 Markdown 符号。
