@@ -378,6 +378,8 @@ window.__ModuleLoader__.load({
         this.deviceRate = 48000
         /** Event-window entries already folded into the current reply. */
         this.seenEntries = new Set()
+        /** Poll that returns the call to `listening` after playback drains. */
+        this.settleTimer = null
       }
 
       /**
@@ -472,6 +474,7 @@ window.__ModuleLoader__.load({
         this.utterance = []
         this.preroll = []
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
+        if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
         if (this.processor !== null) {
@@ -623,6 +626,29 @@ window.__ModuleLoader__.load({
         this.update({ phase: 'listening' })
       }
 
+      /** Watch the playback queue until it empties, then publish `listening`. */
+      scheduleSettle() {
+        if (this.settleTimer !== null) return
+        this.settleTimer = setInterval(() => {
+          this.settlePlayback()
+          if (this.state.phase !== 'speaking' || this.speaker === null) {
+            clearInterval(this.settleTimer)
+            this.settleTimer = null
+          }
+        }, 250)
+      }
+
+      /**
+       * Leave `speaking` once the queue has drained; idempotent and safe to
+       * call from a timer, since the queue can run dry after the last promise
+       * has already settled.
+       */
+      settlePlayback() {
+        if (this.awaiting) return
+        if (this.speaker?.playing) return
+        if (this.state.phase === 'speaking') this.update({ phase: 'listening' })
+      }
+
       /** Close the current utterance and send it for recognition. */
       finishUtterance() {
         if (!this.recording) return
@@ -687,8 +713,11 @@ window.__ModuleLoader__.load({
       armWatchdog() {
         if (this.watchdog !== null) clearTimeout(this.watchdog)
         this.watchdog = setTimeout(() => {
-          if (!this.awaiting) return
+          // `awaiting` is already false once the reply has been spoken; a
+          // synthesizer that stalls while audio is queued would otherwise leave
+          // the call stuck on "speaking" forever.
           this.awaiting = false
+          if (this.speaker?.playing) this.speaker.stop()
           this.update({ phase: 'listening', error: t('回复超时', 'Reply timed out') })
         }, 120000)
       }
@@ -803,6 +832,7 @@ window.__ModuleLoader__.load({
             for await (const chunk of stream) {
               if (!chunk?.audio) continue
               this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
+              this.scheduleSettle()
             }
           }).catch(error => {
             trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
