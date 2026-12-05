@@ -674,17 +674,6 @@ window.__ModuleLoader__.load({
        * Transcribe one utterance and submit it to the voice session.
        * @param {string} wavBase64 - canonical base64 16 kHz WAV.
        */
-      /**
-       * Make sure the speech namespace exists; a profile without a speech
-       * plugin has nothing to offer, so the dock says so instead of failing later.
-       * @returns {any} the speech service in use.
-       */
-      speechForCall() {
-        const service = this.speech()
-        if (service === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
-        return service
-      }
-
       async recognize(wavBase64) {
         const speech = this.speech()
         if (speech === null) return
