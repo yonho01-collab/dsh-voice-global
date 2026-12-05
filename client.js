@@ -1443,7 +1443,8 @@ window.__ModuleLoader__.load({
             const card = mk('div', 'width:236px;border-radius:18px;padding:12px 14px 10px;background:#fff;color:#111;border:1px solid rgba(0,0,0,.1);box-shadow:0 12px 36px rgba(0,0,0,.18);font:inherit')
             card.setAttribute('data-testid', 'voice-global-active')
             const header = mk('div', 'display:flex;align-items:center;gap:8px')
-            header.appendChild(mk('span', 'width:8px;height:8px;border-radius:4px;background:#3b82f6', ''))
+            const dot = mk('span', 'width:8px;height:8px;border-radius:4px;background:#3b82f6')
+            header.appendChild(dot)
             const label = mk('span', 'flex:1;font-size:13px;font-weight:600')
             header.appendChild(label)
             const timer = mk('span', 'font-size:13px;opacity:.6;font-variant-numeric:tabular-nums;letter-spacing:.3px')
@@ -1478,10 +1479,12 @@ window.__ModuleLoader__.load({
             actions.appendChild(more)
             actions.appendChild(hang)
             card.appendChild(actions)
-            const sheet = mk('div', 'display:grid;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.08);font-size:11.5px')
+            // Collapsed by default: an empty bordered strip below the buttons
+            // reads as an unfinished card.
+            const sheet = mk('div', 'display:none;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.08);font-size:11.5px')
             card.appendChild(sheet)
             mount.appendChild(card)
-            mount.__ui = { label, timer, bars, hint, transcript, sheet }
+            mount.__ui = { label, timer, bars, hint, transcript, sheet, dot }
           }
         }
 
@@ -1490,11 +1493,14 @@ window.__ModuleLoader__.load({
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
         ui.label.textContent = statusLabel(state)
+        const tone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
+        ui.dot.style.background = tone
+        ui.dot.style.boxShadow = `0 0 0 4px ${tone}26`
         ui.timer.textContent = clock(state.duration)
         const level = state.recording || listening || speaking ? Math.min(1, state.level || 0) : 0
         for (const bar of ui.bars) {
           const scale = Number(bar.dataset.scale)
-          bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 2.2)) * 26)}px`
+          bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 1.35)) * 26)}px`
           bar.style.opacity = state.recording || speaking ? '1' : '0.4'
         }
         ui.hint.textContent = state.recording
@@ -1518,6 +1524,7 @@ window.__ModuleLoader__.load({
         if (state.truncated) ui.transcript.appendChild(mk('div', 'opacity:.6', t('后面还有内容，展开看文字', 'More text than spoken')))
         if (state.error) ui.transcript.appendChild(mk('div', 'color:#c0392b;word-break:break-word', state.error))
         ui.sheet.replaceChildren()
+        ui.sheet.style.display = sheetOpen ? 'grid' : 'none'
         if (sheetOpen) {
           const row = mk('div', 'display:flex;align-items:center;gap:8px')
           row.appendChild(mk('span', 'opacity:.6;min-width:28px', t('音量', 'Volume')))
