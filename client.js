@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
 
     /** Where the reusable voice-session id is remembered between page loads. */
     const SESSION_KEY = 'dsh.voice-global.session'
+    /** Which Agent preset that remembered session was created with. */
+    const PRESET_KEY = 'dsh.voice-global.session-preset'
     /** Where the call preferences are remembered between page loads. */
     const SETTINGS_KEY = 'dsh.voice-global.settings'
     /**
@@ -35,7 +37,7 @@ window.__ModuleLoader__.load({
       maxChars: 600,
       maxSpokenSentences: 3,
       inputDevice: '',
-      agentPreset: '',
+      agentPreset: 'voice-global',
       /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
       speaker: '',
       speechRate: 0,
@@ -609,13 +611,24 @@ window.__ModuleLoader__.load({
       /** Create or reopen the dedicated voice session and watch its replies. */
       async openSession() {
         const sessions = this.ctx.sessions
-        const stored = localStorage.getItem(SESSION_KEY)
+        const preset = this.settings?.agentPreset || ''
+        const storedPreset = localStorage.getItem(PRESET_KEY) ?? ''
+        let stored = localStorage.getItem(SESSION_KEY)
+        // A session keeps the preset it was created with, so switching presets
+        // must start a fresh one instead of silently keeping the old persona.
+        if (stored !== null && storedPreset !== preset) {
+          trace(`session:preset-changed ${storedPreset || '(default)'} -> ${preset || '(default)'}`)
+          localStorage.removeItem(SESSION_KEY)
+          stored = null
+        }
         // One stable identity for this browser: remembered across reloads, and
         // reused by the Host whenever that Session is still blank, so retrying
         // a failed call does not leave blank Sessions behind.
         let id = stored || `voice-global-${crypto.randomUUID()}`
-        if (!stored) localStorage.setItem(SESSION_KEY, id)
-        const preset = this.settings?.agentPreset
+        if (!stored) {
+          localStorage.setItem(SESSION_KEY, id)
+          localStorage.setItem(PRESET_KEY, preset)
+        }
         let reference = null
         try {
           reference = sessions.retain(id, { source: 'voice-global' })

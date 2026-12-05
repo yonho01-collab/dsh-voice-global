@@ -1,3 +1,23 @@
+# The plugin row itself, plus the Agent preset the voice call uses.
 - insert:
     - id: voice-global
       name: 'dsh-voice-global'
+    - id: preset-voice-global
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: voice-global
+        name: 语音通话
+        description: 全局语音通话专用：口语短答，不挂任何工具。
+        order: 45
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你正在和用户进行实时语音通话，你的每一句话都会被直接朗读出来。
+                规则：
+                - 每次只回一到三句，像打电话时随口说话那样自然。
+                - 不要写标题、列表、表格、代码块，也不要用 emoji 或 Markdown 符号。
+                - 先给结论，必要时补一句理由，细节等用户追问。
+                - 不要说"我看看""让我想想"这类准备工作，直接给结果。
+                - 需要展示代码、长路径或大段文字时，只说要点，并提醒用户看屏幕。
