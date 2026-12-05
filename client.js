@@ -399,7 +399,11 @@ window.__ModuleLoader__.load({
           this.update({ phase: 'listening' })
         } catch (error) {
           this.report(stage, error)
-          await this.stop(true)
+          // A microphone failure must not tear down the session we just opened:
+          // keeping it lets the next attempt skip session creation, which is
+          // what previously left a trail of blank Sessions.
+          const keepSession = stage === 'microphone' && this.binding !== null
+          await this.stop(true, keepSession)
         }
       }
 
@@ -418,7 +422,7 @@ window.__ModuleLoader__.load({
        * End the call and release every resource.
        * @param {boolean} keepState - keep the current error/labels instead of resetting.
        */
-      async stop(keepState) {
+      async stop(keepState, keepSession) {
         this.recording = false
         this.utterance = []
         this.preroll = []
@@ -434,9 +438,11 @@ window.__ModuleLoader__.load({
         if (this.sink != null) { try { this.sink.disconnect() } catch { /* detached */ } this.sink = null }
         this.speaker?.dispose()
         this.speaker = null
-        if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
-        if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
-        this.binding = null
+        if (!keepSession) {
+          if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
+          if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
+          this.binding = null
+        }
         this.awaiting = false
         this.replyText = ''
         this.pending = ''
@@ -746,7 +752,12 @@ window.__ModuleLoader__.load({
      */
     function makeDock(ctx) {
       const channel = new VoiceChannel(ctx)
-      makeDock.channel = channel
+      // Diagnostic hook, opt-in so ordinary use keeps no globals: setting
+      // `dsh.voice-global.debug` to 1 exposes the channel on `__vgChannel`,
+      // which lets a maintainer drive one utterance past the microphone.
+      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+        globalThis.__vgChannel = channel
+      }
 
       function VoiceDock() {
         const [, force] = React.useState(0)
