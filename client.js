@@ -373,7 +373,11 @@ window.__ModuleLoader__.load({
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
         const remote = this.ctx.remote
-        return remote && remote.voiceSpeech ? remote.voiceSpeech : null
+        const service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
+        if (service !== null) this.voiceService = service
+        // The remote namespace can disappear when its owning fiber reloads
+        // (for example after a hot update); the cached face keeps the call alive.
+        return service ?? this.voiceService ?? null
       }
 
 
@@ -717,20 +721,27 @@ window.__ModuleLoader__.load({
         if (speech === null || this.speaker === null) return
         const trimmed = text.trim()
         if (trimmed === '') return
-        this.speechTail = this.speechTail.then(async () => {
-          if (this.speaker === null) return
-          this.update({ phase: 'speaking' })
-          const stream = speech.synthesize({ text: trimmed }, new AbortController().signal)
-          for await (const chunk of stream) {
-            if (!chunk?.audio) continue
-            this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
-          }
-        }).catch(error => {
-          this.update({ error: error instanceof Error ? error.message : String(error) })
-        }).finally(() => {
-          if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
-        })
-        await this.speechTail
+        // A stream method returns a stream handle, not a plain async iterable:
+        // unwrap a Remote result envelope before consuming the audio chunks.
+        const handle = speech.synthesize({ text: trimmed }, new AbortController().signal)
+        try {
+          const stream = unwrap(handle)
+          this.speechTail = this.speechTail.then(async () => {
+            if (this.speaker === null) return
+            this.update({ phase: 'speaking' })
+            for await (const chunk of stream) {
+              if (!chunk?.audio) continue
+              this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
+            }
+          }).catch(error => {
+            trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
+          }).finally(() => {
+            if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
+          })
+          await this.speechTail
+        } catch (error) {
+          trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`)
+        }
       }
 
       /**
