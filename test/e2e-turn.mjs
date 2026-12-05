@@ -27,16 +27,16 @@ const ctx = await browser.newContext()
 const [name, value] = (process.env.VG_COOKIE || '').split('=')
 if (name && value) await ctx.addCookies([{ name, value, domain: '127.0.0.1', path: '/', httpOnly: false, sameSite: 'Lax' }])
 const page = await ctx.newPage()
-await page.addInitScript(() => {
+const CONFIG = { preset: process.env.VG_PRESET || '', turns: Number(process.env.VG_TURNS) || 1 }
+await page.addInitScript(cfg => {
+  // The channel is only exposed on demand; the preset and turn count ride along
+  // so one navigate sets up the whole run.
+  window.__vgPreset = cfg.preset
+  window.__vgTurns = cfg.turns
   localStorage.setItem('dsh.voice-global.debug', '1')
-  if (window.__vgPresetInjected === undefined) window.__vgPresetInjected = true
-})
-await page.addInitScript(preset => {
-  window.__vgPreset = preset
   localStorage.removeItem('dsh.voice-global.session')
   localStorage.removeItem('dsh.voice-global.session-preset')
-}, process.env.VG_PRESET || '')
-page.on('pageerror', e => console.log('PAGEERR', String(e).slice(0, 120)))
+}, CONFIG)
 await page.goto(process.env.VG_URL, { waitUntil: 'domcontentloaded' })
 await page.waitForTimeout(13000)
 
@@ -104,20 +104,29 @@ const result = await page.evaluate(async () => {
       await new Promise(r => setTimeout(r, step))
     }
   }
-  await feed(pcm48)
-  out.afterSpeech = ch.getSnapshot().recording
-  await feed(new Float32Array(outRate * 1.5))
-  out.afterSilence = ch.getSnapshot().recording
-
-  for (let i = 0; i < 40; i += 1) {
-    await new Promise(r => setTimeout(r, 500))
-    const snap = ch.getSnapshot()
-    if (!out.phases.includes(snap.phase)) out.phases.push(snap.phase)
-    out.user = snap.userText || out.user
-    out.reply = (snap.assistantText || '').slice(0, 100)
-    out.error = snap.error || out.error
-    if (snap.phase === 'listening' && out.appends > 0) break
+  const turns = []
+  const wanted = Math.max(1, Number(window.__vgTurns) || 1)
+  for (let turn = 1; turn <= wanted; turn += 1) {
+    const before = out.appends
+    await feed(pcm48)
+    if (turn === 1) out.afterSpeech = ch.getSnapshot().recording
+    await feed(new Float32Array(outRate * 1.5))
+    if (turn === 1) out.afterSilence = ch.getSnapshot().recording
+    let settled = false
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise(r => setTimeout(r, 500))
+      const snap = ch.getSnapshot()
+      if (!out.phases.includes(snap.phase)) out.phases.push(snap.phase)
+      out.user = snap.userText || out.user
+      out.reply = (snap.assistantText || '').slice(0, 100)
+      out.error = snap.error || out.error
+      if (snap.phase === 'listening' && out.appends > before) { settled = true; break }
+    }
+    turns.push({ turn, heard: ch.getSnapshot().userText, said: (ch.getSnapshot().assistantText || '').slice(0, 80), audio: out.appends - before, settled })
+    if (!settled) break
+    await new Promise(r => setTimeout(r, 800))
   }
+  out.turns = turns
   out.finalPhase = ch.getSnapshot().phase
   out.duration = ch.getSnapshot().duration
   return out
