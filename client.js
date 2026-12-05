@@ -1120,33 +1120,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Mount the two slot contributions once their dependencies are served.
-     * @param {any} ctx - a context that has already injected its services.
-     */
-    function registerContributions(ctx, outer) {
-      const Dock = makeDock(ctx)
-      if (outer) outer.voiceGlobal = { channel: makeDock.channel }
-      trace('slots:registering')
-      const SettingsPage = makeSettingsPage(ctx)
-      ctx.slots.inject('shell.overlay', () => {
-        trace('slot:injected')
-        const dispose = ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'voice-global',
-          order: 40,
-        }, Dock)
-        trace('slot:registered')
-        return dispose
-      })
-      ctx.slots.inject('settings.section', () => ctx.slots.register({
-        name: 'settings.section',
-        id: 'voice-global',
-        order: 30,
-        label: () => t('语音频道', 'Voice channel'),
-      }, SettingsPage))
-    }
-
-    /**
      * Record an activation step for diagnostics when the debug flag is set.
      * @param {string} message - step description.
      */
