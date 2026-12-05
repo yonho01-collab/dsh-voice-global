@@ -35,6 +35,11 @@ window.__ModuleLoader__.load({
       maxChars: 600,
       inputDevice: '',
       agentPreset: '',
+      /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
+      speaker: '',
+      speechRate: 0,
+      pitch: 0,
+      style: 'natural',
     }
 
     /**
@@ -371,6 +376,7 @@ window.__ModuleLoader__.load({
         this.speaker = null
         this.speechTail = Promise.resolve()
         this.awaiting = false
+        this.interrupted = false
         this.replyText = ''
         this.pending = ''
         this.closeTurn()
@@ -385,6 +391,8 @@ window.__ModuleLoader__.load({
         this.deviceRate = 48000
         /** Event-window entries already folded into the current reply. */
         this.seenEntries = new Set()
+        /** Set when the user cut the assistant off, so the next prompt steers. */
+        this.interrupted = false
         /** Whether an answer is outstanding, and the gate a queued utterance waits on. */
         this.turnOpen = false
         this.turnTail = Promise.resolve()
@@ -454,6 +462,26 @@ window.__ModuleLoader__.load({
       }
 
 
+      /**
+       * Compose the per-request voice selection.
+       * @returns {object | null} a complete preference, or null to keep Host defaults.
+       */
+      voicePreference() {
+        const settings = this.settings ?? loadSettings()
+        const catalog = this.catalog ?? {}
+        const speaker = settings.speaker || catalog.voice?.speaker
+        if (!speaker) return null
+        const known = Array.isArray(catalog.voices) ? catalog.voices.find(v => v.speaker === speaker) : undefined
+        const styles = known?.styles ?? ['natural']
+        const style = styles.includes(settings.style) ? settings.style : styles[0]
+        return {
+          speaker,
+          speechRate: Number(settings.speechRate) || 0,
+          pitch: Number(settings.pitch) || 0,
+          style,
+        }
+      }
+
       /** Run the call timer and publish elapsed seconds once per tick. */
       startCallClock() {
         this.stopCallClock()
@@ -489,7 +517,24 @@ window.__ModuleLoader__.load({
           stage = 'session'
           await this.openSession()
           stage = 'microphone'
-          await this.openMicrophone()
+          try {
+            await this.openMicrophone()
+          } catch (error) {
+            const name = error instanceof Error ? error.name : ''
+            if (name === 'NotAllowedError') {
+              throw new Error(t(
+                '麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试',
+                'Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry',
+              ))
+            }
+            if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+              throw new Error(t(
+                '没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认',
+                'No microphone found: check the device, or pick System default under Settings → Voice channel',
+              ))
+            }
+            throw error
+          }
           this.startCallClock()
           this.update({ phase: 'listening' })
         } catch (error) {
@@ -668,7 +713,13 @@ window.__ModuleLoader__.load({
         const needed = this.speaker?.playing ? Math.max(minSpeechMs, 120) : Math.max(minSpeechMs, 60)
         if (this.voicedMs < needed) return
 
-        if (this.speaker?.playing) this.speaker.stop()
+        if (this.speaker?.playing) {
+          // Real barge-in: stop the voice immediately and tell the next prompt
+          // to steer the running turn instead of queueing behind it.
+          this.speaker.stop()
+          this.interrupted = true
+          this.update({ phase: 'listening' })
+        }
         this.beginUtterance()
       }
 
@@ -757,7 +808,10 @@ window.__ModuleLoader__.load({
           this.replyText = ''
           this.pending = ''
           this.seenEntries = new Set()
-          await this.binding.session.prompt([{ type: 'text', text }], 'queue')
+          const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
+          this.interrupted = false
+          trace(`prompt:${mode}`)
+          await this.binding.session.prompt([{ type: 'text', text }], mode)
           this.armWatchdog()
         } catch (error) {
           this.awaiting = false
@@ -890,7 +944,10 @@ window.__ModuleLoader__.load({
         if (trimmed === '') return
         // A stream method returns a stream handle, not a plain async iterable:
         // unwrap a Remote result envelope before consuming the audio chunks.
-        const handle = speech.synthesize({ text: trimmed }, new AbortController().signal)
+        const request = { text: trimmed }
+        const voice = this.voicePreference()
+        if (voice !== null) request.voice = voice
+        const handle = speech.synthesize(request, new AbortController().signal)
         try {
           const stream = unwrap(handle)
           this.speechTail = this.speechTail.then(async () => {
@@ -1244,9 +1301,11 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           let cancelled = false
-          let speech = null
-          try { speech = ctx.remote && ctx.remote.voiceSpeech } catch { speech = null }
-          if (!speech) { setStatus({ available: false }); return }
+          const speech = speechHolder.service
+          if (!speech) {
+            setStatus({ available: false })
+            return
+          }
           void (async () => {
             try {
               const catalog = unwrap(await speech.catalog(new AbortController().signal))
@@ -1329,6 +1388,33 @@ window.__ModuleLoader__.load({
               device.label || t('未命名设备', 'Unnamed device'))),
             ),
           ),
+
+          h('div', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
+            h('select', {
+              value: draft.speaker || '',
+              onChange: event => setDraft({ ...draft, speaker: event.target.value }),
+              style: styles.input,
+            },
+            h('option', { value: '' }, t('跟随语音服务设置', 'Use the speech plugin setting')),
+            (status?.catalog?.voices ?? []).map(voice => h('option', { key: voice.speaker, value: voice.speaker },
+              `${voice.name} · ${voice.speaker}`)),
+            ),
+          ),
+
+          h('div', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('语气', 'Style')),
+            h('select', {
+              value: draft.style || 'natural',
+              onChange: event => setDraft({ ...draft, style: event.target.value }),
+              style: styles.input,
+            },
+            ['natural', 'gentle', 'lively'].map(style => h('option', { key: style, value: style }, style)),
+            ),
+          ),
+
+          field(t('语速（-50~100）', 'Speech rate (-50 to 100)'), 'speechRate', { type: 'number', min: -50, max: 100, step: 5 }),
+          field(t('音调（-12~12）', 'Pitch (-12 to 12)'), 'pitch', { type: 'number', min: -12, max: 12, step: 1 }),
 
           h('div', { style: styles.actions },
             h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
