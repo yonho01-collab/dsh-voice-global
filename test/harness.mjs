@@ -116,5 +116,17 @@ if (speakableSource) {
   assert(speakable('用 `code` 说明') === '用 code 说明', 'unwraps inline code')
 }
 
+// Entry identity: the same entry folded twice must not be folded again.
+const entryKeySource = source.match(/function entryKey[\s\S]*?\n    }\n/)?.[0]
+assert(typeof entryKeySource === 'string', 'entry identity helper is present')
+if (entryKeySource) {
+  const entryKey = new Function(`${entryKeySource}; return entryKey`)()
+  const durable = { type: 'event', event: { type: 'assistant/message', seq: 12 } }
+  const transient = { type: 'transient', event: { seq: 11, time: 1, data: { attemptId: 'a1', step: 0, chunk: { type: 'text-delta', text: 'x' } } } }
+  assert(entryKey(durable) !== entryKey(transient), 'durable and transient entries differ')
+  assert(entryKey(durable) === entryKey({ ...durable }), 'same durable entry keeps one identity')
+  assert(entryKey(transient) === entryKey({ ...transient, event: { ...transient.event } }), 'same transient entry keeps one identity')
+}
+
 console.log(failures === 0 ? '\nall checks passed' : `\n${failures} check(s) failed`)
 process.exit(failures === 0 ? 0 : 1)
