@@ -358,7 +358,14 @@ window.__ModuleLoader__.load({
 
       /** @returns {object} the current immutable state. */
       getSnapshot() {
-        return this.state
+        return this.state ?? (this.state = {
+          phase: 'idle',
+          level: 0,
+          userText: '',
+          assistantText: '',
+          error: null,
+          sessionId: null,
+        })
       }
 
       /**
