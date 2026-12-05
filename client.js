@@ -219,6 +219,19 @@ window.__ModuleLoader__.load({
      * @param {string} text - raw reply text.
      * @returns {string} speakable text.
      */
+    /**
+     * Stable identity for one event-window entry, used to fold each entry once.
+     * @param {object} entry - window entry.
+     * @returns {string} identity key.
+     */
+    function entryKey(entry) {
+      if (entry.type === 'transient') {
+        const data = entry.event?.data ?? {}
+        return `t:${String(data.attemptId)}:${String(data.step)}:${String(entry.event?.seq)}:${entry.event?.time ?? ''}`
+      }
+      return `e:${String(entry.event?.seq ?? entry.event?.type)}`
+    }
+
     function speakable(text) {
       return String(text ?? '')
         .replace(/```[\s\S]*?```/g, ' ')
@@ -363,6 +376,8 @@ window.__ModuleLoader__.load({
         this.elapsedMs = 0
         this.watchdog = null
         this.deviceRate = 48000
+        /** Event-window entries already folded into the current reply. */
+        this.seenEntries = new Set()
       }
 
       /**
@@ -659,6 +674,7 @@ window.__ModuleLoader__.load({
           this.awaiting = true
           this.replyText = ''
           this.pending = ''
+          this.seenEntries = new Set()
           await this.binding.session.prompt([{ type: 'text', text }], 'queue')
           this.armWatchdog()
         } catch (error) {
@@ -683,9 +699,21 @@ window.__ModuleLoader__.load({
         const snapshot = this.binding.eventSource.getSnapshot()
         const change = snapshot.change
         if (!change) return
-        if (change.kind === 'append') this.consume(change.entries)
-        else if (change.kind === 'settle-assistant' && change.entry) this.consume([change.entry], true)
-        else if (change.kind === 'replace') this.consume(change.entries)
+        // The same entries can be replayed as `append` and again once the
+        // attempt settles; remember what was folded so a reply never doubles.
+        const fold = (entries, settled) => {
+          if (!this.awaiting) return
+          const fresh = (entries ?? []).filter(entry => {
+            const id = entryKey(entry)
+            if (this.seenEntries.has(id)) return false
+            this.seenEntries.add(id)
+            return true
+          })
+          this.consume(fresh, settled)
+        }
+        if (change.kind === 'append') fold(change.entries, false)
+        else if (change.kind === 'settle-assistant') fold(change.entry ? [change.entry] : [], true)
+        else if (change.kind === 'replace') fold(change.entries, false)
       }
 
       /**
