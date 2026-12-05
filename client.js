@@ -564,14 +564,18 @@ window.__ModuleLoader__.load({
         const samples = new Float32Array(total)
         let offset = 0
         for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
-        void this.recognize(wavOf(samples, rate), rate)
+        void this.recognize(wavOf(samples, rate))
       }
 
       /**
        * Transcribe one utterance and submit it to the voice session.
        * @param {string} wavBase64 - canonical base64 16 kHz WAV.
        */
-      async recognize(wavBase64, rate) {
+      /**
+       * Transcribe one utterance and submit it to the voice session.
+       * @param {string} wavBase64 - canonical base64 16 kHz WAV.
+       */
+      async recognize(wavBase64) {
         const speech = this.speech()
         if (speech === null || this.binding === null) return
         this.update({ phase: 'thinking' })
@@ -733,8 +737,9 @@ window.__ModuleLoader__.load({
      */
     function makeDock(ctx) {
       const channel = new VoiceChannel(ctx)
+      makeDock.channel = channel
 
-      return function VoiceDock() {
+      function VoiceDock() {
         const [, force] = React.useState(0)
         const [open, setOpen] = React.useState(false)
         const state = channel.getSnapshot()
@@ -820,6 +825,8 @@ window.__ModuleLoader__.load({
           ),
         )
       }
+
+      return VoiceDock
     }
 
     /**
@@ -1004,8 +1011,9 @@ window.__ModuleLoader__.load({
      * Mount the two slot contributions once their dependencies are served.
      * @param {any} ctx - a context that has already injected its services.
      */
-    function registerContributions(ctx) {
+    function registerContributions(ctx, outer) {
       const Dock = makeDock(ctx)
+      if (outer) outer.voiceGlobal = { channel: makeDock.channel }
       const SettingsPage = makeSettingsPage(ctx)
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
@@ -1068,7 +1076,9 @@ window.__ModuleLoader__.load({
         const contribution = await loadSpeechContribution(load)
         const unmount = await mountSpeech(ctx, contribution)
         try {
-          await ctx.inject(['slots', 'sessions', 'remote', 'remote.voiceSpeech'], registerContributions)
+          await ctx.inject(['slots', 'sessions', 'remote', 'remote.voiceSpeech'], injected => {
+            registerContributions(injected, ctx)
+          })
         } catch (error) {
           await unmount()
           throw error
