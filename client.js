@@ -12,6 +12,9 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    /** Speech namespace handed over by the optional inject stage; null until it lands. */
+    const speechHolder = { service: null }
+
     /** Where the reusable voice-session id is remembered between page loads. */
     const SESSION_KEY = 'dsh.voice-global.session'
     /** Where the call preferences are remembered between page loads. */
@@ -427,20 +430,22 @@ window.__ModuleLoader__.load({
 
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
-        let remote = null
-        try {
-          remote = this.ctx.remote
-        } catch {
-          // The namespace can be transiently absent while its owner reloads.
-          remote = null
-        }
-        // The runner gates every service read on the declared inject list, so an
-        // undeclared namespace throws on ACCESS (not on use). Probe inside try.
-        let service = null
-        try {
-          service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
-        } catch {
-          service = null
+        // Filled by the optional `remote.voiceSpeech` stage in apply(); reading
+        // the namespace off `ctx.remote` here would be gated by the runner and
+        // throw, because it is deliberately not part of this plugin's inject.
+        let service = speechHolder.service
+        if (service === null) {
+          let remote = null
+          try {
+            remote = this.ctx.remote
+          } catch {
+            remote = null
+          }
+          try {
+            service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
+          } catch {
+            service = null
+          }
         }
         if (service !== null) this.voiceService = service
         // The remote namespace can disappear when its owning fiber reloads
@@ -1364,13 +1369,25 @@ window.__ModuleLoader__.load({
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote', 'remote.voiceSpeech'],
+      inject: ['slots', 'sessions', 'remote'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
        */
       apply(ctx) {
         trace('apply:start')
+        // Speech is awaited separately: making it a hard dependency meant the
+        // whole plugin (and its dock) disappeared whenever the namespace had
+        // not been mounted yet, which is a cold-start race.
+        try {
+          ctx.inject?.(['remote.voiceSpeech'], inner => {
+            speechHolder.service = inner.remote.voiceSpeech
+            trace('speech:attached')
+            return () => { speechHolder.service = null }
+          })
+        } catch (error) {
+          trace(`speech:pending ${String(error?.message ?? error).slice(0, 80)}`)
+        }
         const Dock = makeDock(ctx)
         const SettingsPage = makeSettingsPage(ctx)
         ctx.slots.inject('shell.overlay', () => {
