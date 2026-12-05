@@ -374,6 +374,7 @@ window.__ModuleLoader__.load({
         return remote && remote.voiceSpeech ? remote.voiceSpeech : null
       }
 
+
       /** Start a call: open the session, then the microphone. */
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
@@ -999,7 +1000,10 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Mount the two slot contributions once their dependencies are served. */
+    /**
+     * Mount the two slot contributions once their dependencies are served.
+     * @param {any} ctx - a context that has already injected its services.
+     */
     function registerContributions(ctx) {
       const Dock = makeDock(ctx)
       const SettingsPage = makeSettingsPage(ctx)
