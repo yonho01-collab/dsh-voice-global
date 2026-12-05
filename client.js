@@ -422,7 +422,13 @@ window.__ModuleLoader__.load({
 
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
-        const remote = this.ctx.remote
+        let remote = null
+        try {
+          remote = this.ctx.remote
+        } catch {
+          // The namespace can be transiently absent while its owner reloads.
+          remote = null
+        }
         const service = remote && remote.voiceSpeech ? remote.voiceSpeech : null
         if (service !== null) this.voiceService = service
         // The remote namespace can disappear when its owning fiber reloads
@@ -1133,7 +1139,8 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           let cancelled = false
-          const speech = ctx.remote && ctx.remote.voiceSpeech
+          let speech = null
+          try { speech = ctx.remote && ctx.remote.voiceSpeech } catch { speech = null }
           if (!speech) { setStatus({ available: false }); return }
           void (async () => {
             try {
@@ -1252,10 +1259,13 @@ window.__ModuleLoader__.load({
       /**
        * Static declaration: the dynamic client runner activates a plugin only
        * from this exported list, and a plain function's properties are not
-       * read. `remote.voiceSpeech` is provided by the speech plugin; without
-       * it the dock stays disabled and explains why.
+       * read. The speech namespace is required for a call but NOT declared
+       * here: voice-call ships it from its own nested node_modules, which the
+       * client runner cannot resolve, so declaring it left the whole plugin
+       * waiting forever and the dock never appeared. Availability is checked
+       * when a call starts instead.
        */
-      inject: ['slots', 'sessions', 'remote', 'remote.voiceSpeech'],
+      inject: ['slots', 'sessions', 'remote'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
