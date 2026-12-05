@@ -226,3 +226,19 @@ VG_URL="http://127.0.0.1:<端口>/" VG_COOKIE="<dsh-auth cookie>" node test/e2e-
 语音服务没有「修改配置」的远程接口，所以本插件不走 Host 配置：通话合成时把音色、语速、音调、语气**放进每次 synthesize 请求**（`voice` 字段），Host 的语音配置保持不动。
 
 已验证：设置里选小何 / Vivi / 云舟 / 小天，请求里就是对应 `speaker`；同一句话用两个音色合成，返回音频长度不同（74704 vs 75208 字节），说明服务端确实按参数换了声音。
+
+## 场景测试
+
+除了一次完整回合，还有两个场景脚本：
+
+```bash
+# 插话打断：说到一半被打断，必须停下并进入新一轮
+VG_URL=... VG_COOKIE=... node test/e2e-barge-in.mjs
+
+# 全局快捷键：按对了要起通话，按错了不能有反应
+VG_URL=... VG_COOKIE=... node test/e2e-hotkey.mjs
+```
+
+最近一次结果：
+- 插话：说话中 → `interrupted` → 麦克风接管 → 新一轮播了 9 段音频 → 回到在听
+- 快捷键：Alt+X 无反应，Alt+V 进入启动流程
