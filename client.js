@@ -1016,11 +1016,16 @@ window.__ModuleLoader__.load({
       if (outer) outer.voiceGlobal = { channel: makeDock.channel }
       trace('slots:registering')
       const SettingsPage = makeSettingsPage(ctx)
-      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-        name: 'shell.overlay',
-        id: 'voice-global',
-        order: 40,
-      }, Dock))
+      ctx.slots.inject('shell.overlay', () => {
+        trace('slot:injected')
+        const dispose = ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'voice-global',
+          order: 40,
+        }, Dock)
+        trace('slot:registered')
+        return dispose
+      })
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'voice-global',
@@ -1039,17 +1044,16 @@ window.__ModuleLoader__.load({
      * @returns {Function} disposer that withdraws this plugin's claim.
      */
     async function mountSpeech(ctx, rawContribution) {
-      if (!rawContribution || typeof ctx?.remote?.$mount !== 'function') return () => {}
+      if (!rawContribution || typeof ctx?.remote?.$mount !== 'function') return
       const contribution = normalizeContribution(rawContribution)
       if (!contribution) {
         trace('mount:skipped contribution lacks descriptors')
-        return () => {}
+        return
       }
       trace('mount:start')
       try {
-        const unmount = await ctx.remote.$mount(contribution)
+        await ctx.remote.$mount(contribution)
         trace('mount:ok')
-        return unmount
       } catch (error) {
         trace(`mount:failed ${String(error?.message ?? error).slice(0, 160)}`)
         throw error
@@ -1122,27 +1126,37 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'remote'],
       /**
-       * Mount the speech namespace first, then the slot contributions that use it.
-       * @param {any} ctx - client plugin context.
-       * @param {Function} load - host `require` used for the optional dynamic import.
+       * Static declaration: the dynamic client runner activates a plugin only
+       * from this exported list, and a plain function's properties are not
+       * read. `remote.voiceSpeech` is provided by the speech plugin; without
+       * it the dock stays disabled and explains why.
        */
-      async apply(ctx, load) {
+      inject: ['slots', 'sessions', 'remote', 'remote.voiceSpeech'],
+      /**
+       * Register the dock and the settings section.
+       * @param {any} ctx - client plugin context with every declared service.
+       */
+      apply(ctx) {
         trace('apply:start')
-        const contribution = await loadSpeechContribution(load)
-        trace(contribution ? 'apply:contribution-loaded' : 'apply:no-contribution')
-        const unmount = await mountSpeech(ctx, contribution)
-        try {
-          trace('apply:injecting')
-          await ctx.inject(['slots', 'sessions', 'remote', 'remote.voiceSpeech'], injected => {
-            registerContributions(injected, ctx)
-          })
-        } catch (error) {
-          await unmount()
-          throw error
-        }
-        return async () => { await unmount() }
+        const Dock = makeDock(ctx)
+        const SettingsPage = makeSettingsPage(ctx)
+        ctx.slots.inject('shell.overlay', () => {
+          trace('slot:injected')
+          const dispose = ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'voice-global',
+            order: 40,
+          }, Dock)
+          trace('slot:registered')
+          return dispose
+        })
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'voice-global',
+          order: 30,
+          label: () => t('语音频道', 'Voice channel'),
+        }, SettingsPage))
       },
     }
   },
