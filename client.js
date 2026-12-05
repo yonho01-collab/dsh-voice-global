@@ -367,6 +367,7 @@ window.__ModuleLoader__.load({
           sessionId: null,
           duration: 0,
           truncated: false,
+          recording: false,
         }
         this.listeners = new Set()
         this.reference = null
@@ -770,6 +771,7 @@ window.__ModuleLoader__.load({
       /** Promote the pre-roll buffer into a fresh utterance. */
       beginUtterance() {
         this.recording = true
+        this.update({ recording: true })
         this.utterance = this.preroll.slice()
         this.preroll = []
         this.silentMs = 0
@@ -805,6 +807,7 @@ window.__ModuleLoader__.load({
       finishUtterance() {
         if (!this.recording) return
         this.recording = false
+        this.update({ recording: false })
         this.voicedMs = 0
         const frames = this.utterance
         this.utterance = []
@@ -1119,14 +1122,16 @@ window.__ModuleLoader__.load({
         }, [])
 
         const active = state.phase !== 'idle'
-        const label = {
-          starting: t('连接中', 'Connecting'),
-          listening: t('在听', 'Listening'),
-          thinking: t('思考中', 'Thinking'),
-          speaking: t('AI 说话中', 'AI speaking'),
-          error: t('出错', 'Error'),
-          idle: t('语音', 'Voice'),
-        }[state.phase] ?? ''
+        const label = state.recording
+          ? t('你在说…', 'You are speaking…')
+          : {
+            starting: t('连接中', 'Connecting'),
+            listening: t('在听', 'Listening'),
+            thinking: t('思考中', 'Thinking'),
+            speaking: t('AI 说话中', 'AI speaking'),
+            error: t('出错', 'Error'),
+            idle: t('语音', 'Voice'),
+          }[state.phase] ?? ''
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
 
@@ -1157,9 +1162,11 @@ window.__ModuleLoader__.load({
             h('div', { style: styles.callBody },
               h(Waveform, { level: state.level, active: listening || speaking }),
               h('div', { style: styles.callHint },
-                speaking
-                  ? t('开口说话可以打断', 'Speak to interrupt')
-                  : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') : t('处理中…', 'Working…'),
+                state.recording
+                  ? t('说完停一下就会发送', 'Pause when done and it sends')
+                  : speaking ? t('开口说话可以打断', 'Speak to interrupt')
+                    : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it')
+                      : t('处理中…', 'Working…'),
               ),
               state.presetMissing ? h('div', { style: styles.callHint }, t('口语预设未生效，重启应用后会自动用上', 'Spoken preset inactive — restart the app to apply it')) : null,
               state.truncated ? h('div', { style: styles.callHint }, t('这段话后面还有内容，展开看文字', 'More was written than spoken — expand to read')) : null,
