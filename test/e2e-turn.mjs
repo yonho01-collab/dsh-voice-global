@@ -27,7 +27,15 @@ const ctx = await browser.newContext()
 const [name, value] = (process.env.VG_COOKIE || '').split('=')
 if (name && value) await ctx.addCookies([{ name, value, domain: '127.0.0.1', path: '/', httpOnly: false, sameSite: 'Lax' }])
 const page = await ctx.newPage()
-await page.addInitScript(() => localStorage.setItem('dsh.voice-global.debug', '1'))
+await page.addInitScript(() => {
+  localStorage.setItem('dsh.voice-global.debug', '1')
+  if (window.__vgPresetInjected === undefined) window.__vgPresetInjected = true
+})
+await page.addInitScript(preset => {
+  window.__vgPreset = preset
+  localStorage.removeItem('dsh.voice-global.session')
+  localStorage.removeItem('dsh.voice-global.session-preset')
+}, process.env.VG_PRESET || '')
 page.on('pageerror', e => console.log('PAGEERR', String(e).slice(0, 120)))
 await page.goto(process.env.VG_URL, { waitUntil: 'domcontentloaded' })
 await page.waitForTimeout(13000)
@@ -38,11 +46,14 @@ const result = await page.evaluate(async () => {
   const speech = ch.speech()
   if (!speech) return { noSpeech: true }
   const out = { phases: [], appends: 0 }
+  // Pass VG_PRESET to exercise a specific Agent preset (for example voice-global).
+  const preset = window.__vgPreset || ''
 
   const cat = await speech.catalog(new AbortController().signal)
   ch.catalog = cat && cat.ok !== undefined ? cat.value : cat
   ch.settings = { volume: 0, silenceMs: 600, threshold: 0.02, minSpeechMs: 120, maxUtteranceMs: 14000,
-    maxChars: 600, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural', agentPreset: '' }
+    maxChars: 600, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural',
+    agentPreset: preset }
 
   // Real speech from the TTS service.
   const tts = await speech.synthesize({ text: '你好，你能听到我说话吗' }, new AbortController().signal)
