@@ -686,7 +686,8 @@ window.__ModuleLoader__.load({
       }
 
       async recognize(wavBase64) {
-        const speech = this.speechForCall()
+        const speech = this.speech()
+        if (speech === null) return
         if (this.binding === null) {
           await this.openSession()
           if (this.binding === null) return
