@@ -1550,7 +1550,7 @@ window.__ModuleLoader__.load({
         unsubscribe()
         window.removeEventListener('keydown', onKey)
         host.remove()
-        void channel.stop(true)
+        void channel.stop()
       }
     }
 

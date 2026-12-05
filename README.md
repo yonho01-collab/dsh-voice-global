@@ -180,3 +180,20 @@ MIT
 ```
 
 装完必须完全重启应用。验证方式：插件管理器里 `include:voice-speech-doubao` 的 `fiberPhase` 要显示 `active`。
+
+## 为什么通话按钮曾经“看不见”
+
+DSH 的 `shell.overlay` slot 渲染在 `AppFrame` 的浮层里（`.overlayLayer { z-index: 20 }`），而会话正文所在的列会盖在它上面。结果：按钮在 DOM 里、坐标也对，但只要有聊天记录就既看不见也点不到。
+
+修法：通话面板不再走 slot，而是由 `attachDock()` 直接在 `document.body` 上挂一层 `position: fixed; inset: 0; z-index: 2147483647` 的透明层，面板放在右下角。设置页仍然走 `settings.section`，它没有层叠问题。
+
+## 验证方法（无需真人）
+
+Chromium 可以把一个 WAV 当作麦克风输入，因此整条链路可以自动验证：
+
+```bash
+chrome --use-fake-ui-for-media-stream \
+       --use-file-for-fake-audio-capture=/tmp/speech.wav
+```
+
+注意假设备会大幅衰减音量（满刻度文件测出来只有约 0.0015 RMS），所以验证时把「收音阈值」调到 0.0008 左右；真人真机保持默认 0.012 即可。
