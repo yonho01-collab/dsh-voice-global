@@ -369,6 +369,8 @@ window.__ModuleLoader__.load({
         this.awaiting = false
         this.replyText = ''
         this.pending = ''
+        this.closeTurn()
+        this.turnTail = Promise.resolve()
         this.recording = false
         this.utterance = []
         this.preroll = []
@@ -379,6 +381,10 @@ window.__ModuleLoader__.load({
         this.deviceRate = 48000
         /** Event-window entries already folded into the current reply. */
         this.seenEntries = new Set()
+        /** Whether an answer is outstanding, and the gate a queued utterance waits on. */
+        this.turnOpen = false
+        this.turnTail = Promise.resolve()
+        this.turnRelease = null
         /** Poll that returns the call to `listening` after playback drains. */
         this.settleTimer = null
       }
@@ -690,11 +696,20 @@ window.__ModuleLoader__.load({
           await this.openSession()
           if (this.binding === null) return
         }
+        // Speech arriving while the previous answer is still streaming must not
+        // seed a second turn: the old reply would land in the new one.
+        await this.turnTail
+        this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
+        this.turnOpen = true
         this.update({ phase: 'thinking' })
         try {
           const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
           const text = String(result?.text ?? '').trim()
-          if (text === '') { this.update({ phase: 'listening' }); return }
+          if (text === '') {
+            this.turnOpen = false
+            this.update({ phase: 'listening' })
+            return
+          }
           this.update({ userText: text, assistantText: '' })
           this.awaiting = true
           this.replyText = ''
@@ -704,8 +719,17 @@ window.__ModuleLoader__.load({
           this.armWatchdog()
         } catch (error) {
           this.awaiting = false
+          this.turnOpen = false
           this.update({ phase: 'listening', error: error instanceof Error ? error.message : String(error) })
         }
+      }
+
+      /** Mark the active turn finished and let a queued utterance start. */
+      closeTurn() {
+        this.turnOpen = false
+        const release = this.turnRelease
+        this.turnRelease = null
+        if (typeof release === 'function') release()
       }
 
       /** Fail the current turn if the reply never arrives. */
@@ -716,6 +740,7 @@ window.__ModuleLoader__.load({
           // synthesizer that stalls while audio is queued would otherwise leave
           // the call stuck on "speaking" forever.
           this.awaiting = false
+          this.closeTurn()
           if (this.speaker?.playing) this.speaker.stop()
           this.update({ phase: 'listening', error: t('回复超时', 'Reply timed out') })
         }, 120000)
@@ -769,6 +794,7 @@ window.__ModuleLoader__.load({
             }
             this.flushReply()
             this.awaiting = false
+            this.closeTurn()
             if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
             this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
