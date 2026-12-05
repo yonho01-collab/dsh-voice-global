@@ -59,6 +59,7 @@ const injected = []
 const context = {
   sessions: {},
   remote: {},
+  effect(factory, _label) { const dispose = factory(); return typeof dispose === 'function' ? dispose : () => {} },
   slots: {
     inject(name, callback) { injected.push(name); callback() },
     register(spec, component) { registered.push({ ...spec, component }); return () => {} },
@@ -66,9 +67,9 @@ const context = {
 }
 await plugin.apply(context)
 
-assert(injected.includes('shell.overlay'), 'contributes to shell.overlay')
 assert(injected.includes('settings.section'), 'contributes to settings.section')
-assert(registered.length === 2, 'registers exactly two slots')
+assert(!injected.includes('shell.overlay'), 'the call dock no longer rides the overlay slot')
+assert(registered.length === 1, 'registers exactly one slot (settings)')
 for (const entry of registered) {
   let tree
   try { tree = entry.component() } catch (error) { console.error('THREW', entry.name, String(error)) }

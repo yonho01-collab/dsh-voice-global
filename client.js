@@ -1355,6 +1355,206 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Mount the call dock as plain DOM on document.body.
+     *
+     * The slot system renders inside the frame's overlay layer, which the
+     * conversation column paints over: the control was present, visible to the
+     * DOM but not to the user and not clickable. A body-level fixed layer with
+     * the maximum z-index sidesteps that stacking context entirely.
+     * @param {any} ctx - client plugin context.
+     * @returns {() => void} disposer.
+     */
+    function attachDock(ctx) {
+      // Host-side or test runs have no DOM; the call UI simply does not exist there.
+      if (typeof document === 'undefined' || typeof document.body === 'undefined') return () => {}
+      const channel = new VoiceChannel(ctx)
+      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+        globalThis.__vgChannel = channel
+      }
+
+      /** @returns {HTMLElement} a styled element. */
+      const mk = (tag, css, text) => {
+        const node = document.createElement(tag)
+        if (css) node.style.cssText = css
+        if (text !== undefined) node.textContent = text
+        return node
+      }
+
+      const host = mk('div', 'position:fixed;inset:0;pointer-events:none;z-index:2147483647')
+      host.setAttribute('data-testid', 'voice-global-layer')
+      const mount = mk('div', 'position:absolute;right:24px;bottom:110px;pointer-events:auto;font:inherit')
+      host.appendChild(mount)
+      document.body.appendChild(host)
+
+      let sheetOpen = false
+      let built = ''
+
+      const ICON_UP = 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z'
+      /** @returns {SVGElement} the handset glyph. */
+      const phone = down => {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        svg.setAttribute('viewBox', '0 0 24 24')
+        svg.setAttribute('width', '16')
+        svg.setAttribute('height', '16')
+        svg.style.cssText = `display:block;transform:${down ? 'rotate(135deg)' : 'none'}`
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+        path.setAttribute('d', ICON_UP)
+        path.setAttribute('fill', 'currentColor')
+        svg.appendChild(path)
+        return svg
+      }
+
+      /** mm:ss for the call clock. @param {number} total - seconds. */
+      const clock = total => {
+        const seconds = Math.max(0, Math.floor(Number(total) || 0))
+        return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+      }
+
+      const statusLabel = state => state.recording
+        ? t('你在说…', 'You are speaking…')
+        : ({
+          starting: t('连接中', 'Connecting'),
+          listening: t('在听', 'Listening'),
+          thinking: t('思考中', 'Thinking'),
+          speaking: t('AI 说话中', 'AI speaking'),
+          error: t('出错', 'Error'),
+          idle: t('语音', 'Voice'),
+        }[state.phase] ?? '')
+
+      /** Build the idle button or the live call card for the current snapshot. */
+      function render() {
+        const state = channel.getSnapshot()
+        const key = state.phase === 'idle' ? 'idle' : 'call'
+        if (built !== key) {
+          mount.replaceChildren()
+          built = key
+          if (key === 'idle') {
+            const button = mk('button', 'display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px 0 12px;border-radius:20px;border:1px solid rgba(47,111,237,.55);background:#2f6fed;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(47,111,237,.35)')
+            button.type = 'button'
+            button.title = t('开始语音通话（⌥V）', 'Start a voice call (⌥V)')
+            button.setAttribute('data-testid', 'voice-global-idle')
+            button.appendChild(phone(false))
+            button.appendChild(mk('span', '', t('语音通话', 'Voice call')))
+            button.addEventListener('click', () => void channel.start())
+            mount.appendChild(button)
+          } else {
+            const card = mk('div', 'width:236px;border-radius:18px;padding:12px 14px 10px;background:#fff;color:#111;border:1px solid rgba(0,0,0,.1);box-shadow:0 12px 36px rgba(0,0,0,.18);font:inherit')
+            card.setAttribute('data-testid', 'voice-global-active')
+            const header = mk('div', 'display:flex;align-items:center;gap:8px')
+            header.appendChild(mk('span', 'width:8px;height:8px;border-radius:4px;background:#3b82f6', ''))
+            const label = mk('span', 'flex:1;font-size:13px;font-weight:600')
+            header.appendChild(label)
+            const timer = mk('span', 'font-size:13px;opacity:.6;font-variant-numeric:tabular-nums;letter-spacing:.3px')
+            timer.setAttribute('data-testid', 'voice-global-timer')
+            header.appendChild(timer)
+            card.appendChild(header)
+            const body = mk('div', 'display:grid;gap:8px;justify-items:center;padding:10px 0 6px')
+            const wave = mk('div', 'display:flex;align-items:center;gap:4px;height:34px')
+            const bars = []
+            for (const scale of [0.45, 0.8, 1, 0.75, 0.5]) {
+              const bar = mk('span', 'display:block;width:4px;border-radius:2px;background:#2f6fed;height:10px;transition:height .12s ease-out')
+              bar.dataset.scale = String(scale)
+              bars.push(bar)
+              wave.appendChild(bar)
+            }
+            body.appendChild(wave)
+            const hint = mk('div', 'font-size:11.5px;opacity:.62;text-align:center')
+            body.appendChild(hint)
+            const transcript = mk('div', 'width:100%;display:grid;gap:4px;max-height:92px;overflow:auto;padding:6px 8px;border-radius:10px;background:rgba(127,127,127,.08);font-size:11.5px')
+            body.appendChild(transcript)
+            card.appendChild(body)
+            const actions = mk('div', 'display:flex;align-items:center;justify-content:center;gap:14px;padding-top:4px')
+            const more = mk('button', 'width:34px;height:34px;border-radius:17px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:15px;cursor:pointer;opacity:.7', '⋯')
+            more.type = 'button'
+            more.title = t('更多', 'More')
+            more.addEventListener('click', () => { sheetOpen = !sheetOpen; render() })
+            const hang = mk('button', 'width:46px;height:34px;border-radius:17px;border:none;background:#e5484d;color:#fff;cursor:pointer;display:grid;place-items:center')
+            hang.type = 'button'
+            hang.title = t('挂断（⌥V）', 'Hang up (⌥V)')
+            hang.appendChild(phone(true))
+            hang.addEventListener('click', () => void channel.stop())
+            actions.appendChild(more)
+            actions.appendChild(hang)
+            card.appendChild(actions)
+            const sheet = mk('div', 'display:grid;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.08);font-size:11.5px')
+            card.appendChild(sheet)
+            mount.appendChild(card)
+            mount.__ui = { label, timer, bars, hint, transcript, sheet }
+          }
+        }
+
+        if (built === 'idle') return
+        const ui = mount.__ui
+        const speaking = state.phase === 'speaking'
+        const listening = state.phase === 'listening'
+        ui.label.textContent = statusLabel(state)
+        ui.timer.textContent = clock(state.duration)
+        const level = state.recording || listening || speaking ? Math.min(1, state.level || 0) : 0
+        for (const bar of ui.bars) {
+          const scale = Number(bar.dataset.scale)
+          bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 2.2)) * 26)}px`
+          bar.style.opacity = state.recording || speaking ? '1' : '0.4'
+        }
+        ui.hint.textContent = state.recording
+          ? t('说完停一下就会发送', 'Pause when done and it sends')
+          : speaking ? t('开口说话可以打断', 'Speak to interrupt')
+            : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it')
+              : t('处理中…', 'Working…')
+        ui.transcript.replaceChildren()
+        if (state.userText) {
+          const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
+          row.appendChild(mk('span', 'opacity:.5;min-width:20px', t('你', 'You')))
+          row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.userText))
+          ui.transcript.appendChild(row)
+        }
+        if (state.assistantText) {
+          const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
+          row.appendChild(mk('span', 'opacity:.5;min-width:20px', 'AI'))
+          row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.assistantText.slice(0, 400)))
+          ui.transcript.appendChild(row)
+        }
+        if (state.truncated) ui.transcript.appendChild(mk('div', 'opacity:.6', t('后面还有内容，展开看文字', 'More text than spoken')))
+        if (state.error) ui.transcript.appendChild(mk('div', 'color:#c0392b;word-break:break-word', state.error))
+        ui.sheet.replaceChildren()
+        if (sheetOpen) {
+          const row = mk('div', 'display:flex;align-items:center;gap:8px')
+          row.appendChild(mk('span', 'opacity:.6;min-width:28px', t('音量', 'Volume')))
+          const slider = mk('input', 'flex:1')
+          slider.type = 'range'
+          slider.min = '0'
+          slider.max = '1'
+          slider.step = '0.05'
+          slider.value = String(loadSettings().volume ?? 1)
+          slider.addEventListener('input', event => channel.setVolume(Number(event.target.value)))
+          row.appendChild(slider)
+          ui.sheet.appendChild(row)
+          if (state.phase === 'error') {
+            const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
+            retry.type = 'button'
+            retry.addEventListener('click', () => void channel.start())
+            ui.sheet.appendChild(retry)
+          }
+        }
+      }
+
+      const onKey = event => {
+        if (!matchesHotkey(event, loadSettings().hotkey)) return
+        if (channel.getSnapshot().phase === 'idle') void channel.start()
+        else void channel.stop()
+      }
+      window.addEventListener('keydown', onKey)
+      const unsubscribe = channel.subscribe(render)
+      render()
+
+      return () => {
+        unsubscribe()
+        window.removeEventListener('keydown', onKey)
+        host.remove()
+        void channel.stop(true)
+      }
+    }
+
+    /**
      * Settings page for the call preferences this plugin owns.
      * @param {any} ctx - client plugin context.
      * @returns {Function} React component.
@@ -1548,18 +1748,8 @@ window.__ModuleLoader__.load({
         } catch (error) {
           trace(`speech:pending ${String(error?.message ?? error).slice(0, 80)}`)
         }
-        const Dock = makeDock(ctx)
         const SettingsPage = makeSettingsPage(ctx)
-        ctx.slots.inject('shell.overlay', () => {
-          trace('slot:injected')
-          const dispose = ctx.slots.register({
-            name: 'shell.overlay',
-            id: 'voice-global',
-            order: 40,
-          }, Dock)
-          trace('slot:registered')
-          return dispose
-        })
+        ctx.effect(() => attachDock(ctx), 'voice-global: dock')
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'voice-global',
