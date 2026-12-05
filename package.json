@@ -16,7 +16,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "test"
   ],
   "dsh": {
     "bundle": {
@@ -39,5 +40,8 @@
     "asr",
     "tts"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/harness.mjs"
+  }
 }

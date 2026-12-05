@@ -381,6 +381,9 @@ window.__ModuleLoader__.load({
         try {
           const speech = this.speech()
           if (speech === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
+          if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+            throw new Error(t('这个界面拿不到麦克风：请用桌面端或 HTTPS 打开', 'Microphone unavailable: use the desktop app or an HTTPS origin'))
+          }
           stage = 'catalog'
           this.catalog = unwrap(await speech.catalog(new AbortController().signal))
           this.settings = loadSettings()
