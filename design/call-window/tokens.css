@@ -100,3 +100,11 @@
   --call-navy-3: #090d1b;
   --call-panel: oklch(99% 0.01 275 / .045);
 }
+
+/* simple call variant */
+:root {
+  --call-blue-ink: oklch(79% 0.105 264);
+  --call-blue-soft: oklch(64% 0.16 264 / .22);
+  --call-hang-ink: oklch(75% 0.15 22);
+  --call-hang-line: oklch(68% 0.16 22 / .5);
+}
