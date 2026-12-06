@@ -43,8 +43,12 @@ try {
   const { apply } = await import('../index.js')
 
   // First run: the folder does not exist yet, so it is created and registered.
+  // The loader stub is a healthy loader: its probe throws the "unknown" error
+  // an entry name no bundle uses gets, not a missing-package error.
+  const loader = { get: name => { throw new Error(`unknown entry ${name}`) } }
   const created = []
   apply({
+    registry: loader,
     workspaceRegistry: {
       list: () => [],
       create: async (path, title) => {
@@ -69,6 +73,7 @@ try {
   // Second run: the registry already knows the title, so nothing is created.
   const createdAgain = []
   apply({
+    registry: loader,
     workspaceRegistry: {
       list: () => [{ title: '语音频道' }],
       create: async path => { createdAgain.push(path) },
@@ -76,6 +81,40 @@ try {
   })
   await new Promise(resolve => setTimeout(resolve, 80))
   check(createdAgain.length === 0, 'an existing voice Workspace is not created again', createdAgain)
+
+  // A loader that cannot resolve the speech rows would fail this bundle and
+  // take every plugin mounted after it down with it. The guard has to make the
+  // bundle step aside before the composition reaches that row.
+  const missing = new Error("Cannot find package '@deepseek-ai/dsh-voice-speech-doubao' imported from ...")
+  missing.code = 'MODULE_NOT_FOUND'
+  const unguarded = []
+  let threw = false
+  const warnings = []
+  const originalWarn = console.warn
+  const originalError = console.error
+  console.warn = (...args) => { warnings.push(args.join(' ')) }
+  console.error = (...args) => { warnings.push(args.join(' ')) }
+  try {
+    apply({
+      registry: { get: () => { throw missing } },
+      workspaceRegistry: { list: () => [], create: async path => { unguarded.push(path) } },
+    })
+  } catch {
+    threw = true
+  } finally {
+    console.warn = originalWarn
+    console.error = originalError
+  }
+  await new Promise(resolve => setTimeout(resolve, 80))
+  check(!threw, 'an incomplete speech stack never throws out of apply')
+  check(unguarded.length === 0, 'an incomplete speech stack registers nothing', unguarded)
+  check(warnings.some(line => line.includes('speech stack is incomplete')),
+    'an incomplete speech stack explains itself in the log', warnings)
+
+  // A healthy loader answers the probe with the unknown-entry error, which has
+  // no MODULE_NOT_FOUND code: the voice Workspace must still be registered.
+  check(warnings.filter(line => line.includes('speech stack is incomplete')).length === 1,
+    'the guard does not trip on a healthy loader', warnings)
 } finally {
   process.env.HOME = previousHome
   await rm(home, { recursive: true, force: true })

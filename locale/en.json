@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Global voice channel",
-    "description": "One tap under New session opens a phone-style call window; every call lands as a timestamped, reviewable session in the 语音频道 folder.",
+    "description": "One phone button in every conversation composer; the call runs in its own channel and survives switching conversations.",
     "detail": "docs/DETAIL.md"
   }
 }

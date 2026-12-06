@@ -93,13 +93,15 @@ const result = await page.evaluate(async () => {
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useState: value => [typeof value === 'function' ? value() : value, () => {}],
-    useEffect: () => {},
+    // Run mount effects on the spot so tests see the first paint's behavior.
+    useEffect: effect => { const cleanup = effect(); window.__vgEffects.push(cleanup) },
     useRef: () => ({ current: null }),
     useCallback: fn => fn,
     useMemo: fn => fn(),
     Fragment: 'fragment',
   }
   window.__vgReactShim = React
+  window.__vgEffects = []
   const plugin = spec.factory(name => {
     if (name === 'react') return React
     throw new Error(`unexpected require(${name})`)
@@ -461,6 +463,181 @@ check(settingsResult.hasService && settingsResult.hasParams && settingsResult.ha
 await page.locator('.vg-settings-preview').screenshot({ path: join(here, '..', 'docs', 'ui-settings.png') })
 await page.evaluate(() => document.querySelector('.vg-settings-preview').remove())
 await page.evaluate(() => document.querySelector('.vg-sidebar-preview').remove())
+
+// Render the real composer control into a DSH-like composer card: the entry
+// that replaces the retired voice-call button. Idle it is a phone button; once
+// a call starts it fills the composer row with the same three-part panel the
+// floating call window shows.
+const composerResult = await page.evaluate(async () => {
+  const plugin = window.__vgPlugin
+  const React = window.__vgReactShim
+  const render = (node, parent) => {
+    if (node === null || node === undefined || node === false) return
+    if (typeof node === 'string' || typeof node === 'number') {
+      parent.appendChild(document.createTextNode(String(node)))
+      return
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) render(child, parent)
+      return
+    }
+    if (typeof node !== 'object' || node.type === undefined) return
+    const { type, props } = node
+    const children = node.children ?? props?.children ?? []
+    if (typeof type === 'function') {
+      render(type(props ?? {}), parent)
+      return
+    }
+    const element = (type === 'svg' || type === 'path')
+      ? document.createElementNS('http://www.w3.org/2000/svg', type)
+      : document.createElement(type)
+    for (const [key, value] of Object.entries(props ?? {})) {
+      if (key === 'children' || value === undefined || value === null || key === 'onClick' || key === 'onMouseDown') continue
+      if (key === 'className') element.setAttribute('class', String(value))
+      else if (key === 'style' && typeof value === 'object') Object.assign(element.style, value)
+      else element.setAttribute(key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), String(value))
+    }
+    render(children, element)
+    parent.appendChild(element)
+  }
+  // A DSH-like composer card: the row the host fills with the activity slot.
+  // Other previews (sidebar, call window) are still mounted and overlap the
+  // canvas; lift the composer cards above them instead of hiding them, because
+  // the captures below still need those previews on screen.
+  const makeRow = (label) => {
+    const card = document.createElement('div')
+    card.className = 'vg-composer-preview'
+    card.style.cssText = 'position:fixed;left:24px;top:24px;z-index:2147483646;width:calc(100vw - 48px);max-width:900px;box-sizing:border-box;padding:8px 8px 6px;background:var(--dsw-alias-bg-elevated,#fff);color:var(--dsw-alias-label-primary,#1d1d20);border:1px solid rgba(0,0,0,.08);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.10);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif'
+    const trailing = document.createElement('div')
+    trailing.style.cssText = 'display:flex;align-items:center;gap:12px;min-width:0;font-size:13px'
+    const model = document.createElement('span')
+    model.textContent = 'DeepSeek V4.1 Flash (261017)'
+    model.style.cssText = 'flex:none;color:#6a6a72;font-size:13px'
+    trailing.appendChild(model)
+    card.appendChild(trailing)
+    const caption = document.createElement('span')
+    caption.textContent = label
+    caption.style.cssText = 'display:block;margin-top:6px;font-size:11px;color:#9a9aa2'
+    card.appendChild(caption)
+    document.body.appendChild(card)
+    return { card, trailing }
+  }
+
+  const states = {}
+  const cases = [
+    ['idle', { phase: 'idle', duration: 0 }, '空闲'],
+    ['live', { phase: 'listening', duration: 83, micMuted: false, speakerMuted: false,
+      userText: '预识别再提前一点，识别这一段还能压吗？',
+      assistantText: '可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。' }, '通话中'],
+    ['error', { phase: 'error', error: 'microphone · NotAllowedError' }, '出错'],
+  ]
+  for (const [name, snapshot, label] of cases) {
+    const channel = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      start: () => {},
+      stop: () => {},
+      toggleMicMute: () => {},
+      toggleSpeakerMute: () => {},
+    }
+    const reported = []
+    const Entry = plugin.__test__.makeComposerEntry(channel)
+    const { card, trailing } = makeRow(label)
+    // The host renders the activity seat as a flex-none box; the panel inside
+    // still asks for the full row so it reads like the floating call window.
+    const slot = document.createElement('span')
+    slot.style.cssText = 'min-width:0;flex:1 1 auto;display:flex;flex-direction:column'
+    // locked=false mirrors the real composer: the call window is the one place
+    // that disables controls, the in-composer panel stays live.
+    render(Entry({ locked: false, onActiveChange: value => reported.push(value) }), slot)
+    trailing.appendChild(slot)
+    const button = slot.querySelector('.vg-entry-btn')
+    const panelEl = slot.querySelector('.vg-panel')
+    // Mirror the host: the expanded activity seat is flex:1 inside a wrapping row.
+    slot.className = panelEl !== null ? 'vg-seat-expanded' : 'vg-seat'
+    slot.style.cssText = panelEl !== null
+      ? 'flex:1;min-width:0;display:flex;flex-direction:column'
+      : 'flex:none;align-items:center;display:flex'
+    states[name] = {
+      button: button !== null,
+      panel: panelEl !== null,
+      label: button?.getAttribute('aria-label') ?? '',
+      claimed: reported.some(value => value === true),
+      title: panelEl?.querySelector('.vg-panel-title')?.textContent ?? '',
+      status: panelEl?.querySelector('.vg-panel-status')?.textContent ?? '',
+      time: panelEl?.querySelector('.vg-panel-time')?.textContent ?? '',
+      who: [...(panelEl?.querySelectorAll('.vg-panel-who') ?? [])].map(n => n.textContent),
+      text: [...(panelEl?.querySelectorAll('.vg-panel-text') ?? [])].map(n => n.textContent),
+      controls: panelEl?.querySelectorAll('.vg-panel-btn').length ?? 0,
+      hang: panelEl?.querySelector('.vg-panel-btn.hang')?.textContent ?? '',
+      error: panelEl?.querySelector('.vg-panel-status')?.textContent ?? '',
+      panelWidth: panelEl?.getBoundingClientRect().width ?? 0,
+      // A real expanded seat is the row minus the seat paddings; measure the
+      // slot itself after the host-style class is applied.
+      expandedWidth: panelEl?.parentElement?.getBoundingClientRect().width ?? 1,
+      card: card,
+    }
+  }
+  window.__vgComposerCards = cases.map(([, , label]) => document.querySelectorAll('.vg-composer-preview')[cases.findIndex(([, , l]) => l === label)])
+  return {
+    states,
+    idleButtonHeight: document.querySelector('.vg-composer-preview .vg-entry-btn')?.getBoundingClientRect().height ?? 0,
+    iconSize: document.querySelector('.vg-composer-preview .vg-entry-ico svg')?.getBoundingClientRect().height ?? 0,
+  }
+})
+const composerStates = composerResult.states
+check(composerStates.idle?.button === true && composerStates.idle?.panel === false,
+  'an idle composer shows only the phone button')
+check(composerStates.idle?.label.includes('开始'), 'the idle button starts the call', composerStates.idle?.label)
+check(composerStates.idle?.claimed === false, 'an idle call leaves the composer row alone')
+check(composerStates.live?.panel === true && composerStates.live?.button === false,
+  'a live call replaces the row with the call panel')
+check(composerStates.live?.claimed === true, 'a live call asks the host to expand the composer')
+check(composerStates.live?.title === '语音通话', 'the panel keeps the call window title', composerStates.live?.title)
+check(composerStates.live?.time === '01:23', 'the panel shows the running clock', composerStates.live?.time)
+check(composerStates.live?.who?.join(',') === '你,AI', 'the panel shows a you/AI transcript', composerStates.live?.who)
+check(composerStates.live?.text?.[1]?.includes('150'), 'the panel shows the latest reply', composerStates.live?.text)
+check(composerStates.live?.controls === 3 && (composerStates.live?.hang ?? '').includes('挂断'),
+  'the panel carries mute, speaker and hang-up', { controls: composerStates.live?.controls, hang: composerStates.live?.hang })
+// The host only gives the seat room by switching it to the expanded class
+// (flex:1) once onActiveChange(true) lands; here the seat is measured with
+// that class applied, which is what a live call renders into.
+// The real panel is absolutely positioned across the input card, so in this
+// simplified harness it is at least as wide as the seat it belongs to (never
+// narrower than the row that hosted it).
+check((composerStates.live?.panelWidth ?? 0) >= (composerStates.live?.expandedWidth ?? 1) * 0.9,
+  'the panel spans at least the full composer row',
+  { panel: composerStates.live?.panelWidth, seat: composerStates.live?.expandedWidth })
+check(composerStates.error?.panel === true && (composerStates.error?.error ?? '').includes('microphone'),
+  'a failed call explains itself in the panel', composerStates.error?.error)
+check(composerResult.idleButtonHeight > 20 && composerResult.idleButtonHeight <= 30,
+  'the idle button keeps the composer control height', composerResult.idleButtonHeight)
+check(composerResult.iconSize === 18, 'the phone glyph is 18px, like the neighbouring icons', composerResult.iconSize)
+await page.waitForTimeout(320)
+await page.evaluate(() => {
+  // The panel fades in; settle every animation before the capture so the
+  // buttons are painted at full opacity.
+  for (const animation of document.getAnimations()) {
+    if ((animation.animationName ?? '') === 'vgIn') {
+      animation.pause()
+      animation.currentTime = 480
+    }
+  }
+  document.querySelectorAll('.vg-composer-preview').forEach((card, index) => {
+    card.style.top = `${24 + index * 210}px`
+  })
+})
+const preview = page.locator('.vg-composer-preview').first()
+await preview.evaluate(el => el.style.top = '24px')
+await page.screenshot({ path: join(here, '..', 'docs', 'ui-composer.png'), clip: await page.evaluate(() => {
+  const cards = [...document.querySelectorAll('.vg-composer-preview')]
+  const first = cards[0].getBoundingClientRect()
+  const last = cards[cards.length - 1].getBoundingClientRect()
+  return { x: first.x - 8, y: first.y - 8, width: first.width + 16, height: last.bottom - first.top + 16 }
+}) })
+await page.evaluate(() => document.querySelectorAll('.vg-composer-preview').forEach(card => card.remove()))
+
+
 
 // Freeze the CSS animations at one moment so the captured image is stable
 // from run to run instead of catching the waveform at a random phase.

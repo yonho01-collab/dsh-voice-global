@@ -63,6 +63,9 @@ const context = {
   sessions: {},
   remote: {},
   effect(factory, _label) { const dispose = factory(); return typeof dispose === 'function' ? dispose : () => {} },
+  // Nested plugin contexts: a registration made inside one is disposed with it,
+  // which is how the composer entry survives (or loses) a single-slot race.
+  plugin(child) { child.apply?.({ slots: this.slots, effect: this.effect }); return () => {} },
   slots: {
     inject(name, callback) { injected.push(name); callback() },
     register(spec, component) { registered.push({ ...spec, component }); return () => {} },
@@ -70,10 +73,41 @@ const context = {
 }
 await plugin.apply(context)
 
+// A second context where another plugin already owns the single-value composer
+// slot: the conflict must cost only the phone button, never the whole plugin.
+const conflictRegistered = []
+const conflicting = {
+  sessions: {},
+  remote: {},
+  effect(factory, _label) { const dispose = factory(); return typeof dispose === 'function' ? dispose : () => {} },
+  plugin(child) {
+    try { child.apply?.({ slots: conflicting.slots, effect: conflicting.effect }) } catch { /* conflict contained */ }
+    return () => {}
+  },
+  slots: {
+    calls: 0,
+    inject(name, callback) { callback() },
+    register(spec, component) {
+      if (spec.name === 'conversation.input.activity') {
+        conflicting.slots.calls += 1
+        throw new Error('single slot "conversation.input.activity" already has a registration at priority 0')
+      }
+      conflictRegistered.push({ ...spec, component })
+      return () => {}
+    },
+  },
+}
+let conflictThrew = false
+try { await plugin.apply(conflicting) } catch { conflictThrew = true }
+assert(!conflictThrew, 'a composer-slot conflict does not reject the plugin mount')
+assert(conflictRegistered.some(entry => entry.name === 'sidebar.session.action'), 'the sidebar entry survives a composer-slot conflict')
+
 assert(injected.includes('settings.section'), 'contributes to settings.section')
 assert(injected.includes('sidebar.session.action'), 'contributes the sidebar entry')
 assert(!injected.includes('shell.overlay'), 'the call dock no longer rides the overlay slot')
-assert(registered.length === 2, 'registers one settings section and the sidebar entry')
+assert(registered.length === 3, 'registers the settings section, the sidebar entry and the composer entry')
+const composer = registered.find(entry => entry.name === 'conversation.input.activity')
+assert(composer !== undefined, 'contributes the composer phone button')
 // A leftover duplicate mount used to pass ctx without the channel and crash
 // the whole client apply in a real browser (the harness has no DOM).
 assert(!/attachDock\(ctx\)(?!,)/.test(source), 'mounts the call window with the shared channel exactly once')
@@ -96,6 +130,24 @@ try {
   console.error('THREW sidebar', String(error))
 }
 assert(sidebarTree !== undefined && sidebarTree !== null, 'renders the sidebar entry with the host content')
+
+// The composer entry is the retired voice-call button's replacement: idle it is
+// a plain start button and must not claim the composer (the host would hide the
+// transcript and the toolbar); only a dialling call takes the composer over.
+const reported = []
+let idleTree
+try {
+  idleTree = composer.component({ locked: false, onActiveChange: value => reported.push(value) })
+} catch (error) {
+  console.error('THREW composer', String(error))
+}
+assert(idleTree !== undefined && idleTree !== null, 'renders the composer entry')
+const composerButton = idleTree?.children?.find?.(child => child?.props?.['data-testid'] === 'voice-global-composer-entry')
+assert(composerButton !== undefined, 'the composer entry is addressable by test id')
+assert(composerButton?.props?.disabled === false, 'the composer entry is enabled while the composer is not locked')
+assert(reported.every(value => value === false), 'an idle call never takes the composer over')
+assert(/makeComposerEntry/.test(source), 'the composer entry builder is present')
+assert(/composerEntry: true/.test(source), 'the composer button is on by default')
 
 // Split helpers are internal; exercise them through a tiny re-open of the
 // module scope by evaluating the helper bodies with the same source.

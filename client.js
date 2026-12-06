@@ -57,6 +57,10 @@ window.__ModuleLoader__.load({
     const DEFAULT_SETTINGS = {
       hotkey: 'Alt+V',
       sessionTitle: '语音频道',
+      // The composer phone button, the entry the retired `voice-call` plugin
+      // used to own: one handler in every conversation, and it starts this
+      // channel instead of that plugin's per-session call.
+      composerEntry: true,
       volume: 1,
       // Short enough to feel responsive, long enough not to cut a hesitation.
       silenceMs: 400,
@@ -2851,6 +2855,104 @@ window.__ModuleLoader__.load({
     `
 
     /**
+     * Composer phone button styling.
+     *
+     * It sits in the composer's trailing control row, where `--dsw-*` aliases
+     * are already in scope, so it borrows the same 28px pill vocabulary as the
+     * neighbour controls instead of inventing a new one.
+     */
+    const COMPOSER_CSS = `
+/* 空闲：输入框尾部的电话按钮，28px，和模型名一带的控件同档 */
+.vg-entry { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: none; }
+.vg-entry-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 28px; min-width: 28px; padding: 0 6px; box-sizing: border-box;
+  border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
+  color: var(--dsw-alias-label-secondary, #6a6a72);
+  font: inherit; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums;
+  cursor: pointer; transition: background .12s ease, color .12s ease;
+}
+.vg-entry-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
+.vg-entry-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
+.vg-entry-btn:disabled { opacity: .5; cursor: default; }
+.vg-entry-ico { display: grid; place-items: center; flex: none; }
+.vg-entry-ico svg { width: 18px; height: 18px; display: block; }
+@keyframes vg-entry-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .vg-entry[data-phase="starting"] .vg-entry-ico { animation: none; } }
+
+/* 通话中：宿主把这一行让给通话面板。宿主的 trailing 是 flex:0 0 auto，
+   隐藏工具栏后只剩我们，因此必须由面板自己把这条链撑满整行。 */
+/* 通话中：宿主的 row 带 container-type:inline-size，座位又长在 display:contents
+   的 anchor 里，父链宽度不可靠。面板因此绝对定位到输入卡片上，横向铺满，
+   视觉与全局通话条同构；卡片本身由宿主撑高，不会遮住上面的内容。 */
+[data-slot="conversation.input.activity"]:has(.vg-panel) {
+  position: static !important;
+}
+.vg-panel {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  /* 贴着卡片底部向上长：卡片高度由宿主按内容决定，贴底才不会被裁 */
+  bottom: 8px;
+  z-index: 2;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-elevated, #fff);
+}
+.vg-panel-head {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 28px; padding: 0 2px;
+}
+.vg-panel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vgp-blue); flex: none; }
+.vg-panel-dot-listening, .vg-panel-dot-speaking { background: var(--vgp-green); }
+.vg-panel-dot-thinking { background: var(--vgp-amber); }
+.vg-panel-dot-error { background: var(--vgp-red); }
+.vg-panel-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vgp-text); white-space: nowrap; }
+.vg-panel-status {
+  flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--vgp-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.vg-panel[data-testid] .vg-panel-status { color: var(--vgp-muted); }
+.vg-panel-time { flex: none; font-size: 13px; color: var(--vgp-muted); font-variant-numeric: tabular-nums; }
+
+/* 中间：你 / AI 最近两句，超长可滚动 */
+.vg-panel-scene {
+  display: grid; align-content: start; gap: 4px; min-width: 0;
+  max-height: 96px; overflow: auto; padding: 6px 2px;
+  border-top: 1px solid var(--vgp-line);
+  scrollbar-width: thin;
+}
+.vg-panel-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; min-width: 0; }
+.vg-panel-who { font-size: 12px; line-height: 1.6; color: var(--vgp-muted); font-weight: 500; }
+.vg-panel-row.ai .vg-panel-who { color: var(--vgp-text); }
+.vg-panel-text { font-size: 13px; line-height: 1.6; color: var(--vgp-text); word-break: break-word; white-space: pre-wrap; }
+.vg-panel-hint { margin: 0; padding: 6px 2px 8px; font-size: 12px; color: var(--vgp-muted); }
+
+/* 底部：静音 / 播放 / 挂断，三个按钮一行 */
+.vg-panel-controls {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap;
+  padding: 8px 2px 2px; border-top: 1px solid var(--vgp-line);
+}
+.vg-panel-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 14px; box-sizing: border-box;
+  border: 1px solid var(--vgp-line); border-radius: var(--dsw-radius-md, 10px);
+  background: var(--vgp-surface); color: var(--vgp-text);
+  font: inherit; font-size: 13px; cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.vg-panel-btn:hover:not(:disabled) { background: var(--vgp-hover); }
+.vg-panel-btn:focus-visible { outline: 2px solid var(--vgp-blue); outline-offset: 1px; }
+.vg-panel-btn:disabled { opacity: .5; cursor: default; }
+.vg-panel-btn.on { color: var(--vgp-amber); border-color: color-mix(in srgb, var(--vgp-amber) 38%, var(--vgp-line)); }
+.vg-panel-btn.hang { color: var(--vgp-red); border-color: color-mix(in srgb, var(--vgp-red) 34%, var(--vgp-line)); }
+.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vgp-red) 8%, transparent); }
+.vg-panel-btn.hang .vg-panel-ico svg { transform: rotate(135deg); }
+.vg-panel-ico { display: grid; place-items: center; flex: none; }
+.vg-panel-ico svg { width: 16px; height: 16px; display: block; }
+    `
+
+    /**
      * Install the shared stylesheet once.
      * @returns {() => void} disposer that removes the stylesheet.
      */
@@ -2860,7 +2962,7 @@ window.__ModuleLoader__.load({
       const style = document.createElement('style')
       style.dataset.plugin = 'dsh-voice-global'
       style.dataset.pluginCss = STYLE_ID
-      style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}\n${SETTINGS_CSS}`
+      style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}\n${COMPOSER_CSS}\n${SETTINGS_CSS}`
       document.head.appendChild(style)
       return () => style.remove()
     }
@@ -2937,6 +3039,211 @@ window.__ModuleLoader__.load({
       }, h('path', {
         fill: 'currentColor',
         d: 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z',
+      }))
+    }
+
+    /**
+     * Build the React component for the composer's voice call panel.
+     *
+     * This is the slot the retired `voice-call` plugin used to own: the
+     * `conversation.input.activity` seat in the composer's control row. The
+     * host gives that seat two states through `onActiveChange`:
+     *
+     * - `false`: the control row is visible, so the panel renders as the bare
+     *   phone button next to the model name.
+     * - `true`: the host hides its own controls and the transcript to turn the
+     *   input card into a call surface. The panel then fills that row with the
+     *   same three parts the floating call window shows — status line with the
+     *   running clock, the last thing you said and the last reply, and the
+     *   mute / speaker / hang-up controls — so a call looks identical whether it
+     *   is opened from here or from the sidebar.
+     *
+     * The call itself is the global channel's: one call, its own 语音频道
+     * session, and switching conversations never interrupts it.
+     * @param {VoiceChannel} channel - shared call channel.
+     * @returns {Function} React component for `conversation.input.activity`.
+     */
+    function makeComposerEntry(channel) {
+      /**
+       * One status phrase, mirroring the floating call window's labels.
+       * @param {object} state - channel snapshot.
+       * @returns {string} short status.
+       */
+      const statusOf = state => {
+        if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
+        if (state.phase === 'starting') return t('连接中…', 'Connecting…')
+        if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
+          return state.autoMuted === true && state.micMuted !== true
+            ? t('AI 工作中 · 麦克风已自动静音', 'Agent is working · microphone auto-muted')
+            : t('麦克风已静音', 'Microphone muted')
+        }
+        if (state.recording) return t('正在听你说…', 'Listening to you…')
+        const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
+        const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
+        const activity = String(state.activity || '')
+        if (state.agentActive === true || state.phase === 'thinking') {
+          if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
+          if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
+          return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
+            `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
+        }
+        if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
+        return t('在听 · 直接说话', 'Listening · just talk')
+      }
+
+      /**
+       * The call panel. Only ever mounted while the host has expanded the
+       * composer for it, so it owns the whole row.
+       * @param {Array} rows - trimmed transcript rows.
+       * @param {string} status - status phrase.
+       * @param {object} state - channel snapshot.
+       * @param {boolean} locked - the composer is read-only.
+       * @returns {object} React element.
+       */
+      const panel = (rows, status, state, locked) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
+        h('div', { className: 'vg-panel-head' },
+          h('span', { className: `vg-panel-dot vg-panel-dot-${state.phase === 'error' ? 'error' : state.recording ? 'live' : state.phase}` }),
+          h('span', { className: 'vg-panel-title' }, t('语音通话', 'Voice call')),
+          h('span', { className: 'vg-panel-status', role: 'status' }, status),
+          h('span', { className: 'vg-panel-time' }, clockText(state.duration)),
+        ),
+        rows.length === 0
+          ? h('p', { className: 'vg-panel-hint' }, t('直接说话，说完停一下就自动发送', 'Just talk; a pause sends it'))
+          : h('div', { className: 'vg-panel-scene' }, ...rows.map(row =>
+            h('div', { className: `vg-panel-row${row.ai ? ' ai' : ''}`, key: row.key },
+              h('span', { className: 'vg-panel-who' }, row.who),
+              h('span', { className: 'vg-panel-text' }, row.text),
+            ))),
+        h('div', { className: 'vg-panel-controls' },
+          h('button', {
+            type: 'button',
+            className: `vg-panel-btn${state.micMuted === true ? ' on' : ''}`,
+            'aria-pressed': state.micMuted === true ? 'true' : 'false',
+            disabled: locked,
+            title: state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'),
+            onClick: () => channel.toggleMicMute(),
+            onMouseDown: event => event.preventDefault(),
+          }, h('span', { className: 'vg-panel-ico' }, h(MicGlyph, { muted: state.micMuted === true })),
+          h('span', null, state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'))),
+          h('button', {
+            type: 'button',
+            className: `vg-panel-btn${state.speakerMuted === true ? ' on' : ''}`,
+            'aria-pressed': state.speakerMuted === true ? 'true' : 'false',
+            disabled: locked,
+            title: state.speakerMuted ? t('恢复播放', 'Unmute the reply') : t('静音播放', 'Mute the reply'),
+            onClick: () => channel.toggleSpeakerMute(),
+            onMouseDown: event => event.preventDefault(),
+          }, h('span', { className: 'vg-panel-ico' }, h(SpeakerGlyph)),
+          h('span', null, state.speakerMuted ? t('恢复播放', 'Unmute') : t('播放', 'Speaker'))),
+          h('button', {
+            type: 'button',
+            className: 'vg-panel-btn hang',
+            disabled: locked,
+            title: t('挂断', 'Hang up'),
+            onClick: () => void channel.stop(),
+            onMouseDown: event => event.preventDefault(),
+          }, h('span', { className: 'vg-panel-ico' }, h(PhoneGlyph, { hangup: true })),
+          h('span', null, t('挂断', 'Hang up'))),
+        ),
+      )
+
+      /**
+       * Composer phone control: a button while idle, the call panel in a call.
+       * @param {{locked?: boolean, onActiveChange?: (active: boolean) => void}} props - host slot props.
+       * @returns {object|null} React element or null while the button is off.
+       */
+      return function VoiceComposerEntry({ locked = false, onActiveChange } = {}) {
+        const [snapshot, setSnapshot] = React.useState(() => channel.getSnapshot())
+        // Re-read on every render: introducing state would add a hook after the
+        // early return below, which React forbids.
+        const enabled = loadSettings().composerEntry !== false
+        React.useEffect(() => {
+          const unsubscribe = channel.subscribe(() => setSnapshot(channel.getSnapshot()))
+          // The switch lives in the settings page; a save repaints the row.
+          const onSettings = () => setSnapshot({ ...channel.getSnapshot() })
+          window.addEventListener('voice-global:settings-changed', onSettings)
+          return () => {
+            unsubscribe()
+            window.removeEventListener('voice-global:settings-changed', onSettings)
+          }
+        }, [])
+        const phase = snapshot.phase
+        const active = phase !== 'idle' && phase !== 'error'
+        // The host turns the composer into the call surface for as long as this
+        // is true: from the moment a call is dialled until it ends (or fails).
+        const expanded = active || phase === 'error'
+        React.useEffect(() => {
+          if (typeof onActiveChange !== 'function') return
+          onActiveChange(expanded)
+          return () => onActiveChange(false)
+        }, [expanded])
+        if (!enabled) return null
+
+        const rows = []
+        const user = String(snapshot.userText ?? '').trim()
+        const ai = String(snapshot.assistantText ?? '').trim()
+        if (user !== '') rows.push({ key: 'me', who: t('你', 'You'), text: user, ai: false })
+        if (ai !== '') rows.push({ key: 'ai', who: 'AI', text: ai, ai: true })
+
+        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked)
+
+        const label = t('开始语音通话', 'Start a voice call')
+        return h('div', { className: 'vg-entry', 'data-phase': phase },
+          h('button', {
+            type: 'button',
+            className: 'vg-entry-btn',
+            title: label,
+            'aria-label': label,
+            'data-testid': 'voice-global-composer-entry',
+            disabled: locked,
+            onClick: () => { void channel.start() },
+            onMouseDown: event => event.preventDefault(),
+          }, h('span', { className: 'vg-entry-ico' }, h(PhoneGlyph))),
+        )
+      }
+    }
+
+    /**
+     * Microphone glyph; a slash marks the muted state.
+     * @param {{muted?: boolean}} props - glyph props.
+     * @returns {object} React element.
+     */
+    function MicGlyph({ muted = false } = {}) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, focusable: 'false',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
+      },
+      h('path', { d: 'M9 3.5h6v10a3 3 0 0 1-6 0z' }),
+      h('path', { d: 'M5.5 11.5a6.5 6.5 0 0 0 13 0' }),
+      h('path', { d: 'M12 18v3' }),
+      muted ? h('path', { d: 'M4 4l16 16' }) : null,
+      )
+    }
+
+    /**
+     * Speaker glyph for the playback control.
+     * @returns {object} React element.
+     */
+    function SpeakerGlyph() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, focusable: 'false',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
+      },
+      h('path', { d: 'M4 9.5h3l4-3v11l-4-3H4z' }),
+      h('path', { d: 'M15.5 9a4 4 0 0 1 0 6' }),
+      )
+    }
+
+    /**
+     * Small stroked handset for the composer accessory.
+     * @returns {object} React element.
+     */
+    function PhoneGlyph() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': true, focusable: 'false',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
+      }, h('path', {
+        d: 'M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z',
       }))
     }
 
@@ -3071,6 +3378,8 @@ window.__ModuleLoader__.load({
      */
     function attachDock(ctx, channel) {
       if (typeof document === 'undefined' || document.body === undefined) return () => {}
+      /** Watches the composer seat so the floating window yields to the panel. */
+      let seatObserver = null
       if (!channel || typeof channel.getSnapshot !== 'function') return () => {}
 
       const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -3437,7 +3746,21 @@ window.__ModuleLoader__.load({
         if (snapshot.phase === 'error') minimized = false
         previousPhase = snapshot.phase
 
-        call.hidden = !active || minimized
+        // The composer panel is a full call surface while a call runs; showing
+        // the floating window on top of it duplicates every control. It stays
+        // for the states the composer cannot show: a minimised call and the
+        // case where no conversation is open.
+        const composerOwns = document.querySelector('[data-testid="voice-global-composer-panel"]') !== null
+        call.hidden = !active || minimized || composerOwns
+        // The panel is React-owned and appears after this update runs, so watch
+        // the seat for add/remove and re-evaluate the floating window. Dispose
+        // with the dock.
+        if (typeof MutationObserver === 'function') {
+          seatObserver = new MutationObserver(() => syncFloatingWindow())
+          for (const seat of document.querySelectorAll('[data-slot="conversation.input.activity"]')) {
+            seatObserver.observe(seat, { childList: true, subtree: true })
+          }
+        }
         pill.hidden = !active || !minimized
         fallback.hidden = active || !fallbackEnabled
         if (!active) return
@@ -3650,6 +3973,8 @@ window.__ModuleLoader__.load({
         window.removeEventListener('voice-global:entry-failed', onEntryFailed)
         themeObserver?.disconnect()
         themeQuery?.removeEventListener?.('change', onThemeQuery)
+        seatObserver?.disconnect()
+        seatObserver = null
         layer.remove()
         void channel.stop()
       }
@@ -3882,6 +4207,8 @@ window.__ModuleLoader__.load({
         const save = () => {
           setDraft(saveSettings(draft))
           window.dispatchEvent(new Event('voice-global:skin-changed'))
+          // The composer phone button reads its own switch; tell it to repaint.
+          window.dispatchEvent(new Event('voice-global:settings-changed'))
           setNote(t('已保存', 'Saved'))
           setTimeout(() => setNote(''), 1600)
         }
@@ -3954,6 +4281,9 @@ window.__ModuleLoader__.load({
             ),
             row('skin', t('外观皮肤', 'Skin'), null,
               skinSegment(draft, set), null),
+            row('composerEntry', t('对话里的电话按钮', 'Phone button in conversations'),
+              t('输入框右侧，替代原语音通话插件', 'Composer toolbar; replaces the voice-call plugin'),
+              toggle('composerEntry'), draft.composerEntry !== false ? t('开', 'On') : t('关', 'Off')),
             row('hotkey', t('快捷键', 'Shortcut'), t('开始 / 挂断', 'Start / hang up'),
               h('input', {
                 type: 'text',
@@ -4110,6 +4440,60 @@ window.__ModuleLoader__.load({
         ctx.effect(() => installStyles(), 'voice-global: styles')
         ctx.effect(() => attachDock(ctx, channel), 'voice-global: call window')
         const SidebarEntry = makeSidebarEntry(channel)
+        // The composer phone button, the place the retired voice-call plugin
+        // used to put its call control. `conversation.input.activity` is a
+        // single-value slot that the experimental voice-input plugin can also
+        // claim, and a lost race rejects the registration. Contain that on a
+        // throwaway context so a conflict only costs the button (the sidebar
+        // entry and the shortcut stay), and defer it a tick so a mic that
+        // registers during its own mount keeps priority.
+        const ComposerEntry = makeComposerEntry(channel)
+        // The seat only exists once the Conversation has declared it, which
+        // happens after this plugin applies (the declaration lives in the
+        // `conversation.composer.bar` owner). Retry until it is declared: the
+        // registry throws "is not declared" until then, and a slot registration
+        // cannot be queued ahead of its declaration.
+        let composerDispose = null
+        let composerAttempts = 0
+        const mountComposerEntry = () => {
+          if (composerDispose !== null) return true
+          try {
+            composerDispose = ctx.slots.register({
+              name: 'conversation.input.activity',
+              id: 'voice-global',
+              order: 120,
+            }, ComposerEntry)
+            return true
+          } catch (error) {
+            composerAttempts += 1
+            const message = String(error?.message ?? error)
+            if (composerAttempts <= 1) trace(`composer:wait ${message.slice(0, 100)}`)
+            // A duplicate at the same priority is final: someone else owns the
+            // seat. "Not declared" is the transient case worth retrying.
+            if (!/is not declared/i.test(message)) {
+              console.warn('[voice-global] composer entry not mounted:', message.slice(0, 140))
+            }
+            return false
+          }
+        }
+        // Retry on the slot declaration, plus a bounded timer as a fallback for
+        // registries that publish no declaration signal this context can see.
+        ctx.effect(() => {
+          const stop = ctx.slots.inject('conversation.input.activity', () => {
+            if (mountComposerEntry()) return () => {}
+            return () => {}
+          })
+          const timer = setInterval(() => {
+            if (mountComposerEntry() || composerAttempts > 40) clearInterval(timer)
+          }, 250)
+          return () => {
+            clearInterval(timer)
+            try { stop?.() } catch { /* already stopped */ }
+            try { composerDispose?.() } catch { /* already disposed */ }
+            composerDispose = null
+          }
+        }, 'voice-global: composer entry')
+        mountComposerEntry()
         let sidebarRegistered = false
         const entryTimer = setTimeout(() => {
           if (sidebarRegistered) return
@@ -4178,6 +4562,7 @@ window.__ModuleLoader__.load({
             attachDock,
             installStyles,
             makeSidebarEntry,
+            makeComposerEntry,
             makeSettingsPage,
             splitSentences,
             speakable,

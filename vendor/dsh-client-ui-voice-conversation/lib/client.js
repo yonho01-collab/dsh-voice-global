@@ -3325,11 +3325,11 @@ registerProcessor('dsh-voice-capture', VoiceCapture);`;
 				await Promise.allSettled([settings.dispose(), ...[...calls.values()].map((call) => call.dispose())]);
 				await Promise.allSettled([...closing]);
 			});
-			ctx.slots.inject("conversation.input.activity", () => ctx.slots.register({
-				name: "conversation.input.activity",
-				locale: NS,
-				inject: () => actions
-			}, VoiceConversation));
+			// Patched by dsh-voice-global: this package mounts the speech and
+			// agent Remotes that the whole voice stack needs, but its own call
+			// UI targets the same single-value seat as the global plugin's
+			// composer panel. Keep the mount, drop the seat.
+			void VoiceConversation;
 		}
 		/**
 		* Mount optional Remote and UI.

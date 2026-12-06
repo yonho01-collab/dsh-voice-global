@@ -1,7 +1,14 @@
-# The speech stack (ASR/TTS service, call-presence channel and their remote
-# mounts) ships with this bundle so the profile does not need the separate
-# voice-call bundle. Row ids match voice-call's, so when both bundles are
-# installed the loader reuses one entry instead of mounting the services twice.
+# The speech stack (ASR/TTS service and the personal-agent call channel, with
+# their remote mounts) ships with this bundle so the profile does not need the
+# separate voice-call bundle. Row ids match voice-call's, so when both bundles
+# are installed the loader reuses one entry instead of mounting the services
+# twice.
+#
+# `client-ui-voice-conversation` is kept even though this plugin draws the
+# composer UI: that package is the only client half that mounts the `voiceSpeech`
+# and `personalAgent` Remotes, so removing it would leave the speech service
+# unreachable. Its own call UI targeted the same single-value composer seat, so
+# the vendored copy is patched to drop that registration and keep the mount.
 - insert:
     - id: voice-speech-doubao
       name: '@deepseek-ai/dsh-voice-speech-doubao'
