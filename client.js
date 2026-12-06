@@ -1241,6 +1241,10 @@ window.__ModuleLoader__.load({
        */
       trackNoise(level, threshold) {
         if (this.recording) return
+        // While our own audio is playing the microphone hears the residual echo
+        // of the assistant. Learning from it would raise the floor until a
+        // real barge-in could no longer clear the onset bar.
+        if (this.speaker?.playing) return
         if (Date.now() < this.calibrateUntil) {
           this.noiseFloor = Math.min(this.noiseFloor, level)
           return
