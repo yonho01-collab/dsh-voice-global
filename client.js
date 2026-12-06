@@ -1687,7 +1687,7 @@ window.__ModuleLoader__.load({
             this.update({ phase: 'listening' })
             return
           }
-          this.update({ userText: text, assistantText: '' })
+          this.update({ userText: text, assistantText: '', stage: 'queued' })
           // Only one utterance may claim the next turn. Two recognitions that
           // waited on the same old turn otherwise resume together, and the
           // second closes the turn the first just opened before both prompt.
@@ -2596,9 +2596,15 @@ window.__ModuleLoader__.load({
         const ui = mount.__ui
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
-        const label = state.stage === 'transcribing'
-          ? t('识别中', 'Transcribing')
-          : state.stage === 'sent' ? t('等待回答', 'Waiting') : statusLabel(state)
+        // While the user is talking, that is the truth: a leftover stage from
+        // the previous utterance must not label the card "transcribing".
+        const label = state.recording
+          ? statusLabel(state)
+          : state.stage === 'transcribing'
+            ? t('识别中', 'Transcribing')
+            : state.stage === 'queued'
+              ? t('等上一轮', 'After previous answer')
+              : state.stage === 'sent' ? t('等待回答', 'Waiting') : statusLabel(state)
         if (paint.label !== label) {
           ui.label.textContent = label
           paint.label = label
@@ -2638,9 +2644,11 @@ window.__ModuleLoader__.load({
             : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') + latencySuffix
               : state.stage === 'transcribing'
                 ? t(`正在识别你的话… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
-                : state.stage === 'sent'
-                  ? t(`已发送，等它回答 ${waited.toFixed(1)}s`, `Sent, waiting for the answer ${waited.toFixed(1)}s`)
-                  : t('处理中…', 'Working…')
+                : state.stage === 'queued'
+                  ? t('已听到，等上一轮回答完再发送', 'Heard you; sending after the previous answer')
+                  : state.stage === 'sent'
+                    ? t(`已发送，等它回答 ${waited.toFixed(1)}s`, `Sent, waiting for the answer ${waited.toFixed(1)}s`)
+                    : t('处理中…', 'Working…')
         if (paint.hint !== hint) {
           ui.hint.textContent = hint
           paint.hint = hint
@@ -2683,12 +2691,16 @@ window.__ModuleLoader__.load({
             row.appendChild(slider)
             ui.sheet.appendChild(row)
             if (latency && Number.isFinite(latency.total)) {
+              // Two lines on purpose: the card is 236 px wide and the combined
+              // line used to run off the right edge instead of wrapping.
               const parts = []
               if (Number.isFinite(latency.asr)) parts.push(t(`识别 ${(latency.asr / 1000).toFixed(1)}`, `asr ${(latency.asr / 1000).toFixed(1)}`))
               if (Number.isFinite(latency.model)) parts.push(t(`模型 ${(latency.model / 1000).toFixed(1)}`, `model ${(latency.model / 1000).toFixed(1)}`))
               if (Number.isFinite(latency.tts)) parts.push(t(`合成 ${(latency.tts / 1000).toFixed(1)}`, `tts ${(latency.tts / 1000).toFixed(1)}`))
-              ui.sheet.appendChild(mk('div', 'opacity:.62;line-height:1.5;text-align:center',
-                t(`上一轮首响 ${(latency.total / 1000).toFixed(1)}s · ${parts.join(' / ')}`, `Last turn: ${(latency.total / 1000).toFixed(1)}s to first audio · ${parts.join(' / ')}`)))
+              ui.sheet.appendChild(mk('div', 'opacity:.62;line-height:1.5;text-align:center;font-size:11px',
+                t(`上一轮首响 ${(latency.total / 1000).toFixed(1)}s`, `Last turn: ${(latency.total / 1000).toFixed(1)}s`)))
+              ui.sheet.appendChild(mk('div', 'opacity:.5;line-height:1.5;text-align:center;font-size:10.5px',
+                parts.join(' · ')))
             }
             if (state.phase === 'error') {
               const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
