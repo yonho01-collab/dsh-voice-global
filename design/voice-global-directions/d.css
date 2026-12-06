@@ -1,0 +1,62 @@
+/* D · 轻条：浮窗只有一个高度，像一条系统通知；展开才出现对话 */
+.vgd {
+  width: 372px; padding: 0;
+}
+.vgd .vgd-top { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 12px; box-sizing: border-box; flex-wrap: nowrap; }
+.vgd .vgd-title { font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); white-space: nowrap; }
+.vgd .vgd-sep { color: var(--dsh-muted-strong); }
+.vgd .vgd-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; font: 400 13px/1 var(--dsh-font); color: var(--dsh-muted-strong); white-space: nowrap; overflow: hidden; }
+.vgd .vgd-time { flex: none; margin-left: 8px; font: 400 12px/1 var(--dsh-font); color: var(--dsh-muted-strong); font-variant-numeric: tabular-nums; }
+.vgd .vgd-i { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--dsh-muted-strong); }
+.vgd .vgd-i .dsh-i { width: 15px; height: 15px; }
+.vgd .vgd-i.end { color: #d0453f; }
+.vgd .vgd-title { flex: none; }
+.vgd .st-dot { flex: none; }
+.vgd .vgd-rows { border-top: 1px solid var(--dsh-line); padding: 8px 0; }
+.vgd .vgd-row { padding: 0 14px; display: grid; gap: 1px; }
+.vgd .vgd-row + .vgd-row { margin-top: 8px; }
+.vgd .vgd-row .who { font: 500 12px/1.5 var(--dsh-font); color: var(--dsh-muted-strong); }
+.vgd .vgd-row.ai .who { color: var(--dsh-fg); }
+.vgd .vgd-row .tx { font: 400 13px/1.55 var(--dsh-font); color: var(--dsh-fg); }
+.vgd .vgd-row .tx.dim { color: var(--dsh-muted); }
+.vgd .vgd-foot { height: 36px; padding: 0 10px 0 14px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--dsh-line); background: color-mix(in srgb, var(--dsh-side) 60%, var(--dsh-card)); }
+.vgd .vgd-foot .hint { font: 400 12px/1 var(--dsh-font); color: var(--dsh-muted-strong); margin-right: auto; }
+.vgd .vgd-foot .vgd-i { width: 28px; height: 28px; }
+
+/* 胶囊：和浮窗同一条语言，只是收起来 */
+.vgd-cap {
+  width: 208px; height: 44px; padding: 0 6px 0 12px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; border-radius: 999px;
+}
+.vgd-cap .vgd-time { margin-left: auto; }
+.vgd-cap .end { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; color: #d0453f; background: color-mix(in srgb, #d0453f 10%, transparent); }
+.vgd-cap .end .dsh-i { width: 15px; height: 15px; }
+
+/* 面板里嵌的浮窗：去掉浮层定位，变成正常流里的卡片 */
+.vgf-inline {
+  position: relative; right: auto; bottom: auto; width: 100%; box-shadow: none;
+}
+.vgf .vgd-top { flex-wrap: nowrap; }
+.vgf .vgd-i { flex: none; }
+.vgf .vgd-title { flex: none; }
+.vgf-inline .vgd-row { display: flex; gap: 8px; align-items: baseline; }
+.vgf-inline .vgd-row .who { flex: none; width: 22px; }
+.vgf-inline .vgd-foot .vgd-i { border: 1px solid var(--dsh-line); border-radius: 6px; }
+.vgf-inline .vgd-state { flex: 1 1 auto; }
+.vgf-inline .vgd-rows { padding-top: 4px; }
+.vgf-inline > * + * { border-top: 1px solid var(--dsh-line); }
+
+/* 右栏面板里的「声道条」：就是浮窗那条轻条，改成一屏宽 */
+.vgd-band { height: 44px; padding: 0 8px 0 12px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; background: var(--dsh-card); border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-md); }
+.vgd-band .vgd-band-t { font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); }
+.vgd-band .vgd-band-s { font: 400 13px/1 var(--dsh-font); color: var(--dsh-muted-strong); margin-left: 4px; }
+.vgd-band .vgd-band-a { margin-left: auto; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--dsh-muted-strong); }
+.vgd-band .vgd-band-a + .vgd-band-a { margin-left: 0; }
+.vgd-band .vgd-band-a.end { color: #d0453f; }
+.vgd-band .vgd-band-a .dsh-i { width: 15px; height: 15px; }
+.vgd-band-rows { margin-top: 10px; border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-md); background: var(--dsh-card); padding: 10px 0; }
+.vgd-band-row { display: flex; gap: 10px; padding: 0 12px; font: 400 13px/1.55 var(--dsh-font); color: var(--dsh-fg); }
+.vgd-band-row + .vgd-band-row { margin-top: 8px; }
+.vgd-band-row .who { flex: none; width: 22px; font: 500 12px/1.7 var(--dsh-font); color: var(--dsh-muted-strong); }
+.vgd-band-row.ai .who { color: var(--dsh-fg); }
+.vgd-band-foot { margin-top: 10px; font: 400 12px/1.4 var(--dsh-font); color: var(--dsh-muted-strong); }

@@ -1,0 +1,115 @@
+/* DSH 原生 · 三方向共用：只用外壳变量，不给外壳上色 */
+.dsh-app, [data-slot] { --dsh-muted-strong: #5f636b; }
+[data-theme="dark"] .dsh-app, [data-theme="dark"] [data-slot] { --dsh-muted-strong: #a8adb4; }
+:root { --dsh-muted-strong: #5f636b; }   /* 次要字再压一档：DSH 的 --dsh-muted 对白底只有 3.7:1 */
+[data-theme="dark"] { --dsh-muted-strong: #a8adb4; }
+/* 侧栏入口行（sidebar.session.action 那一行） */
+.dsh-app .dsh-row.call-ent { position: relative; padding-right: 88px; }
+.dsh-app .dsh-row.call-ent .ent-time {
+  position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  font-size: 12px; color: var(--dsh-muted-strong, #5f636b); font-variant-numeric: tabular-nums;
+}
+.dsh-app .dsh-row.call-ent .ent-live {
+  position: absolute; right: 58px; top: 50%; margin-top: -3px;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--dsh-accent);
+}
+
+/* 浮窗骨架：贴着 DSH 的卡片语言——白底、1px 线、12px 圆角、很轻的投影 */
+.vgf {
+  position: absolute; right: 16px; bottom: 16px; width: 300px; box-sizing: border-box;
+  background: var(--dsh-card); border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-md);
+  box-shadow: 0 1px 2px rgba(15,17,21,.06), 0 12px 28px -8px rgba(15,17,21,.16);
+  color: var(--dsh-fg); font: 400 14px/1.5 var(--dsh-font); overflow: hidden;
+}
+[data-theme="dark"] .vgf { box-shadow: 0 1px 2px rgba(0,0,0,.4), 0 16px 32px -8px rgba(0,0,0,.5); }
+
+/* 状态点：沿用挂件现在的四个颜色 */
+.st-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--dsh-accent); }
+[data-state="speaking"] .st-dot { background: #2f9e6f; }
+[data-state="working"] .st-dot { background: #d08a2c; }
+[data-state="error"] .st-dot { background: #d0453f; }
+
+/* 极简小波形 */
+.mini-wave { display: inline-flex; align-items: center; gap: 2px; height: 12px; }
+.mini-wave i { width: 2px; border-radius: 1px; background: var(--dsh-muted); }
+[data-state="listening"] .mini-wave i,
+[data-state="speaking"] .mini-wave i { background: var(--dsh-accent); }
+[data-state="working"] .mini-wave i { background: #d08a2c; }
+[data-state="error"] .mini-wave i { background: #d0453f; }
+
+/* 骨灰级按钮：28–30 高，圆角 8，主按钮黑底 */
+.vg-btn {
+  height: 30px; padding: 0 12px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-sm); background: var(--dsh-card);
+  font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); white-space: nowrap;
+}
+.vg-btn .dsh-i { width: 14px; height: 14px; flex: none; }
+.vg-btn.primary { background: var(--dsh-btn); border-color: var(--dsh-btn); color: var(--dsh-btn-fg); }
+.vg-btn.icon { width: 30px; padding: 0; }
+
+/* 状态切换条（原型用，贴在浮窗左边） */
+.vg-states {
+  position: absolute; left: 24px; bottom: 88px; display: flex; gap: 2px; align-items: center;
+  height: 32px; padding: 0 3px; box-sizing: border-box; border-radius: 8px;
+  background: color-mix(in srgb, var(--dsh-card) 86%, transparent); border: 1px solid var(--dsh-line);
+}
+.vg-states a {
+  height: 26px; padding: 0 9px; display: inline-flex; align-items: center; border-radius: 6px;
+  font: 500 12px/1 var(--dsh-font); color: var(--dsh-muted-strong, #5f636b); text-decoration: none; white-space: nowrap;
+}
+.vg-states a[data-on] { background: var(--dsh-hover); color: var(--dsh-fg); }
+
+/* 侧栏入口右下角的悬浮圆钮（DSH 底部），只在 block 版用 */
+.vg-fab {
+  position: absolute; left: 24px; bottom: 24px; width: 44px; height: 44px; border-radius: 12px;
+  box-sizing: border-box; background: var(--dsh-card); border: 1px solid var(--dsh-line);
+  box-shadow: 0 1px 2px rgba(15,17,21,.05); display: grid; place-items: center; color: var(--dsh-muted-strong, #5f636b);
+}
+.vg-fab .dsh-i { width: 18px; height: 18px; }
+.vg-fab::after {
+  content: ""; position: absolute; right: -2px; top: -2px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--dsh-accent); box-shadow: 0 0 0 2px var(--dsh-card);
+}
+
+/* 设置页的公共骨架：与 DSH 设置区的标题、行、控件一致 */
+[data-slot="main"] .sx { display: flex; flex-direction: column; gap: 0; padding: 0 0 24px; }
+[data-slot="main"] .sx .sx-h { display: flex; align-items: center; gap: 8px; padding: 4px 0 16px; }
+[data-slot="main"] .sx .sx-h h2 { margin: 0; font: 500 16px/1.4 var(--dsh-font); color: var(--dsh-fg); }
+[data-slot="main"] .sx .sx-h .tag { height: 22px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; background: var(--dsh-hover); font: 500 12px/1 var(--dsh-font); color: var(--dsh-fg); }
+[data-slot="main"] .sx .sx-h .tag .dsh-i { width: 12px; height: 12px; }
+[data-slot="main"] .sx .sx-sec { border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-md); background: var(--dsh-card); }
+[data-slot="main"] .sx .sx-sec + .sx-sec { margin-top: 12px; }
+[data-slot="main"] .sx .sx-sec-h { height: 40px; box-sizing: border-box; padding: 0 14px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--dsh-line); font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); }
+[data-slot="main"] .sx .sx-sec-h .sub { margin-left: auto; font: 500 12px/1 var(--dsh-font); color: var(--dsh-muted-strong, #5f636b); }
+[data-slot="main"] .sx .sx-row { min-height: 46px; box-sizing: border-box; padding: 7px 14px; display: flex; align-items: center; gap: 12px; }
+[data-slot="main"] .sx .sx-row + .sx-row { border-top: 1px solid var(--dsh-line); }
+[data-slot="main"] .sx .sx-k { width: 116px; flex: none; font: 400 13px/1.5 var(--dsh-font); color: var(--dsh-fg); }
+[data-slot="main"] .sx .sx-v { margin-left: auto; font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+[data-slot="main"] .sx .sx-v.muted { font-weight: 400; color: var(--dsh-muted-strong, #5f636b); }
+[data-slot="main"] .sx .sx-note { font: 400 12px/1.4 var(--dsh-font); color: var(--dsh-muted-strong, #5f636b); }
+[data-slot="main"] .sx .sx-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+
+/* 设置里的图标：DSH 外壳的图标样式只挂在 .dsh-app 下，槽位得自己补一份 */
+[data-slot="main"] .dsh-i { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+/* 槽位里的图标：外壳的 .dsh-i 规则只挂在 .dsh-app 下，槽位内要自己给尺寸，否则 svg 会被拉满整行 */
+[data-slot] .dsh-i { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+[data-slot] .vgd-i .dsh-i, [data-slot] .vgd-title .dsh-i { width: 14px; height: 14px; }
+
+[data-slot="main"] .seg .dsh-i, [data-slot="main"] .sx-foot .dsh-i { width: 14px; height: 14px; }
+
+/* 段选 / 滑杆 / 开关：外壳的写法挂在 .dsh-app 下，槽位里补一份 */
+[data-slot="main"] .seg { height: 28px; box-sizing: border-box; padding: 2px; display: inline-flex; gap: 2px; border-radius: var(--dsh-radius-sm); background: var(--dsh-hover); }
+[data-slot="main"] .seg > span { height: 24px; padding: 0 10px; display: flex; align-items: center; border-radius: 6px; font-size: 12px; color: var(--dsh-muted-strong); white-space: nowrap; }
+[data-slot="main"] .seg > .on { background: var(--dsh-card); color: var(--dsh-fg); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+[data-slot="main"] .field { height: 30px; box-sizing: border-box; display: flex; align-items: center; padding: 0 10px; border: 1px solid var(--dsh-line); border-radius: var(--dsh-radius-sm); background: var(--dsh-bg); font: 400 13px/1 var(--dsh-font); color: var(--dsh-fg); }
+[data-slot="main"] .sw { width: 30px; height: 18px; box-sizing: border-box; border-radius: 999px; background: var(--dsh-line); position: relative; flex: none; }
+[data-slot="main"] .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.24); }
+[data-slot="main"] .sw.on { background: var(--dsh-btn); }
+[data-slot="main"] .sw.on::after { left: 14px; background: var(--dsh-btn-fg); }
+.dsh-app [data-slot="main"] .slider { position: relative; flex: 1 1 auto; height: 18px; display: flex; align-items: center; min-width: 0; }
+.dsh-app [data-slot="main"] .slider .track { flex: 1; height: 4px; border-radius: 999px; background: var(--dsh-line); }
+.dsh-app [data-slot="main"] .slider .fill { position: absolute; left: 0; top: 7px; height: 4px; border-radius: 999px; background: var(--dsh-fg); opacity: .8; }
+.dsh-app [data-slot="main"] .slider .knob { position: absolute; top: 2px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--dsh-bg); border: 1px solid var(--dsh-line); box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+
+/* 右栏面板槽位：DSH 没给右边距，插件自己留一点，别贴边 */
+.dsh-app .dsh-right > [data-slot="main"] { padding: 0 14px 14px; }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-global",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Global phone-style voice channel for DeepSeek Harness with its own bundled speech stack: one tap under New session, a draggable call window, and timestamped call history in a dedicated folder",
   "type": "module",
   "private": true,

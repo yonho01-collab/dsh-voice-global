@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<meta name="dsh-design" content="dshplugin 1280x800">
+<title>侧栏通话面板 · 活泼年轻 · 语音频道</title>
+<link rel="stylesheet" href="dsh-shell-a.css">
+<link rel="stylesheet" href="dsh-shell-dark.css">
+<style>
+:root {
+  --a-bg: #fff7e8; --a-card: #ffffff; --a-ink: #1d1b3a; --a-muted: #5d5a82;
+  --a-coral: #ff6a3d; --a-teal: #1f9e92; --a-teal-deep: #137167; --a-line: #1d1b3a;
+  --a-soft: #ffe3d2; --a-honey: #ffcf7a;
+  --a-font-r: "SF Pro Rounded", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+  --a-font: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+[data-slot="main"] .pa { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--a-bg); min-height: 100%; }
+[data-slot="main"] .pa-hero { border: 2px solid var(--a-line); border-radius: 16px; background: var(--a-card); box-shadow: 4px 4px 0 var(--a-line); padding: 12px 14px; }
+[data-slot="main"] .pa-top { display: flex; align-items: center; gap: 9px; }
+[data-slot="main"] .pa-ava { width: 34px; height: 34px; border-radius: 50%; background: var(--a-coral); border: 2px solid var(--a-line); display: grid; place-items: center; flex: none; color: var(--a-ink); }
+[data-slot="main"] .pa-ava .dsh-i { width: 15px; height: 15px; stroke-width: 2.3; }
+[data-slot="main"] .pa-title { flex: 1; min-width: 0; }
+[data-slot="main"] .pa-who { font: 800 15px/1.2 var(--a-font-r); color: var(--a-ink); }
+[data-slot="main"] .pa-sub { margin-top: 2px; display: flex; align-items: center; gap: 5px; font: 500 12px/1.2 var(--a-font); color: var(--a-muted); }
+[data-slot="main"] .pa-sub .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--a-teal); border: 1.5px solid var(--a-line); flex: none; }
+[data-slot="main"] .pa-t { flex: none; white-space: nowrap; margin-left: auto; font: 800 18px/1.2 var(--a-font-r); color: var(--a-ink); font-variant-numeric: tabular-nums; }
+[data-slot="main"] .pa-state { margin-top: 10px; display: flex; align-items: center; gap: 8px; }
+[data-slot="main"] .pa-pill { height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; border: 2px solid var(--a-line); background: var(--a-soft); font: 800 12px/1 var(--a-font-r); color: var(--a-ink); white-space: nowrap; }
+[data-slot="main"] .pa-pill .dsh-i { width: 12px; height: 12px; stroke-width: 2.5; }
+[data-slot="main"] .pa-wave { display: flex; align-items: center; gap: 2px; height: 20px; margin-left: auto; }
+[data-slot="main"] .pa-wave i { width: 3px; border-radius: 999px; background: var(--a-teal); }
+[data-slot="main"] .pa-act { display: flex; gap: 8px; margin-top: 12px; }
+[data-slot="main"] .pa-btn { height: 32px; flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; border: 2px solid var(--a-line); border-radius: 10px; background: var(--a-card); font: 800 12px/1 var(--a-font-r); color: var(--a-ink); box-shadow: 2px 2px 0 var(--a-line); }
+[data-slot="main"] .pa-btn .dsh-i { width: 14px; height: 14px; stroke-width: 2.3; }
+[data-slot="main"] .pa-btn.hang { background: var(--a-coral); }
+[data-slot="main"] .pa-bub { max-width: 92%; padding: 8px 11px; border: 2px solid var(--a-line); font: 500 13px/1.6 var(--a-font); color: var(--a-ink); }
+[data-slot="main"] .pa-bub.me { align-self: flex-end; background: var(--a-soft); border-radius: 12px 12px 4px 12px; }
+[data-slot="main"] .pa-bub.ai { align-self: flex-start; background: var(--a-card); border-left: 4px solid var(--a-teal); border-radius: 12px 12px 12px 4px; }
+[data-slot="main"] .pa-bub .tag { display: block; margin-bottom: 1px; font: 800 12px/1.2 var(--a-font-r); color: var(--a-teal-deep); }
+[data-slot="main"] .pa-bub.me .tag { color: #b5401c; }
+[data-slot="main"] .pa-hist { border: 2px solid var(--a-line); border-radius: 16px; background: var(--a-card); padding: 10px 12px 4px; }
+[data-slot="main"] .pa-h { display: flex; align-items: center; gap: 6px; font: 800 13px/1.2 var(--a-font-r); color: var(--a-ink); margin-bottom: 4px; }
+[data-slot="main"] .pa-h .n { margin-left: auto; font: 700 12px/1 var(--a-font); color: var(--a-teal-deep); }
+[data-slot="main"] .pa-item { height: 34px; display: flex; align-items: center; gap: 8px; font: 600 13px/1.2 var(--a-font); color: var(--a-ink); border-top: 1.5px dashed #ddd6f0; }
+[data-slot="main"] .pa-item .tm { margin-left: auto; font: 500 12px/1 var(--a-font); color: var(--a-muted); font-variant-numeric: tabular-nums; }
+</style>
+<!-- 外框（DSH 插件 · 右侧栏面板）：只改 data-slot 里面，别动外框的结构、文字和 dsh-shell.css -->
+</head>
+<body>
+<div class="dsh-app" data-frame="dsh/panel">
+  <aside class="dsh-side">
+    <div class="dsh-brand"><div class="dsh-logo">deepseek<span class="dsh-logo-tag">HARNESS</span></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></div></div>
+    <div class="dsh-new"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>新会话</div>
+    <nav class="dsh-nav">
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l3 3-3 3-3-3zM18.5 9l3 3-3 3-3-3zM5.5 9l3 3-3 3-3-3zM12 15.5l3 3-3 3-3-3z"/></svg>插件</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>自动化任务</div>
+      <div class="dsh-row"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="3"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>更多</div>
+    </nav>
+    <div class="dsh-sec">工作区<div class="dsh-sec-acts"><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></div></div></div>
+    <div class="dsh-row"><span class="dsh-folder"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>我的项目</div>
+    <div class="dsh-sess on">整理会议记录<span class="dsh-time">2 小时</span></div>
+    <div class="dsh-sess">新会话</div>
+    <div class="dsh-acct"><div class="dsh-avatar">我</div>我的账号</div>
+  </aside>
+  <main class="dsh-main">
+    <header class="dsh-head">
+      <div class="dsh-crumbs">整理会议记录<span class="dsh-mode">标准模式<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+      <div class="dsh-utils"><div class="dsh-iconbtn on"><span data-slot="button-icon"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/></svg></span></div><div class="dsh-split"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></div><div class="dsh-iconbtn"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></div></div>
+      <div class="dsh-iconbtn dsh-corner"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></div>
+      <div class="dsh-tabs" role="tablist"><div class="dsh-tab on">对话</div><div class="dsh-tab">轨迹</div></div>
+    </header>
+    <div class="dsh-chat">
+      <div class="dsh-msg-me">帮我把这周的会议记录整理成一页</div>
+      <div class="dsh-msg-ai"><p>好的，我先读一下会议记录，再按议题归类。</p><p>整理好了，放在「会议纪要.md」。</p></div>
+    </div>
+    <div class="dsh-composer">
+      <div class="dsh-ph">描述你想要构建的内容，/ 调用指令，@ 文件或对话</div>
+      <div class="dsh-cbar"><div class="dsh-cl"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="dsh-mode"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/></svg>工作区内修改<svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="dsh-cr">DeepSeek V4.1 Flash<div class="dsh-send"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div></div></div>
+    </div>
+  </main>
+  <aside class="dsh-right">
+    <div class="dsh-rtabs"><div class="dsh-rtab"><svg class="dsh-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>开始</div><div class="dsh-rtab on"><span data-slot="panel-title">语音频道</span></div></div>
+    <div data-slot="main">
+      <div class="pa">
+        <section class="pa-hero">
+          <div class="pa-top">
+            <div class="pa-ava"><svg class="dsh-i"><use href="icons.svg#ic-tabler-phone-outline"/></svg></div>
+            <div class="pa-title"><div class="pa-who">和我通话</div><div class="pa-sub"><span class="dot"></span>已接通 · 独立会话</div></div>
+            <div class="pa-t">12:48</div>
+          </div>
+          <div class="pa-state">
+            <span class="pa-pill"><svg class="dsh-i"><use href="icons.svg#ic-tabler-circle-check-outline"/></svg>AI 说完了，轮到你</span>
+            <span class="pa-wave" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:9px"></i><i style="height:16px"></i><i style="height:11px"></i><i style="height:7px"></i></span>
+          </div>
+          <div class="pa-act">
+            <span class="pa-btn"><svg class="dsh-i"><use href="icons.svg#ic-tabler-microphone-outline"/></svg>麦克风</span>
+            <span class="pa-btn"><svg class="dsh-i"><use href="icons.svg#ic-tabler-volume-outline"/></svg>播放</span>
+            <span class="pa-btn hang"><svg class="dsh-i"><use href="icons.svg#ic-tabler-phone-outline"/></svg>挂断</span>
+          </div>
+        </section>
+        <div class="pa-bub me"><span class="tag">你</span>这个报错到底什么意思，先说给我听。</div>
+        <div class="pa-bub ai"><span class="tag">AI</span>是个空指针，先判空就行。</div>
+        <div class="pa-bub me"><span class="tag">你</span>帮我找一下调用链，今天要改完。</div>
+        <div class="pa-bub ai"><span class="tag">AI</span>三处会传空：首页、列表页、分享入口。</div>
+        <section class="pa-hist">
+          <div class="pa-h">今天的通话<span class="n">6 通</span></div>
+          <div class="pa-item">18:21 · 预识别还能再压吗<span class="tm">4 分</span></div>
+          <div class="pa-item">17:05 · 报错定位<span class="tm">2 分</span></div>
+          <div class="pa-item">15:40 · 周会要点回忆<span class="tm">6 分</span></div>
+        </section>
+      </div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

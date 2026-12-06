@@ -83,8 +83,9 @@ window.__ModuleLoader__.load({
       // a side conversation cannot interrupt the turn. The mic reopens when the
       // turn ends or when the agent explicitly asks the user something.
       autoMuteWhileThinking: true,
-      // night | paper | auto (follow the Host theme when it exposes one).
-      skin: 'paper',
+      // auto follows the Host theme (the default: the bar should look like DSH);
+      // night / paper force one surface regardless of it.
+      skin: 'auto',
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -2526,6 +2527,14 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * One-click toggle for the playback control: mute or unmute the reply
+       * without losing the saved volume.
+       */
+      toggleSpeakerMute() {
+        this.setSpeakerMuted(!this.speakerMuted)
+      }
+
+      /**
        * Mute the assistant's playback without losing the saved volume.
        * @param {boolean} muted - whether playback should be silent.
        */
@@ -2576,6 +2585,92 @@ window.__ModuleLoader__.load({
     /** Stylesheet id shared by the sidebar entry and the call window. */
     const STYLE_ID = 'dsh-voice-global/ui'
 
+    /** Settings section styling: quiet DSH cards, one topic per card. */
+    const SETTINGS_CSS = `
+/* D 稿设置页：分组卡片 + 行内控件，全部沿用 DSH 的卡片语言 */
+[data-slot="main"] .vg-set, .vg-set {
+  --vgs-line: var(--dsw-alias-border-subtle, rgba(0, 0, 0, .10));
+  --vgs-soft: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
+  --vgs-ink: inherit;
+  --vgs-muted: var(--dsw-alias-text-tertiary, #5f636b);
+  --vgs-head-bg: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
+  --vgs-btn: var(--dsw-alias-text-primary, #111214);
+  --vgs-btn-fg: var(--dsw-alias-bg-elevated, #fff);
+  display: flex; flex-direction: column; gap: 14px; max-width: 640px; padding: 2px 0 24px;
+  font: inherit; color: var(--vgs-ink); text-align: left;
+}
+.vg-set-head { display: flex; align-items: center; gap: 8px; }
+.vg-set-title { margin: 0; font-size: 16px; font-weight: 500; }
+.vg-set-badge {
+  height: 22px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px;
+  border-radius: 6px; background: var(--vgs-soft); font-size: 12px; color: var(--vgs-ink);
+}
+.vg-set-badge i { width: 6px; height: 6px; border-radius: 50%; background: #2f9e6f; }
+.vg-set-badge[data-state="bad"] i { background: #c2363d; }
+.vg-set-card {
+  border: 1px solid var(--vgs-line); border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-elevated, #fff); overflow: hidden;
+}
+.vg-set-card-head {
+  height: 40px; padding: 0 14px; display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--vgs-line); font-size: 13px; font-weight: 500;
+}
+.vg-set-card-head .sub { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--vgs-muted, #5f636b); }
+.vg-set-row {
+  min-height: 46px; padding: 8px 14px; display: flex; align-items: center; gap: 12px;
+}
+.vg-set-row + .vg-set-row { border-top: 1px solid var(--vgs-line); }
+.vg-set-key { width: 132px; flex: none; font-size: 13px; }
+.vg-set-key small { display: block; margin-top: 2px; font-size: 12px; color: var(--vgs-muted, #5f636b); }
+.vg-set-ctl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.vg-set-val { margin-left: auto; font-size: 12px; color: var(--vgs-muted, #5f636b); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vg-set-seg { height: 28px; padding: 2px; display: inline-flex; gap: 2px; border-radius: 8px; background: var(--vgs-soft); }
+.vg-set-seg button {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; font-size: 12px; color: var(--vgs-muted); cursor: pointer; white-space: nowrap;
+}
+.vg-set-seg button[aria-pressed="true"] { background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
+.vg-set-input, .vg-set-select {
+  height: 30px; padding: 0 10px; box-sizing: border-box; border-radius: 8px; font: inherit; font-size: 13px;
+  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
+}
+.vg-set-input { flex: 1; min-width: 0; }
+.vg-set-input.num { flex: 0 0 96px; font-variant-numeric: tabular-nums; }
+.vg-set-select { flex: 1; min-width: 0; }
+.vg-set-range { flex: 1; min-width: 0; accent-color: var(--vgs-btn); height: 18px; }
+.vg-set-check { width: 16px; height: 16px; accent-color: var(--vgs-btn); cursor: pointer; }
+.vg-set-switch {
+  position: relative; width: 30px; height: 18px; flex: none; border-radius: 999px; border: 0;
+  background: var(--vgs-line); cursor: pointer; padding: 0;
+}
+.vg-set-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .24); transition: left .15s ease;
+}
+.vg-set-switch[aria-checked="true"] { background: var(--vgs-btn); }
+.vg-set-switch[aria-checked="true"]::after { left: 14px; background: var(--vgs-btn-fg); }
+.vg-set-creds { display: grid; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--vgs-line); background: var(--vgs-soft); }
+.vg-set-creds .vg-set-input { flex: none; width: 100%; }
+.vg-set-creds .vg-set-key { width: auto; display: block; margin: 2px 0 0; }
+.vg-set-note { margin: 0; padding: 0 14px 12px; font-size: 12px; line-height: 1.5; color: var(--vgs-muted); }
+.vg-set-actions { display: flex; align-items: center; gap: 8px; }
+.vg-set-btn {
+  height: 30px; padding: 0 14px; border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
+}
+.vg-set-btn.primary { border-color: transparent; background: var(--vgs-btn); color: var(--vgs-btn-fg); font-weight: 500; }
+.vg-set-btn:disabled { opacity: .55; cursor: default; }
+.vg-set-error { padding: 8px 14px; font-size: 12px; color: #c2363d; }
+.vg-set-details { border-top: 1px solid var(--vgs-line); }
+.vg-set-details summary {
+  height: 40px; padding: 0 14px; display: flex; align-items: center; cursor: pointer;
+  font-size: 13px; font-weight: 500; list-style: none;
+}
+.vg-set-details summary::-webkit-details-marker { display: none; }
+.vg-set-details summary::after { content: "⌄"; margin-left: auto; opacity: .5; }
+.vg-set-details[open] summary::after { content: "⌃"; }
+    `
+
     /** Sidebar entry styling: a quiet secondary row under New session. */
     const SIDEBAR_CSS = `
       .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
@@ -2597,106 +2692,162 @@ window.__ModuleLoader__.load({
       .vg-side-dot { width: 6px; height: 6px; border-radius: 3px; background: currentColor; box-shadow: 0 0 0 4px rgba(47,111,237,.12); flex: none; }
     `
 
-    /** Phone-call window styling: a dark, self-contained call surface. */
+    /**
+     * Call surface styling: a quiet, light DSH-native card that follows the
+     * host theme. Two sizes share one bar: `compact` is the bar alone,
+     * `full` adds the transcript and the larger control row.
+     */
     const CALL_CSS = `
-      .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
-      .vg-call {
-        --vg-bg: radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%), radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%), linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
-        --vg-ink: #f5f7fb;
-        --vg-muted: rgba(235, 238, 248, .58);
-        --vg-dim: rgba(235, 238, 248, .42);
-        --vg-line: rgba(255, 255, 255, .1);
-        --vg-soft: rgba(255, 255, 255, .08);
-        --vg-blue: #8aa4ff;
-        --vg-green: #5ee0aa;
-        --vg-red: #ff8a90;
-        --vg-red-line: rgba(255, 114, 120, .5);
-        position: absolute; box-sizing: border-box; width: min(275px, calc(100vw - 16px)); height: 495px; max-height: calc(100vh - 24px); pointer-events: auto;
-        border: 1px solid rgba(255, 255, 255, .07); border-radius: 24px; overflow: hidden;
-        display: flex; flex-direction: column; padding: 0 18px 8px;
-        color: var(--vg-ink); background: var(--vg-bg);
-        box-shadow: 0 2px 6px rgba(7, 10, 24, .14), 0 26px 60px -14px rgba(7, 10, 24, .48);
-        font-family: inherit; animation: vgIn .18s ease-out;
-      }
-      .vg-call[data-skin="paper"] {
-        --vg-bg: linear-gradient(180deg, #fcfaf5, #f4f0e8);
-        --vg-ink: #1f2329;
-        --vg-muted: #666d78;
-        --vg-dim: #8a9099;
-        --vg-line: rgba(31, 35, 41, .1);
-        --vg-soft: rgba(31, 35, 41, .05);
-        --vg-blue: #2f5fe0;
-        --vg-green: #1f7a58;
-        --vg-red: #c93b42;
-        --vg-red-line: rgba(201, 59, 66, .5);
-        border-color: rgba(31, 35, 41, .12);
-        box-shadow: 0 2px 6px rgba(31, 35, 41, .07), 0 24px 52px -18px rgba(31, 35, 41, .26);
-      }
-      @keyframes vgIn { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
-      .vg-call[hidden], .vg-pill[hidden] { display: none; }
-      .vg-grip { height: 22px; flex: none; display: grid; place-items: center; cursor: grab; touch-action: none; }
-      .vg-grip:active { cursor: grabbing; }
-      .vg-grip i { width: 26px; height: 2px; border-radius: 2px; background: var(--vg-line); display: block; }
-      .vg-call-top { flex: none; display: flex; align-items: center; gap: 4px; height: 24px; cursor: grab; touch-action: none; }
-      .vg-call-top:active { cursor: grabbing; }
-      .vg-timer { font-size: 11px; letter-spacing: .05em; font-variant-numeric: tabular-nums; color: var(--vg-muted); }
-      .vg-skin, .vg-min {
-        width: 24px; height: 24px; border: 0; border-radius: 50%; flex: none;
-        background: var(--vg-soft); color: var(--vg-muted); display: grid; place-items: center;
-        font-size: 13px; line-height: 1; cursor: pointer;
-      }
-      .vg-skin { margin-left: auto; }
-      .vg-skin svg { width: 12px; height: 12px; }
-      .vg-skin:hover, .vg-min:hover { filter: brightness(1.12); }
-      .vg-live { flex: none; display: flex; align-items: center; gap: 7px; min-height: 20px; margin-top: 3px; }
-      .vg-live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--vg-blue); flex: none; }
-      .vg-call[data-mode="speaking"] .vg-live-dot { background: var(--vg-green); }
-      .vg-call[data-mode="error"] .vg-live-dot { background: var(--vg-red); }
-      .vg-status { flex: 1; min-width: 0; font-size: 10px; line-height: 1.4; color: var(--vg-blue); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .vg-call[data-mode="listening"] .vg-status { color: var(--vg-muted); }
-      .vg-call[data-mode="speaking"] .vg-status { color: var(--vg-green); }
-      .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); white-space: normal; }
-      .vg-mini { flex: none; display: flex; align-items: center; gap: 2px; height: 18px; margin-left: auto; }
-      .vg-mini i { width: 2px; border-radius: 2px; background: var(--vg-blue); height: 6px; animation: vgMini 1.3s ease-in-out infinite alternate; }
-      .vg-mini i:nth-child(2n) { animation-delay: .2s; }
-      .vg-mini i:nth-child(3n) { animation-delay: .4s; }
-      @keyframes vgMini { from { opacity: .45; transform: scaleY(.8); } to { opacity: 1; transform: none; } }
-      .vg-call[data-mode="listening"] .vg-mini i { background: var(--vg-muted); }
-      .vg-call[data-mode="speaking"] .vg-mini i { background: var(--vg-green); }
-      .vg-call[data-mode="error"] .vg-mini i { background: var(--vg-red); opacity: .4; }
-      .vg-scene { flex: 1; min-height: 0; margin-top: 12px; display: grid; align-content: start; gap: 13px; overflow: auto; scrollbar-width: thin; }
-      .vg-row { display: none; }
-      .vg-row.has-text { display: grid; gap: 3px; }
-      .vg-who { font-size: 10px; line-height: 1.4; color: var(--vg-muted); }
-      .vg-row.ai .vg-who { color: var(--vg-green); }
-      .vg-text { font-size: 13px; line-height: 1.65; color: var(--vg-ink); word-break: break-word; white-space: pre-wrap; }
-      .vg-row.ai .vg-text { color: var(--vg-ink); }
-      .vg-controls { flex: none; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--vg-line); padding-top: 4px; }
-      .vg-action { height: 44px; padding: 0 4px; display: inline-flex; align-items: center; gap: 6px; border: 0; background: 0 0; font: inherit; font-size: 11px; color: var(--vg-muted); cursor: pointer; }
-      .vg-action svg { width: 14px; height: 14px; }
-      .vg-action.on { color: var(--vg-green); }
-      .vg-action.hang { color: var(--vg-red); }
-      .vg-action.hang:hover { opacity: .8; }
-      .vg-pill { position: absolute; width: 150px; height: 44px; border-radius: 22px; pointer-events: auto; color: #f4f6ff;
-        background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
-        box-shadow: 0 14px 34px rgba(7,10,24,.45); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 11px;
-        font-family: inherit; animation: vgIn .18s ease-out; }
-      .vg-pill[data-skin="paper"] { color: #1f2329; background: #fcfaf5; border-color: rgba(31,35,41,.12); box-shadow: 0 14px 34px rgba(31,35,41,.18); }
-      .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 7px rgba(82,227,165,.8); }
-      .vg-pill[data-skin="paper"] .vg-pill-dot { background: #1f7a58; box-shadow: 0 0 7px rgba(31,122,88,.4); }
-      .vg-pill .vg-pill-time { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
-      .vg-pill .vg-pill-name { font-size: 10px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38px; }
-      .vg-pill[data-skin="paper"] .vg-pill-name { color: #666d78; }
-      .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
-        background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
-      .vg-pill .vg-pill-hang svg { width: 15px; height: 15px; }
+/* DSH 原生通话条：浅色卡片语言，两档尺寸（compact 一条 / full 带对话），跟随宿主深浅色 */
+.vg-call-layer {
+  position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+  font-family: inherit; line-height: 1.5; text-align: left;
+}
+.vg-call, .vg-pill, .vg-fallback {
+  box-sizing: border-box; margin: 0; padding: 0; font-family: inherit; line-height: 1.5; text-align: left;
+}
+.vg-call {
+  --vg-bg: rgba(255, 255, 255, .97);
+  --vg-solid: #ffffff;
+  --vg-text: #1d1d20;
+  --vg-muted: #5f636b;
+  --vg-faint: #8a8f98;
+  --vg-line: rgba(0, 0, 0, .10);
+  --vg-hover: rgba(0, 0, 0, .05);
+  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
+  --vg-green: #1f7a58;
+  --vg-amber: #a15c00;
+  --vg-red: #c2363d;
+  --vg-btn: #111214;
+  --vg-btn-fg: #ffffff;
+  position: absolute; box-sizing: border-box; width: 300px; min-height: 82px; pointer-events: auto;
+  border: 1px solid var(--vg-line); border-radius: 12px; overflow: hidden;
+  display: flex; flex-direction: column;
+  color: var(--vg-text); background: var(--vg-bg);
+  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 14px 32px -10px rgba(15, 17, 21, .20);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  font-family: inherit; font-size: 13px; line-height: 1.5;
+  animation: vgIn .18s ease-out;
+}
+.vg-call[data-skin="night"] {
+  --vg-blue: var(--dsw-alias-brand-primary-dark, #86a8ff);
+  --vg-bg: rgba(33, 33, 36, .97);
+  --vg-solid: #232326;
+  --vg-text: #f5f5f6;
+  --vg-muted: #a8adb5;
+  --vg-faint: #8e939c;
+  --vg-line: rgba(255, 255, 255, .13);
+  --vg-hover: rgba(255, 255, 255, .07);
+  --vg-blue: var(--dsw-alias-brand-primary, #86a8ff);
+  --vg-green: #6fd2a6;
+  --vg-amber: #e0a94a;
+  --vg-red: #ff8f93;
+  --vg-btn: #f5f5f6;
+  --vg-btn-fg: #1d1d20;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 32px -8px rgba(0, 0, 0, .55);
+}
+@keyframes vgIn { from { opacity: 0; transform: translateY(6px) scale(.99); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .vg-call { animation: none; } }
+.vg-call[hidden], .vg-pill[hidden] { display: none; }
 
-      .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
-        height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
-        font-size: 13px; font-weight: 500; cursor: pointer; box-shadow: 0 10px 24px rgba(47,111,237,.35); }
-      .vg-fallback:hover { background: #2a63d6; }
-      .vg-fallback[hidden] { display: none; }
-      .vg-fallback svg { width: 16px; height: 16px; }
+/* 顶部一条：状态点、标题、状态、计时、图钉、收起、挂断，整条可拖动 */
+.vg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px 0 12px; box-sizing: border-box; cursor: grab; touch-action: none; user-select: none; }
+.vg-bar:active { cursor: grabbing; }
+.vg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
+.vg-call[data-mode="recording"] .vg-dot { background: var(--vg-green); }
+.vg-call[data-mode="speaking"] .vg-dot { background: var(--vg-green); }
+.vg-call[data-mode="thinking"] .vg-dot { background: var(--vg-amber); }
+.vg-call[data-mode="error"] .vg-dot { background: var(--vg-red); }
+.vg-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
+.vg-call[data-size="compact"] .vg-status { max-width: 96px; }
+.vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+.vg-timer { flex: none; font-size: 12px; color: var(--vg-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
+.vg-icon-btn {
+  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 6px;
+  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
+  cursor: pointer; transition: background .12s ease, color .12s ease;
+}
+.vg-icon-btn:hover { background: var(--vg-hover); color: var(--vg-text); }
+.vg-icon-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-icon-btn svg { width: 15px; height: 15px; display: block; }
+.vg-icon-btn.on { color: var(--vg-blue); }
+.vg-icon-btn.hang { color: var(--vg-red); }
+.vg-icon-btn.hang:hover { background: rgba(194, 54, 61, .10); }
+.vg-call[data-pinned="false"] .vg-pin { color: var(--vg-faint); }
+
+/* 对话：只在 full 档出现，默认展示最近两句 */
+.vg-scene { flex: 0 1 auto; min-height: 0; max-height: 196px; overflow: auto; padding: 4px 14px 12px; display: grid; align-content: start; gap: 6px; scrollbar-width: thin; }
+.vg-row { display: none; grid-template-columns: 22px 1fr; gap: 8px; }
+.vg-row.has-text { display: grid; }
+.vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
+.vg-row.ai .vg-who { color: var(--vg-text); }
+.vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
+.vg-call[data-size="compact"] .vg-scene { display: none; }
+.vg-call[data-size="full"] { min-height: 300px; }
+.vg-call[data-size="full"] .vg-scene { flex: 0 1 auto; border-top: 1px solid var(--vg-line); padding-top: 10px; }
+
+/* 底部一格：麦克风 / 音量 / 挂断 */
+.vg-controls { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 10px; }
+.vg-call[data-size="full"] .vg-controls { border-top: 1px solid var(--vg-line); padding-top: 10px; }
+.vg-action {
+  height: 30px; flex: 1 1 0; min-width: 0; padding: 0 8px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--vg-line); border-radius: 8px; background: var(--vg-solid);
+  font: inherit; font-size: 12px; color: var(--vg-text); cursor: pointer; white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease;
+}
+.vg-action:hover { background: var(--vg-hover); }
+.vg-action:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-action svg { width: 14px; height: 14px; flex: none; }
+.vg-action.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 40%, var(--vg-line)); }
+.vg-action.hang { flex: 0 0 auto; color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 35%, var(--vg-line)); }
+.vg-action.hang:hover { background: rgba(194, 54, 61, .08); }
+
+/* 收起后的胶囊：和通话条同一套语言，只是更小 */
+.vg-pill {
+  --vg-text: #1d1d20;
+  --vg-muted: #5f636b;
+  --vg-line: rgba(0, 0, 0, .10);
+  --vg-bg: rgba(255, 255, 255, .97);
+  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
+  --vg-red: #c2363d;
+  position: absolute; box-sizing: border-box; height: 38px; padding: 0 5px 0 11px;
+  border-radius: 999px; pointer-events: auto; display: flex; align-items: center; gap: 6px;
+  color: var(--vg-text); background: var(--vg-bg); border: 1px solid var(--vg-line);
+  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 12px 26px -10px rgba(15, 17, 21, .22);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  font-family: inherit; font-size: 12px; cursor: pointer; animation: vgIn .18s ease-out;
+}
+.vg-pill[data-skin="night"] {
+  --vg-text: #f5f5f6;
+  --vg-muted: #a8adb5;
+  --vg-line: rgba(255, 255, 255, .13);
+  --vg-bg: rgba(33, 33, 36, .97);
+  --vg-red: #ff8f93;
+  background: var(--vg-bg); color: var(--vg-text); border-color: var(--vg-line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 14px 28px -8px rgba(0, 0, 0, .5);
+}
+.vg-pill:focus-visible { outline: 2px solid var(--vg-blue, #2f6fed); outline-offset: 2px; }
+.vg-pill .vg-dot { background: var(--vg-blue); }
+.vg-pill.is-error .vg-dot { background: var(--vg-red); }
+.vg-pill-time { font-size: 12px; color: inherit; opacity: .82; font-variant-numeric: tabular-nums; }
+.vg-pill-name { font-size: 12px; color: inherit; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 76px; }
+.vg-pill-hang {
+  width: 28px; height: 28px; margin-left: 2px; flex: none; border: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer;
+  background: color-mix(in srgb, var(--vg-red) 12%, transparent); color: var(--vg-red);
+}
+.vg-pill-hang:hover { background: color-mix(in srgb, var(--vg-red) 20%, transparent); }
+.vg-pill-hang svg { width: 15px; height: 15px; display: block; }
+
+/* 侧栏入口占不到时兜底 */
+.vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
+  height: 32px; padding: 0 12px; border: 1px solid rgba(0, 0, 0, .12); border-radius: 8px; background: #fff; color: #1d1d20; font: inherit;
+  font-size: 13px; cursor: pointer; box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 10px 24px -12px rgba(15, 17, 21, .2); }
+.vg-fallback:hover { background: rgba(0, 0, 0, .04); }
+.vg-fallback[hidden] { display: none; }
+.vg-fallback svg { width: 16px; height: 16px; }
     `
 
     /**
@@ -2709,7 +2860,7 @@ window.__ModuleLoader__.load({
       const style = document.createElement('style')
       style.dataset.plugin = 'dsh-voice-global'
       style.dataset.pluginCss = STYLE_ID
-      style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}`
+      style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}\n${SETTINGS_CSS}`
       document.head.appendChild(style)
       return () => style.remove()
     }
@@ -2969,6 +3120,10 @@ window.__ModuleLoader__.load({
       }
 
       const MIC_ICON = ['M9 3.5h6v10a3 3 0 0 1-6 0z', 'M5.5 11.5a6.5 6.5 0 0 0 13 0', 'M12 18v3']
+      const SPEAKER_ICON = ['M4 9.5h3l4-3v11l-4-3H4z', 'M15.5 9a4 4 0 0 1 0 6']
+      const PIN_ICON = ['M12 16v5', 'M9.5 4h5l-1 6 3 3v1h-9v-1l3-3z']
+      const MINUS_ICON = ['M5 12h14']
+      const CHEVRON_ICON = { down: ['M6 9l6 6 6-6'], up: ['M6 15l6-6 6 6'] }
 
       // ------------------------------------------------------------- window
       const layer = el('div', 'vg-call-layer')
@@ -2977,49 +3132,60 @@ window.__ModuleLoader__.load({
       call.setAttribute('role', 'dialog')
       call.setAttribute('aria-label', t('语音通话', 'Voice call'))
 
-      const grip = el('div', 'vg-grip')
-      grip.appendChild(el('i'))
-
-      const top = el('div', 'vg-call-top')
-      const timer = el('span', 'vg-timer', '00:00')
-      const skinButton = el('button', 'vg-skin')
-      skinButton.type = 'button'
-      skinButton.title = t('切换皮肤', 'Switch skin')
-      skinButton.appendChild(icon(['M12 3v2', 'M12 19v2', 'M3 12h2', 'M19 12h2', 'M5.6 5.6l1.4 1.4', 'M17 17l1.4 1.4', 'M18.4 5.6L17 7', 'M7 17l-1.4 1.4', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z']))
-      const minButton = el('button', 'vg-min', '−')
-      minButton.type = 'button'
-      minButton.title = t('收起为小窗', 'Collapse')
-      top.appendChild(timer)
-      top.appendChild(skinButton)
-      top.appendChild(minButton)
-
-      const live = el('div', 'vg-live')
-      live.appendChild(el('span', 'vg-live-dot'))
+      const bar = el('div', 'vg-bar')
+      bar.appendChild(el('span', 'vg-dot'))
+      bar.appendChild(el('span', 'vg-title', t('语音通话', 'Voice call')))
       const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
-      live.appendChild(status)
-      const mini = el('div', 'vg-mini')
-      for (let index = 0; index < 10; index += 1) mini.appendChild(el('i'))
-      live.appendChild(mini)
+      bar.appendChild(status)
+      const timer = el('span', 'vg-timer', '00:00')
+      bar.appendChild(timer)
+
+      const pinButton = el('button', 'vg-icon-btn vg-pin')
+      pinButton.type = 'button'
+      pinButton.title = t('固定在右下角', 'Pin to the corner')
+      pinButton.setAttribute('aria-pressed', 'false')
+      pinButton.appendChild(icon(PIN_ICON))
+      bar.appendChild(pinButton)
+
+      const sizeButton = el('button', 'vg-icon-btn vg-size')
+      sizeButton.type = 'button'
+      sizeButton.title = t('展开对话', 'Show transcript')
+      sizeButton.setAttribute('aria-expanded', 'false')
+      const sizeGlyph = icon(CHEVRON_ICON.down)
+      sizeButton.appendChild(sizeGlyph)
+      bar.appendChild(sizeButton)
+
+      const minButton = el('button', 'vg-icon-btn vg-min')
+      minButton.type = 'button'
+      minButton.title = t('收起为小胶囊', 'Collapse to pill')
+      minButton.appendChild(icon(MINUS_ICON))
+      bar.appendChild(minButton)
+
+      const hang = el('button', 'vg-icon-btn hang vg-hang')
+      hang.type = 'button'
+      hang.title = t('挂断', 'Hang up')
+      hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
+      bar.appendChild(hang)
 
       const scene = el('div', 'vg-scene')
-      const userRow = el('div', 'vg-row')
-      userRow.appendChild(el('span', 'vg-who', t('你', 'You')))
-      const userText = el('span', 'vg-text')
-      userRow.appendChild(userText)
-      const aiRow = el('div', 'vg-row ai')
-      aiRow.appendChild(el('span', 'vg-who', 'AI'))
-      const aiText = el('span', 'vg-text')
-      aiRow.appendChild(aiText)
-      scene.appendChild(userRow)
-      scene.appendChild(aiRow)
+      const row = (className, who) => {
+        const node = el('div', `vg-row${className === '' ? '' : ` ${className}`}`)
+        node.appendChild(el('span', 'vg-who', who))
+        const text = el('span', 'vg-text')
+        node.appendChild(text)
+        scene.appendChild(node)
+        return { node, text }
+      }
+      const meRow = row('', t('你', 'You'))
+      const aiRow = row('ai', 'AI')
 
       const controls = el('div', 'vg-controls')
       /**
-       * Build one text action in the bottom row.
+       * Build one control in the bottom row.
        * @param {string|string[]} paths - icon paths.
        * @param {string} label - visible label.
        * @param {string} [extra] - extra class such as `hang`.
-       * @returns {{button: HTMLButtonElement, label: HTMLElement}} the action.
+       * @returns {{button: HTMLButtonElement, label: HTMLElement}} the control.
        */
       const action = (paths, label, extra = '') => {
         const button = el('button', `vg-action${extra === '' ? '' : ` ${extra}`}`)
@@ -3031,21 +3197,21 @@ window.__ModuleLoader__.load({
         return { button, label: labelNode }
       }
       const micControl = action(MIC_ICON, t('静音', 'Mute'))
-      const hang = action(PHONE_PATH, t('挂断', 'Hang up'), 'hang').button
+      const speakerControl = action(SPEAKER_ICON, t('播放', 'Speaker'))
+      const hangControl = action(PHONE_PATH, t('挂断', 'Hang up'), 'hang')
 
-      call.appendChild(grip)
-      call.appendChild(top)
-      call.appendChild(live)
+      call.appendChild(bar)
       call.appendChild(scene)
       call.appendChild(controls)
       layer.appendChild(call)
 
-      // Collapsed pill
+      // Collapsed pill: the window minus the transcript and the size controls.
       const pill = el('div', 'vg-pill')
       pill.hidden = true
       pill.setAttribute('role', 'button')
+      pill.setAttribute('aria-label', t('展开语音通话窗口', 'Expand the call window'))
       pill.tabIndex = 0
-      pill.appendChild(el('span', 'vg-pill-dot'))
+      pill.appendChild(el('span', 'vg-dot'))
       const pillTime = el('span', 'vg-pill-time', '00:00')
       pill.appendChild(pillTime)
       const pillName = el('span', 'vg-pill-name', t('通话中', 'In call'))
@@ -3091,10 +3257,31 @@ window.__ModuleLoader__.load({
         try { localStorage.setItem(WINDOW_KEY, JSON.stringify({ ...readWindowState(), ...patch })) } catch { /* storage is optional */ }
       }
       const stored = readWindowState()
+
+      // Two sizes share one bar. `compact` is the bar alone; `full` adds the
+      // transcript and the taller control row. The file size is kept (a third
+      // one can be added without touching the stored settings again).
+      const CALL_SIZES = {
+        compact: { width: 300, height: 82 },
+        full: { width: 300, height: 300 },
+      }
+      const PILL_WIDTH = 176
+      const PILL_HEIGHT = 38
+      const toSize = value => (Object.hasOwn(CALL_SIZES, value) ? value : 'compact')
+      /** Read a positive finite number from a stored value. */
+      const storedNumber = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback)
+
+      let size = toSize(stored.size)
+      let pinned = stored.pinned !== false
       let minimized = stored.minimized === true
+      let manualPosition = {
+        x: Number.isFinite(stored.x) ? stored.x : null,
+        y: Number.isFinite(stored.y) ? stored.y : null,
+      }
+      /** Fallback geometry for a fixed return value when it is still a number. */
       let position = {
-        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 275 - 26),
-        y: Number.isFinite(stored.y) ? stored.y : 52,
+        x: storedNumber(stored.x, 0),
+        y: storedNumber(stored.y, 0),
       }
 
       /**
@@ -3115,51 +3302,102 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Apply the remembered position to both the window and the pill. */
+      /** Size of the card at the current size step and viewport. */
+      const dockSize = () => {
+        const box = CALL_SIZES[size]
+        return {
+          width: Math.min(box.width, window.innerWidth - 16),
+          height: Math.min(box.height, window.innerHeight - 24),
+        }
+      }
+
+      /** Bottom-right slot, the place a call may be parked. */
+      const cornerPosition = (width, height) => ({
+        x: Math.max(8, window.innerWidth - width - 24),
+        y: Math.max(8, window.innerHeight - height - 24),
+      })
+
+      /** Apply the current size, pinned state and position to both surfaces. */
       const applyPosition = () => {
-        const callWidth = Math.min(275, window.innerWidth - 16)
-        const callHeight = Math.min(495, window.innerHeight - 24)
-        position = clampRect(position.x, position.y, callWidth, callHeight)
+        const { width, height } = dockSize()
+        call.dataset.size = size
+        call.dataset.pinned = String(pinned)
+        const anchor = pinned
+          ? cornerPosition(width, height)
+          : {
+            x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
+            y: manualPosition.y ?? 52,
+          }
+        // The card sizes itself from its content, so the anchor is computed
+        // from the painted height, not from the design constant.
+        call.style.left = '0px'
+        call.style.top = '0px'
+        const rendered = call.getBoundingClientRect()
+        const liveHeight = rendered.height > 0 ? rendered.height : height
+        position = clampRect(anchor.x, anchor.y, width, liveHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
-        const pillPosition = clampRect(position.x, position.y, 150, 44)
+        sizeButton.title = size === 'full' ? t('收起对话', 'Hide transcript') : t('展开对话', 'Show transcript')
+        sizeButton.setAttribute('aria-expanded', size === 'full' ? 'true' : 'false')
+        sizeGlyph.replaceChildren(icon(CHEVRON_ICON[size === 'full' ? 'up' : 'down']))
+        const pillPosition = clampRect(position.x, position.y, PILL_WIDTH, PILL_HEIGHT)
         pill.style.left = `${pillPosition.x}px`
         pill.style.top = `${pillPosition.y}px`
       }
 
+      /** Remember the chosen size and pin state. */
+      const persistGeometry = () => {
+        writeWindowState({ size, pinned, x: manualPosition.x, y: manualPosition.y })
+      }
+
       // ------------------------------------------------------------- paint
       /**
-       * Store setting, resolving `auto` against the Host theme when possible.
-       * @returns {'night' | 'paper'} skin id.
+       * Resolve `auto` against the Host theme so the call bar reads as part of
+       * DSH: light surfaces follow DSH's light theme, dark follows its dark one.
+       * @returns {boolean} whether the host is in dark mode.
+       */
+      const hostIsDark = () => {
+        const root = document.documentElement
+        const theme = root?.dataset?.theme ?? root?.getAttribute?.('data-theme')
+        if (theme === 'dark') return true
+        if (theme === 'light') return false
+        // Some hosts paint dark through a class instead of a data attribute.
+        const className = String(root?.className ?? '')
+        if (/(^|\s)dark(\s|$)/.test(className)) return true
+        return window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
+      }
+
+      /**
+       * Resolve the skin setting to a concrete surface.
+       * @returns {'day' | 'night'} skin id.
        */
       const resolveSkin = () => {
-        const chosen = loadSettings().skin || 'night'
-        if (chosen === 'night' || chosen === 'paper') return chosen
-        const theme = document.documentElement?.dataset?.theme
-        if (theme === 'dark') return 'night'
-        if (theme === 'light') return 'paper'
-        return window.matchMedia?.('(prefers-color-scheme: dark)').matches === true ? 'night' : 'paper'
+        const chosen = loadSettings().skin || 'auto'
+        if (chosen === 'night' || chosen === 'paper') return chosen === 'night' ? 'night' : 'day'
+        return hostIsDark() ? 'night' : 'day'
       }
+
+      /** Skin currently painted on the card; only written by applySkin. */
+      let paintedSkin = resolveSkin()
 
       /** Apply the skin to both the window and the collapsed pill. */
       const applySkin = () => {
-        const skin = resolveSkin()
-        call.dataset.skin = skin
-        pill.dataset.skin = skin
-        skinButton.title = skin === 'paper'
-          ? t('切换皮肤（当前：纸白）', 'Switch skin (paper)')
-          : t('切换皮肤（当前：墨夜）', 'Switch skin (night)')
+        paintedSkin = resolveSkin()
+        call.dataset.skin = paintedSkin
+        pill.dataset.skin = paintedSkin
       }
 
       let snapshot = channel.getSnapshot()
       let previousPhase = snapshot.phase
 
       /**
-       * Human status for the phone window.
+       * Human status for the call bar.
        * @param {object} state - channel snapshot.
+       * @param {boolean} [compactStatus] - true while the card is one bar high,
+       *   where the longer "listening · just talk" does not fit.
        * @returns {string} status text.
        */
-      const statusFor = state => {
+      const statusFor = (state, compactStatus = false) => {
         if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
         if (state.phase === 'starting') return t('连接中…', 'Connecting…')
         if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
@@ -3174,11 +3412,11 @@ window.__ModuleLoader__.load({
         if (state.agentActive === true || state.phase === 'thinking') {
           if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
           if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
-          return t(`深度求索中${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
-            `DeepSeek is working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
+          return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
+            `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
         }
         if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
-        return t('在听 · 直接说话', 'Listening · just talk')
+        return compactStatus ? t('在听', 'Listening') : t('在听 · 直接说话', 'Listening · just talk')
       }
 
       /**
@@ -3216,7 +3454,7 @@ window.__ModuleLoader__.load({
                 ? 'thinking'
                 : 'listening'
         call.dataset.mode = mode
-        status.textContent = statusFor(snapshot)
+        status.textContent = statusFor(snapshot, size === 'compact')
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
         pillTime.textContent = clock
@@ -3236,16 +3474,21 @@ window.__ModuleLoader__.load({
                 ? t('AI 说话中', 'AI speaking')
                 : snapshot.phase === 'starting'
                   ? t('连接中', 'Connecting')
-                  : t('通话中', 'In call')
+                  : t('在听', 'Listening')
         call.setAttribute('aria-label', `${t('语音通话', 'Voice call')} · ${status.textContent}`)
 
-        // Transcript card
+        // Transcript: the latest thing you said, then the latest reply.
         const user = shortText(snapshot.userText)
         const ai = shortText(snapshot.assistantText)
-        userText.textContent = user
-        aiText.textContent = ai
-        userRow.classList.toggle('has-text', user !== '')
-        aiRow.classList.toggle('has-text', ai !== '')
+        meRow.text.textContent = user
+        meRow.node.classList.toggle('has-text', user !== '')
+        if (ai === '' && mode === 'thinking') {
+          aiRow.text.textContent = t('正在想…', 'Thinking…')
+          aiRow.node.classList.add('has-text')
+        } else {
+          aiRow.text.textContent = ai
+          aiRow.node.classList.toggle('has-text', ai !== '')
+        }
         scene.scrollTop = scene.scrollHeight
 
         // Controls
@@ -3257,44 +3500,89 @@ window.__ModuleLoader__.load({
         micControl.label.textContent = snapshot.micMuted === true
           ? t('取消静音', 'Unmute')
           : snapshot.autoMuted === true ? t('自动静音', 'Auto-muted') : t('静音', 'Mute')
+        const speakerMuted = snapshot.speakerMuted === true
+        speakerControl.button.classList.toggle('on', speakerMuted)
+        speakerControl.label.textContent = speakerMuted ? t('静音', 'Muted') : t('播放', 'Speaker')
+        speakerControl.button.title = speakerMuted ? t('恢复播放', 'Unmute the reply') : t('静音播放', 'Mute the reply')
+        pinButton.setAttribute('aria-pressed', pinned ? 'true' : 'false')
+        pinButton.classList.toggle('on', pinned)
+        pinButton.title = pinned ? t('已固定在右下角', 'Pinned to the corner') : t('固定在右下角', 'Pin to the corner')
         pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
       // ---------------------------------------------------------- behavior
-      minButton.addEventListener('click', () => {
+      /** Collapse the call to its pill. */
+      const collapse = () => {
         minimized = true
-        writeWindowState({ minimized: true, x: position.x, y: position.y })
+        writeWindowState({ minimized: true })
         update()
-      })
-      pill.addEventListener('click', event => {
-        if (event.target.closest('button')) return
+      }
+      /** Bring the full window back from the pill or from a corner. */
+      const expand = () => {
         minimized = false
         writeWindowState({ minimized: false })
         update()
+      }
+
+      minButton.addEventListener('click', collapse)
+      pill.addEventListener('click', event => {
+        if (event.target.closest('button')) return
+        expand()
       })
       pill.addEventListener('keydown', event => {
         if (event.key !== 'Enter' && event.key !== ' ') return
-        minimized = false
-        writeWindowState({ minimized: false })
-        update()
+        event.preventDefault()
+        expand()
       })
       micControl.button.addEventListener('click', () => {
         channel.toggleMicMute()
       })
+      speakerControl.button.addEventListener('click', () => {
+        channel.toggleSpeakerMute()
+      })
       hang.addEventListener('click', () => void channel.stop())
-      pillHang.addEventListener('click', () => void channel.stop())
+      hangControl.button.addEventListener('click', () => void channel.stop())
+      pillHang.addEventListener('click', event => {
+        event.stopPropagation()
+        void channel.stop()
+      })
 
-      // Drag by the head: grip and top strip are the handle except for buttons.
+      // Size switch: the transcript is one click away, the bar is the default.
+      sizeButton.addEventListener('click', () => {
+        size = size === 'full' ? 'compact' : 'full'
+        persistGeometry()
+        update()
+      })
+
+      // Pin keeps the call in the bottom-right corner; unpinning parks it where
+      // it currently sits so it stays where the eye left it.
+      pinButton.addEventListener('click', () => {
+        if (pinned) {
+          pinned = false
+          manualPosition = { x: position.x, y: position.y }
+        } else {
+          pinned = true
+        }
+        persistGeometry()
+        update()
+      })
+
+      // Drag by the bar, except on its buttons. Dragging always unpins, which is
+      // what a user dragging the card means.
       let drag = null
       /**
        * Start dragging the window.
-       * @param {PointerEvent} event - pointer down on the head.
+       * @param {PointerEvent} event - pointer down on the bar.
        */
       const startDrag = event => {
         if (event.button !== undefined && event.button !== 0) return
         if (event.target.closest('button')) return
         const rect = call.getBoundingClientRect()
         drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, pointerId: event.pointerId }
+        if (pinned) {
+          pinned = false
+          manualPosition = { x: rect.left, y: rect.top }
+        }
         call.style.transition = 'none'
         document.body.style.userSelect = 'none'
         try { call.setPointerCapture(event.pointerId) } catch { /* capture is best effort */ }
@@ -3303,7 +3591,7 @@ window.__ModuleLoader__.load({
       /** Move the window while dragging. */
       const moveDrag = event => {
         if (drag === null || event.pointerId !== drag.pointerId) return
-        position = { x: event.clientX - drag.dx, y: event.clientY - drag.dy }
+        manualPosition = { x: event.clientX - drag.dx, y: event.clientY - drag.dy }
         applyPosition()
       }
       /** Finish dragging and remember the final position. */
@@ -3312,10 +3600,9 @@ window.__ModuleLoader__.load({
         drag = null
         call.style.transition = ''
         document.body.style.userSelect = ''
-        writeWindowState({ x: position.x, y: position.y })
+        persistGeometry()
       }
-      grip.addEventListener('pointerdown', startDrag)
-      top.addEventListener('pointerdown', startDrag)
+      bar.addEventListener('pointerdown', startDrag)
       call.addEventListener('pointermove', moveDrag)
       call.addEventListener('pointerup', endDrag)
       call.addEventListener('pointercancel', endDrag)
@@ -3331,11 +3618,17 @@ window.__ModuleLoader__.load({
       window.addEventListener('voice-global:skin-changed', onSkinChanged)
       window.addEventListener('resize', onResize)
 
-      skinButton.addEventListener('click', () => {
-        const next = resolveSkin() === 'paper' ? 'night' : 'paper'
-        saveSettings({ ...loadSettings(), skin: next })
-        applySkin()
-      })
+      // Follow the host theme live: a skin set to `auto` should track DSH itself.
+      const themeObserver = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => { applySkin() })
+        : null
+      themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+      const themeQuery = window.matchMedia?.('(prefers-color-scheme: dark)')
+      const onThemeQuery = () => { applySkin() }
+      themeQuery?.addEventListener?.('change', onThemeQuery)
+
+      // The old skin button is gone from the bar; the setting page owns the
+      // choice now, so a change there only has to repaint the surfaces.
 
       // Existing global shortcut: starting and ending a call stays available.
       const onKey = event => {
@@ -3355,6 +3648,8 @@ window.__ModuleLoader__.load({
         window.removeEventListener('voice-global:show-window', onShowWindow)
         window.removeEventListener('voice-global:skin-changed', onSkinChanged)
         window.removeEventListener('voice-global:entry-failed', onEntryFailed)
+        themeObserver?.disconnect()
+        themeQuery?.removeEventListener?.('change', onThemeQuery)
         layer.remove()
         void channel.stop()
       }
@@ -3426,59 +3721,52 @@ window.__ModuleLoader__.load({
                     appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
                     accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] },
                   })
+                } else {
+                  setCredentials(null)
                 }
-              } catch (error) {
-                // Older Hosts may not expose the credentials remote. The provider
-                // form still works; only the secret inputs stay unavailable.
+              } catch {
                 setCredentials(null)
-                setFailure(t('凭据控件暂不可用：请重启应用或更新 Host。', 'Credential controls are unavailable: restart the app or update the Host.'))
               }
             }
           } catch (error) {
+            setCatalog(null)
             setFailure(String(error?.message ?? error))
           }
         }, [])
 
         React.useEffect(() => { void load() }, [load])
 
+        const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken)
         const save = async () => {
           if (busy) return
-          setBusy(true)
-          setFailure('')
           setNote('')
+          setBusy(true)
           try {
             const remote = ctx.remote
-            if (credentials && remote?.credentials) {
-              for (const key of ['apiKey', 'appId', 'accessToken']) {
-                const value = (draft[key] ?? '').trim()
-                const info = credentials[key]
-                if (!value || !info) continue
-                if (info.writable === false) throw new Error(t(`${key} 是只读凭据`, `${key} is read-only`))
-                const response = await remote.credentials.set(info.ref, value)
-                if (!response?.ok) throw response?.error ?? new Error(t('凭据保存失败', 'Credential save failed'))
+            const refs = catalog?.credentialRefs
+            if (saved && remote?.credentials && refs) {
+              const entries = []
+              if (draft.apiKey) entries.push([refs.apiKey, draft.apiKey])
+              if (draft.appId) entries.push([refs.appId, draft.appId])
+              if (draft.accessToken) entries.push([refs.accessToken, draft.accessToken])
+              for (const [ref, value] of entries) {
+                await remote.credentials.set(ref, value)
               }
             }
-            const form = formRef.current
-            if (form) {
-              const snapshot = form.getSnapshot()
-              if (snapshot.status === 'ready') {
-                const current = snapshot.value ?? {}
-                const ops = []
-                if (providers.asrProvider && providers.asrProvider !== current.asrProvider) {
-                  ops.push({ op: 'set', path: ['asrProvider'], value: providers.asrProvider })
-                }
-                if (providers.ttsProvider && providers.ttsProvider !== current.ttsProvider) {
-                  ops.push({ op: 'set', path: ['ttsProvider'], value: providers.ttsProvider })
-                }
-                if (ops.length > 0) {
-                  const accepted = await form.mutate(ops, snapshot.revision)
-                  if (!accepted) throw new Error(t('语音服务拒绝了这组设置', 'The speech service refused these settings'))
-                }
-              }
+            const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? '')
+              || providers.ttsProvider !== (formState?.value?.ttsProvider ?? '')
+            if (changed && formRef.current?.update) {
+              const accepted = await formRef.current.update({
+                ...(formState?.value ?? {}),
+                asrProvider: providers.asrProvider,
+                ttsProvider: providers.ttsProvider,
+              })
+              if (!accepted) throw new Error(t('语音服务拒绝了这组设置', 'The speech service refused these settings'))
             }
             setDraft({ apiKey: '', appId: '', accessToken: '' })
-            setNote(t('已保存，重新开始通话后生效', 'Saved; restart the call to apply'))
+            setNote(t('已应用', 'Applied'))
             await load()
+            setTimeout(() => setNote(''), 1600)
           } catch (error) {
             setFailure(String(error?.message ?? error))
           } finally {
@@ -3486,83 +3774,67 @@ window.__ModuleLoader__.load({
           }
         }
 
-        const credentialField = (key, label) => {
-          const info = credentials?.[key]
-          return h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, label),
-            h('input', {
-              type: 'password',
-              value: draft[key],
-              placeholder: info
-                ? (info.configured ? t('已配置（留空保留）', 'Configured (leave empty to keep)') : t('未配置', 'Not configured'))
-                : t('读取中…', 'Loading…'),
-              onChange: event => setDraft({ ...draft, [key]: event.target.value }),
-              style: styles.input,
-              autoComplete: 'off',
-            }),
-          )
-        }
+        const provider = (key, label) => h('div', { className: 'vg-set-seg', role: 'group', 'aria-label': label },
+          h('button', {
+            type: 'button',
+            'aria-pressed': String(providers[key] === 'doubao'),
+            onClick: () => setProviders({ ...providers, [key]: 'doubao' }),
+          }, t('豆包', 'Doubao')),
+          h('button', {
+            type: 'button',
+            'aria-pressed': String(providers[key] === 'deepseek'),
+            onClick: () => setProviders({ ...providers, [key]: 'deepseek' }),
+          }, t('DeepSeek', 'DeepSeek')),
+        )
 
-        return h('div', { style: { display: 'grid', gap: 10 } },
-          h('p', { style: styles.hint },
-            t('这个插件自带语音服务，不依赖 Voice call 插件。豆包凭据保存在宿主凭据库，不会回显；DeepSeek 复用 Harness 的 API Key。',
-              'This plugin ships its own speech stack and does not need the Voice call plugin. Doubao credentials are stored in the Host credential store and never echoed; DeepSeek reuses the Harness API key.')),
+        const credential = (key, label, nowConfigured) => h('input', {
+          key,
+          type: 'password',
+          className: 'vg-set-input',
+          value: draft[key],
+          autoComplete: 'off',
+          placeholder: nowConfigured
+            ? t('已配置（留空保留）', 'Configured (leave empty to keep)')
+            : t('未填写', 'Not configured'),
+          onChange: event => setDraft({ ...draft, [key]: event.target.value }),
+        })
 
-          h('div', { style: styles.statusBox },
-            h('div', { style: styles.statusLine },
-              h('span', { style: styles.fieldLabel }, t('状态', 'Status')),
-              h('span', { style: styles.text }, catalog
-                ? t('可用', 'Available')
-                : failure ? t('不可用', 'Unavailable') : t('检查中…', 'Checking…')),
-            ),
-            catalog ? h('div', { style: styles.statusLine },
-              h('span', { style: styles.fieldLabel }, t('识别 / 合成', 'ASR / TTS')),
-              h('span', { style: styles.text }, `${providers.asrProvider || catalog.asrProvider || '—'} / ${providers.ttsProvider || catalog.ttsProvider || '—'}`),
-            ) : null,
-            failure ? h('div', { style: styles.error }, failure) : null,
+        const ready = catalog !== null && failure === ''
+        return h('div', { className: 'vg-set-card' },
+          h('div', { className: 'vg-set-card-head' },
+            t('语音服务', 'Speech service'),
+            h('span', { className: 'sub' }, catalog
+              ? t('豆包 · 已连接', 'Doubao · connected')
+              : failure ? t('不可用', 'Unavailable') : t('检查中…', 'Checking…')),
           ),
-
-          h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('语音识别服务', 'Speech recognition')),
-            h('select', {
-              value: providers.asrProvider,
-              onChange: event => setProviders({ ...providers, asrProvider: event.target.value }),
-              style: styles.input,
-            },
-            h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
-            h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
-            ),
+          h('div', { className: 'vg-set-row' },
+            h('span', { className: 'vg-set-key' }, t('识别', 'Recognition'), h('small', null, t('你在说什么', 'What you say'))),
+            h('div', { className: 'vg-set-ctl' }, provider('asrProvider', t('识别', 'Recognition'))),
+            h('span', { className: 'vg-set-val' }, ready ? t('可用', 'Ready') : failure ? t('不可用', 'Down') : '—'),
           ),
-          h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('语音合成服务', 'Speech synthesis')),
-            h('select', {
-              value: providers.ttsProvider,
-              onChange: event => setProviders({ ...providers, ttsProvider: event.target.value }),
-              style: styles.input,
-            },
-            h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
-            h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
-            ),
+          h('div', { className: 'vg-set-row' },
+            h('span', { className: 'vg-set-key' }, t('合成', 'Synthesis'), h('small', null, t('它用什么声音', 'How it sounds'))),
+            h('div', { className: 'vg-set-ctl' }, provider('ttsProvider', t('合成', 'Synthesis'))),
           ),
-
-          credentialField('apiKey', t('豆包 API Key', 'Doubao API key')),
-          credentialField('appId', t('App ID（旧控制台）', 'App ID (legacy console)')),
-          credentialField('accessToken', t('Access Token（旧控制台）', 'Access token (legacy console)')),
-          h('p', { style: styles.hint },
-            t('API Key 优先；也可以填旧控制台的 App ID + Access Token。填写后点应用，保存到宿主凭据库；恢复默认不会删除凭据。',
-              'The API key takes priority; alternatively use the legacy App ID + Access token. Apply stores them in the Host credential store; restoring defaults does not remove credentials.')),
-
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-            h('button', {
-              type: 'button',
-              disabled: busy,
-              onClick: () => void save(),
-              style: {
-                height: 32, padding: '0 14px', borderRadius: 8, border: 0,
-                background: '#2f6fed', color: '#fff', font: 'inherit', cursor: busy ? 'default' : 'pointer',
-              },
-            }, busy ? t('保存中…', 'Saving…') : t('应用', 'Apply')),
-            note ? h('span', { style: styles.text }, note) : null,
+          failure ? h('div', { className: 'vg-set-error' }, failure) : null,
+          h('details', { className: 'vg-set-details', open: !(credentials?.apiKey?.configured ?? false) },
+            h('summary', null, t('豆包凭据', 'Doubao credentials')),
+            h('div', { className: 'vg-set-creds' },
+              h('div', { className: 'vg-set-key' }, t('豆包 API Key', 'Doubao API key')),
+              credential('apiKey', 'apiKey', credentials?.apiKey?.configured === true),
+              h('div', { className: 'vg-set-key', style: { marginTop: 4 } }, t('旧控制台 App ID', 'Legacy App ID')),
+              credential('appId', 'appId', credentials?.appId?.configured === true),
+              h('div', { className: 'vg-set-key' }, t('旧控制台 Access Token', 'Legacy access token')),
+              credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true),
+            ),
+            h('p', { className: 'vg-set-note' },
+              t('API Key 优先；也可以填旧控制台的 App ID + Access Token。凭据保存在宿主凭据库，不会回显。',
+                'The API key takes priority; the legacy App ID + Access token also works. Credentials are stored by the Host and never echoed.')),
+          ),
+          h('div', { className: 'vg-set-row', style: { justifyContent: 'flex-end' } },
+            note ? h('span', { className: 'vg-set-val', style: { marginLeft: 0, marginRight: 'auto' } }, note) : null,
+            h('button', { type: 'button', className: 'vg-set-btn primary', disabled: busy, onClick: () => void save() },
+              busy ? t('保存中…', 'Saving…') : t('应用', 'Apply')),
           ),
         )
       }
@@ -3605,16 +3877,8 @@ window.__ModuleLoader__.load({
           return () => { cancelled = true }
         }, [])
 
-        const field = (label, key, options) => h('label', { style: styles.field },
-          h('span', { style: styles.fieldLabel }, label),
-          h('input', {
-            ...options,
-            value: draft[key],
-            onChange: event => setDraft({ ...draft, [key]: options.type === 'number' ? Number(event.target.value) : event.target.value }),
-            style: styles.input,
-          }),
-        )
-
+        /** Write one setting into the local draft. */
+        const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
         const save = () => {
           setDraft(saveSettings(draft))
           window.dispatchEvent(new Event('voice-global:skin-changed'))
@@ -3622,115 +3886,192 @@ window.__ModuleLoader__.load({
           setTimeout(() => setNote(''), 1600)
         }
 
-        const section = label => h('h4', {
-          style: { margin: '10px 0 0', fontSize: 13, fontWeight: 600 },
-        }, label)
+        const badge = status?.available
+          ? { text: t('可用', 'Ready'), bad: false }
+          : status === null
+            ? { text: t('检查中…', 'Checking…'), bad: false }
+            : { text: t('不可用', 'Unavailable'), bad: true }
 
-        return h('div', { style: styles.page },
-          h('h3', { style: styles.h3 }, 'dsh-voice-global'),
-          h('p', { style: styles.hint },
-            t('常用设置放在上面，调参放高级设置；通话参数保存在本机浏览器里。',
-              'Common settings first; tuning lives under Advanced. Call preferences are stored in this browser.')),
+        const row = (key, label, sub, control, value) => h('div', { className: 'vg-set-row' },
+          h('span', { className: 'vg-set-key' }, label, sub ? h('small', null, sub) : null),
+          h('div', { className: 'vg-set-ctl' }, control),
+          value !== undefined && value !== null ? h('span', { className: 'vg-set-val' }, value) : null,
+        )
 
-          section(t('语音服务', 'Speech service')),
+        const numberInput = (key, options, extra) => h('input', {
+          type: 'number',
+          className: `vg-set-input num${extra === undefined ? '' : ` ${extra}`}`,
+          value: draft[key],
+          ...options,
+          onChange: event => set(key, Number(event.target.value)),
+        })
+
+        const range = (key, options, unit) => h('input', {
+          type: 'range',
+          className: 'vg-set-range',
+          value: draft[key],
+          ...options,
+          onChange: event => set(key, Number(event.target.value)),
+        })
+
+        const toggle = key => h('button', {
+          type: 'button',
+          className: 'vg-set-switch',
+          role: 'switch',
+          'aria-checked': String(draft[key] !== false),
+          'aria-label': key,
+          onClick: () => { set(key, draft[key] === false) },
+        })
+
+        const select = (key, options) => h('select', {
+          className: 'vg-set-select',
+          value: draft[key] ?? '',
+          onChange: event => set(key, event.target.value),
+        }, ...options)
+
+        const segment = (key, values) => h('div', { className: 'vg-set-seg', role: 'group' },
+          ...values.map(([value, label]) => h('button', {
+            key: value,
+            type: 'button',
+            'aria-pressed': String((draft[key] ?? '') === value),
+            onClick: () => set(key, value),
+          }, label)),
+        )
+
+        return h('div', { className: 'vg-set' },
+          h('div', { className: 'vg-set-head' },
+            h('h3', { className: 'vg-set-title' }, t('语音频道', 'Voice channel')),
+            h('span', { className: 'vg-set-badge', 'data-state': badge.bad ? 'bad' : 'ok' },
+              h('i'), badge.text),
+          ),
+
           h(ServiceSettings, { key: 'service' }),
 
-          section(t('通用设置', 'General')),
-          h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('外观皮肤', 'Skin')),
-            h('select', {
-              value: draft.skin || 'night',
-              onChange: event => setDraft({ ...draft, skin: event.target.value }),
-              style: styles.input,
-            },
-            h('option', { value: 'auto' }, t('跟随系统', 'Follow system')),
-            h('option', { value: 'night' }, t('墨夜', 'Night')),
-            h('option', { value: 'paper' }, t('纸白', 'Paper')),
+          h('section', { className: 'vg-set-card' },
+            h('div', { className: 'vg-set-card-head' },
+              t('通话参数', 'Call preferences'),
+              h('span', { className: 'sub' }, t('存在本机浏览器', 'Stored in this browser')),
             ),
+            row('skin', t('外观皮肤', 'Skin'), null,
+              skinSegment(draft, set), null),
+            row('hotkey', t('快捷键', 'Shortcut'), t('开始 / 挂断', 'Start / hang up'),
+              h('input', {
+                type: 'text',
+                className: 'vg-set-input',
+                value: draft.hotkey,
+                placeholder: 'Alt+V',
+                onChange: event => set('hotkey', event.target.value),
+              })),
+            row('volume', t('播放音量', 'Playback volume'), null,
+              range('volume', { min: 0, max: 1, step: 0.05 }),
+              `${Math.round(Number(draft.volume ?? 1) * 100)}%`),
+            row('autoMuteWhileThinking', t('AI 工作时自动静音', 'Auto-mute while the agent works'),
+              t('思考、跑工具时关麦', 'Muted while thinking or running tools'),
+              toggle('autoMuteWhileThinking'), draft.autoMuteWhileThinking !== false ? t('开', 'On') : t('关', 'Off')),
           ),
-          h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('AI 工作时自动静音麦克风', 'Auto-mute while the agent works')),
-            h('input', {
-              type: 'checkbox',
-              checked: draft.autoMuteWhileThinking !== false,
-              onChange: event => setDraft({ ...draft, autoMuteWhileThinking: event.target.checked }),
-            }),
-            h('span', { style: styles.hint }, t('思考、跑工具时自动关麦；轮次结束或需要你回答时自动打开。点窗口里的「自动静音」可临时开麦。',
-              'Muted while thinking or running tools; reopens when the turn ends or the agent asks you. Tap Auto-muted in the window to open early.')),
+
+          h('section', { className: 'vg-set-card' },
+            h('div', { className: 'vg-set-card-head' }, t('断句与打断', 'Turn taking')),
+            row('silenceMs', t('断句静音', 'End-of-speech silence'), null,
+              numberInput('silenceMs', { min: 300, max: 4000, step: 50 }), `${draft.silenceMs} ms`),
+            row('prefillSilenceMs', t('预识别静音', 'Speculative recognition'), t('0 = 关闭', '0 = off'),
+              numberInput('prefillSilenceMs', { min: 0, max: 1000, step: 50 }), `${draft.prefillSilenceMs} ms`),
+            row('fillerDelayMs', t('慢回复垫音', 'Slow-reply filler'), t('0 = 关闭', '0 = off'),
+              numberInput('fillerDelayMs', { min: 0, max: 5000, step: 100 }), `${draft.fillerDelayMs} ms`),
+            row('threshold', t('收音阈值', 'Microphone threshold'), t('越小越灵敏', 'Lower = more sensitive'),
+              numberInput('threshold', { min: 0.002, max: 0.2, step: 0.002 }), null),
           ),
-          field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
-          field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
-          h('div', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('麦克风', 'Microphone')),
-            h('select', {
-              value: draft.inputDevice || '',
-              onChange: event => setDraft({ ...draft, inputDevice: event.target.value }),
-              style: styles.input,
-            },
-            h('option', { value: '' }, t('系统默认', 'System default')),
-            microphones.map(device => h('option', { key: device.deviceId, value: device.deviceId },
-              device.label || t('未命名设备', 'Unnamed device'))),
-            ),
+
+          h('section', { className: 'vg-set-card' },
+            h('div', { className: 'vg-set-card-head' }, t('设备与声音', 'Device and voice')),
+            row('inputDevice', t('麦克风', 'Microphone'), null,
+              select('inputDevice', [
+                h('option', { key: '', value: '' }, t('系统默认', 'System default')),
+                ...microphones.map(device => h('option', { key: device.deviceId, value: device.deviceId },
+                  device.label || t('未命名设备', 'Unnamed device'))),
+              ])),
+            row('speaker', t('音色', 'Voice'), null,
+              select('speaker', [
+                h('option', { key: '', value: '' }, t('跟随语音服务设置', 'Use the speech plugin setting')),
+                ...(status?.catalog?.voices ?? []).map(voice => h('option', { key: voice.speaker, value: voice.speaker },
+                  `${voice.name} · ${voice.speaker}`)),
+              ])),
+            row('style', t('语气', 'Style'), null,
+              segment('style', [['natural', t('自然', 'Natural')], ['gentle', t('温和', 'Gentle')], ['lively', t('活泼', 'Lively')]])),
+            row('speechRate', t('语速', 'Speech rate'), t('-50 ~ 100', '-50 to 100'),
+              range('speechRate', { min: -50, max: 100, step: 5 }), String(draft.speechRate)),
+            row('pitch', t('音调', 'Pitch'), t('-12 ~ 12', '-12 to 12'),
+              range('pitch', { min: -12, max: 12, step: 1 }), String(draft.pitch)),
           ),
-          h('div', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
-            h('select', {
-              value: draft.speaker || '',
-              onChange: event => setDraft({ ...draft, speaker: event.target.value }),
-              style: styles.input,
-            },
-            h('option', { value: '' }, t('跟随语音服务设置', 'Use the speech plugin setting')),
-            (status?.catalog?.voices ?? []).map(voice => h('option', { key: voice.speaker, value: voice.speaker },
-              `${voice.name} · ${voice.speaker}`)),
+
+          h('section', { className: 'vg-set-card' },
+            h('details', { className: 'vg-set-details', style: { borderTop: 0 } },
+              h('summary', null, t('高级设置', 'Advanced')),
+              row('sessionTitle', t('会话名前缀', 'Session title prefix'), null,
+                h('input', {
+                  type: 'text',
+                  className: 'vg-set-input',
+                  value: draft.sessionTitle,
+                  onChange: event => set('sessionTitle', event.target.value),
+                })),
+              row('agentPreset', t('会话预设', 'Agent preset'), t('空 = 默认', 'blank = default'),
+                h('input', {
+                  type: 'text',
+                  className: 'vg-set-input',
+                  value: draft.agentPreset,
+                  placeholder: 'voice',
+                  onChange: event => set('agentPreset', event.target.value),
+                })),
+              row('minSpeechMs', t('最短说话', 'Minimum speech'), null,
+                numberInput('minSpeechMs', { min: 0, max: 2000, step: 50 }), `${draft.minSpeechMs} ms`),
+              row('maxUtteranceMs', t('最长一句', 'Max utterance'), null,
+                numberInput('maxUtteranceMs', { min: 1000, max: 15000, step: 500 }), `${draft.maxUtteranceMs} ms`),
+              row('maxSpokenSentences', t('最多念几句', 'Spoken sentences per reply'), t('其余只显示', 'The rest is shown only'),
+                numberInput('maxSpokenSentences', { min: 1, max: 10, step: 1 }), t('句', 'sentences')),
+              row('maxChars', t('单句最长字符', 'Max characters per sentence'), null,
+                numberInput('maxChars', { min: 60, max: 2000, step: 20 }), t('字', 'chars')),
+              row('firstChunkChars', t('第一句开口字符', 'First-chunk characters'), t('0 = 等句号', '0 = wait for a full stop'),
+                numberInput('firstChunkChars', { min: 0, max: 80, step: 2 }), t('字', 'chars')),
             ),
           ),
 
-          h('details', { style: { marginTop: 4 } },
-            h('summary', {
-              style: { cursor: 'pointer', fontSize: 13, fontWeight: 600, padding: '8px 0' },
-            }, t('高级设置', 'Advanced')),
-            h('div', { style: { display: 'grid', gap: 10, paddingTop: 4 } },
-              field(t('会话名前缀', 'Session title prefix'), 'sessionTitle', { type: 'text' }),
-              field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
-              field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
-              field(t('预识别静音（毫秒，0=关闭）', 'Speculative recognition after silence (ms, 0 = off)'), 'prefillSilenceMs', { type: 'number', min: 0, max: 1000, step: 50 }),
-              field(t('慢回复垫音（毫秒，0=关闭）', 'Filler after a slow reply (ms, 0 = off)'), 'fillerDelayMs', { type: 'number', min: 0, max: 5000, step: 100 }),
-              field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
-              field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
-              field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
-              field(t('最多念几句（其余只显示）', 'Spoken sentences per reply'), 'maxSpokenSentences', { type: 'number', min: 1, max: 10, step: 1 }),
-              field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
-              field(t('第一句开口字符（0=等句号）', 'First-chunk characters (0 = wait for a full stop)'), 'firstChunkChars', { type: 'number', min: 0, max: 80, step: 2 }),
-              h('div', { style: styles.field },
-                h('span', { style: styles.fieldLabel }, t('语气', 'Style')),
-                h('select', {
-                  value: draft.style || 'natural',
-                  onChange: event => setDraft({ ...draft, style: event.target.value }),
-                  style: styles.input,
-                },
-                ['natural', 'gentle', 'lively'].map(style => h('option', { key: style, value: style }, style)),
-                ),
-              ),
-              field(t('语速（-50~100）', 'Speech rate (-50 to 100)'), 'speechRate', { type: 'number', min: -50, max: 100, step: 5 }),
-              field(t('音调（-12~12）', 'Pitch (-12 to 12)'), 'pitch', { type: 'number', min: -12, max: 12, step: 1 }),
-            ),
-          ),
-
-          h('div', { style: styles.actions },
-            h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
+          h('div', { className: 'vg-set-actions' },
+            h('button', { type: 'button', className: 'vg-set-btn primary', onClick: save }, t('保存', 'Save')),
             h('button', {
               type: 'button',
+              className: 'vg-set-btn',
               onClick: () => {
                 localStorage.removeItem(SETTINGS_KEY)
                 setDraft({ ...DEFAULT_SETTINGS })
                 setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
               },
-              style: styles.ghost,
             }, t('恢复默认', 'Restore defaults')),
-            note ? h('span', { style: styles.hint }, note) : null,
+            note ? h('span', { className: 'vg-set-val', style: { marginLeft: 4 } }, note) : null,
           ),
         )
       }
+    }
+
+    /**
+     * Skin segment control: it lives inline so the settings rows stay flat.
+     * @param {object} draft - current settings draft.
+     * @param {Function} set - draft setter for one key.
+     * @returns {object} React element.
+     */
+    function skinSegment(draft, set) {
+      const values = [
+        ['auto', t('跟随 DSH 主题', 'Follow DSH')],
+        ['paper', t('始终浅色', 'Always light')],
+        ['night', t('始终深色', 'Always dark')],
+      ]
+      return h('div', { className: 'vg-set-seg', role: 'group' },
+        ...values.map(([value, label]) => h('button', {
+          key: value,
+          type: 'button',
+          'aria-pressed': String((draft.skin ?? 'auto') === value),
+          onClick: () => set('skin', value),
+        }, label)),
+      )
     }
 
     /**
@@ -3837,6 +4178,7 @@ window.__ModuleLoader__.load({
             attachDock,
             installStyles,
             makeSidebarEntry,
+            makeSettingsPage,
             splitSentences,
             speakable,
             speakableSentence,

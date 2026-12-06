@@ -1,0 +1,43 @@
+/* E · 原生卡：固定高度 380px 的浅灰卡片，头/正文/尾巴三段，最像现有挂件 */
+.vge { width: 264px; height: 380px; display: flex; flex-direction: column; }
+.vge .vge-head { flex: none; height: 36px; padding: 0 6px 0 12px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--dsh-line); }
+.vge .vge-head .grip { width: 18px; height: 2px; border-radius: 1px; background: var(--dsh-line); position: absolute; left: 50%; top: 6px; margin-left: -9px; }
+.vge .vge-head .ttl { font: 500 12px/1 var(--dsh-font); color: var(--dsh-fg); }
+.vge .vge-head .t { font: 400 12px/1 var(--dsh-font); color: var(--dsh-muted-strong); font-variant-numeric: tabular-nums; }
+.vge .vge-head .sp { flex: 1; }
+.vge .vge-head .vgd-i { width: 24px; height: 24px; display: grid; place-items: center; border-radius: var(--dsh-radius-sm); color: var(--dsh-muted-strong); }
+.vge .vge-head .vgd-i .dsh-i { width: 14px; height: 14px; }
+.vge .vge-status { flex: none; height: 34px; padding: 0 12px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--dsh-side) 55%, var(--dsh-card)); border-bottom: 1px solid var(--dsh-line); }
+.vge .vge-status .tx { font: 400 12px/1 var(--dsh-font); color: var(--dsh-fg); white-space: nowrap; }
+.vge .vge-status .go { margin-left: auto; font: 500 12px/1 var(--dsh-font); color: var(--dsh-accent); }
+.vge .vge-log { flex: 1 1 auto; min-height: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.vge .vge-row .who { font: 500 12px/1.5 var(--dsh-font); color: var(--dsh-muted-strong); }
+.vge .vge-row.ai .who { color: var(--dsh-fg); }
+.vge .vge-row .tx { font: 400 13px/1.5 var(--dsh-font); color: var(--dsh-fg); }
+.vge .vge-act { flex: none; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--dsh-line); }
+.vge .vge-act .vg-btn { width: 100%; padding: 0; font-size: 12px; }
+.vge .vge-act .vg-btn.end { color: #d0453f; border-color: var(--dsh-line); }
+.vge .vge-cap { height: 40px; padding: 0 6px 0 12px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; }
+.vge .vge-cap .vgd-i { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--dsh-radius-sm); color: var(--dsh-muted-strong); }
+.vge .vge-cap .vgd-i .dsh-i { width: 15px; height: 15px; }
+.vge .vge-cap .txt { font: 500 12px/1 var(--dsh-font); color: var(--dsh-fg); }
+.vge .vge-cap .sp { flex: 1; }
+.vge .vge-cap .end { width: 28px; height: 28px; border-radius: var(--dsh-radius-sm); display: grid; place-items: center; color: #d0453f; }
+.vge .vge-cap .end .dsh-i { width: 15px; height: 15px; }
+
+/* E 在右栏面板里：占满宽度 */
+.vge-wide { width: 100%; height: auto; }
+.vge-wide .vge-head { border-radius: var(--dsh-radius-md) var(--dsh-radius-md) 0 0; }
+/* E 的胶囊：只有一条 */
+.vge-caponly { width: auto; height: auto; display: inline-flex; }
+.vge .vge-cap .txt { font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); }
+
+/* E 的状态切换 */
+.vge .st-speaking, .vge .st-working, .vge .st-error,
+.vge .vge-row.typing, .vge .vge-row.err { display: none; }
+[data-state="speaking"] .vge .st-norm, [data-state="working"] .vge .st-norm, [data-state="error"] .vge .st-norm { display: none; }
+[data-state="speaking"] .vge .st-speaking, [data-state="working"] .vge .st-working, [data-state="error"] .vge .st-error { display: inline; }
+[data-state="working"] .vge .vge-row.typing { display: block; }
+[data-state="error"] .vge .vge-row.err { display: block; }
+[data-state="error"] .vge .vge-status .tx { color: #b8403c; }
+[data-state="error"] .vge .vge-row.err .tx { color: #8f2a25; }

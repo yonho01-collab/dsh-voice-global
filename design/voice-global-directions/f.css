@@ -1,0 +1,70 @@
+/* F · 两端：只显示最近两句，圆弧角胶囊条，最轻 */
+.vgf2 {
+  width: 340px; min-height: 68px; height: auto; border-radius: 999px; padding: 12px 10px 12px 18px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px;
+}
+.vgf2 .txt { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+.vgf2 .ln1 { font: 400 12px/1 var(--dsh-font); color: var(--dsh-muted-strong); white-space: nowrap; display: block; }
+.vgf2 .ln2 { font: 400 13px/1.3 var(--dsh-font); color: var(--dsh-fg); white-space: nowrap; display: block; }
+.vgf2 .ln2 .who { font-weight: 500; margin-right: 4px; }
+.vgf2 .time { font: 400 12px/1 var(--dsh-font); color: var(--dsh-muted-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vgf2 .act { margin-left: auto; display: flex; gap: 4px; }
+.vgf2 .act .vgd-i { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: var(--dsh-muted-strong); }
+.vgf2 .act .vgd-i .dsh-i { width: 15px; height: 15px; }
+.vgf2 .act .end { color: #d0453f; }
+
+/* F 的展开：点一下长成完整卡片 */
+.vgf2-full { width: 320px; border-radius: 18px; padding: 0; }
+.vgf2-full .vge-head { height: 40px; border-radius: 18px 18px 0 0; }
+.vgf2-full .vge-log { height: 150px; }
+
+/* F 的收起态：比浮窗还小的一颗 */
+.vgf2-cap {
+  position: absolute; right: 20px; bottom: 22px; height: 40px; padding: 0 6px 0 14px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; border-radius: 999px;
+  background: var(--dsh-card); border: 1px solid var(--dsh-line);
+  box-shadow: 0 1px 2px rgba(15,17,21,.06), 0 10px 24px -8px rgba(15,17,21,.16);
+}
+.vgf2-cap .t { font: 500 13px/1 var(--dsh-font); color: var(--dsh-fg); font-variant-numeric: tabular-nums; }
+.vgf2-cap .end { width: 28px; height: 28px; border-radius: 999px; display: grid; place-items: center; color: #d0453f; background: color-mix(in srgb, #d0453f 10%, transparent); }
+.vgf2-cap .end .dsh-i { width: 15px; height: 15px; }
+
+/* 面板里的通话记录行 */
+.f-hist { border-top: 1px solid var(--dsh-line); padding-top: 10px; }
+.f-hrow { display: flex; align-items: center; gap: 10px; font: 400 13px/1.5 var(--dsh-font); color: var(--dsh-fg); }
+.f-hrow .t { flex: none; width: 44px; font-variant-numeric: tabular-nums; color: var(--dsh-muted-strong); }
+.f-hrow .x { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.f-hrow .d { flex: none; color: var(--dsh-muted-strong); font-variant-numeric: tabular-nums; }
+
+/* 胶囊：骨架取 common.css 的 .vgf，这里只放内容宽度 */
+.vgf2-cap { width: auto; }
+
+/* 每个状态只占一行：不显示的那几段整段不占位（display: none 不参与布局） */
+.vgf2 .ln1, .vgf2 .ln2 { overflow: hidden; }
+.vgf2 .ln1 > span, .vgf2 .ln2 > span { white-space: nowrap; }
+.vgf2 .tx-speaking, .vgf2 .tx-working, .vgf2 .tx-error { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.vgf2 .txt { flex: 1 1 auto; }
+.vgf2 .act { margin-left: 4px; }
+.vgf2 .act .vgd-i { flex: none; }
+.vgf2 .who { flex: none; }
+
+.vgf2 .ln1 { position: relative; }
+.vgf2 .ln1 .t { float: left; }
+.vgf2 .ln2 { height: 18px; }
+.vgf2 .ln2 { position: relative; }
+
+/* ── 状态切换：每一行里放四种文案，只显示与 <html data-state> 对上的那一种 ── */
+.vgf2 .ln1 > [data-st], .vgf2 .ln2 > [data-st] {
+  position: absolute; top: 0; opacity: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+.vgf2 .ln1 > [data-st] { left: 52px; max-width: 214px; }
+.vgf2 .ln2 > [data-st] { left: 26px; max-width: 226px; }
+[data-state="listening"] .vgf2 .ln1 > [data-st="norm"],
+[data-state="listening"] .vgf2 .ln2 > [data-st="norm"],
+[data-state="speaking"] .vgf2 .ln1 > [data-st="speaking"],
+[data-state="speaking"] .vgf2 .ln2 > [data-st="speaking"],
+[data-state="working"] .vgf2 .ln1 > [data-st="working"],
+[data-state="working"] .vgf2 .ln2 > [data-st="working"],
+[data-state="error"] .vgf2 .ln1 > [data-st="error"],
+[data-state="error"] .vgf2 .ln2 > [data-st="error"] { opacity: 1; }

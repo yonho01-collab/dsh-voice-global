@@ -86,13 +86,20 @@ await page.addScriptTag({ content: `
 ` })
 await page.addScriptTag({ content: readFileSync(join(here, '..', 'client.js'), 'utf8') })
 
-const result = await page.evaluate(() => {
+const result = await page.evaluate(async () => {
   const spec = window.__vgCaptured
+  // Load the plugin once for the scenarios below, then expose the same stub so
+  // the settings preview can render a page component with its hooks.
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useState: value => [typeof value === 'function' ? value() : value, () => {}],
     useEffect: () => {},
+    useRef: () => ({ current: null }),
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
+    Fragment: 'fragment',
   }
+  window.__vgReactShim = React
   const plugin = spec.factory(name => {
     if (name === 'react') return React
     throw new Error(`unexpected require(${name})`)
@@ -105,10 +112,15 @@ const result = await page.evaluate(() => {
   const dispose = attachDock({}, channel)
   const call = document.querySelector('.vg-call')
   const pill = document.querySelector('.vg-pill')
-  const scene = document.querySelector('.vg-scene')
+  const bar = call.querySelector('.vg-bar')
+  const scene = call.querySelector('.vg-scene')
   const controls = [...document.querySelectorAll('.vg-action')]
   const out = {}
   const visible = element => element !== null && !element.hidden
+  const cardBox = () => call.getBoundingClientRect().toJSON()
+  const stored = () => {
+    try { return JSON.parse(localStorage.getItem('dsh.voice-global.window') ?? '{}') } catch { return {} }
+  }
 
   out.idleHidden = !visible(call) && !visible(pill)
   channel.update({ phase: 'listening', duration: 83, micMuted: false, speakerMuted: false })
@@ -117,17 +129,50 @@ const result = await page.evaluate(() => {
   out.timer = call.querySelector('.vg-timer').textContent
   out.timerVisible = call.querySelector('.vg-timer') !== null && call.querySelector('.vg-timer').getBoundingClientRect().height > 8
   out.animationMode = call.dataset.mode
-  out.rect = call.getBoundingClientRect().toJSON()
-  out.miniBars = call.querySelectorAll('.vg-mini i').length
+  out.rect = cardBox()
+  out.size = call.dataset.size
+  out.pinned = call.dataset.pinned
+  out.barIcons = bar.querySelectorAll('.vg-icon-btn').length
+  const layerNode = call.parentElement
+  const layerStyle = getComputedStyle(layerNode)
+  out.layer = {
+    position: layerStyle.position,
+    pointerEvents: layerStyle.pointerEvents,
+    zIndex: layerStyle.zIndex,
+    top: layerStyle.top,
+    width: layerNode.getBoundingClientRect().width,
+    windowWidth: window.innerWidth,
+  }
+  const callStyle = getComputedStyle(call)
+  out.card = { position: callStyle.position, pointerEvents: callStyle.pointerEvents, boxSizing: callStyle.boxSizing }
 
-  // Skin button flips the surface and persists it.
+  // The card follows the host theme instead of its own night/paper switch.
   out.skinInitial = call.dataset.skin
-  call.querySelector('.vg-skin').click()
-  out.skinAfter = call.dataset.skin
-  out.skinStored = (() => {
-    try { return JSON.parse(localStorage.getItem('dsh.voice-global.settings') ?? '{}').skin } catch { return null }
-  })()
-  call.querySelector('.vg-skin').click()
+  document.documentElement.dataset.theme = 'dark'
+  await new Promise(resolve => setTimeout(resolve, 20))
+  out.skinDark = call.dataset.skin
+  document.documentElement.dataset.theme = 'light'
+  await new Promise(resolve => setTimeout(resolve, 20))
+  out.skinLight = call.dataset.skin
+  delete document.documentElement.dataset.theme
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // Size switch: compact bar → full card with the transcript → back.
+  call.querySelector('.vg-size').click()
+  out.sizeAfterExpand = call.dataset.size
+  out.expandedShowsScene = getComputedStyle(scene).display !== 'none'
+  out.fullStatus = call.querySelector('.vg-status').textContent
+  call.querySelector('.vg-size').click()
+  out.sizeAfterCollapse = call.dataset.size
+  out.compactHidesScene = getComputedStyle(scene).display === 'none'
+  call.querySelector('.vg-size').click()
+
+  // Pin: default pinned to the bottom-right corner, unpin keeps the spot.
+  out.pinnedDefault = stored().pinned !== false
+  call.querySelector('.vg-pin').click()
+  out.unpinned = call.dataset.pinned === 'false'
+  call.querySelector('.vg-pin').click()
+  out.repinned = call.dataset.pinned === 'true'
 
   // Collapse to the pill and come back.
   call.querySelector('.vg-min').click()
@@ -137,11 +182,14 @@ const result = await page.evaluate(() => {
   pill.click()
   out.expandedAgain = visible(call) && !visible(pill)
 
-  // One microphone control; speaker mute is no longer shown.
+  // Controls: mic / speaker / hang, all readable.
   controls[0].click()
   out.micMuted = channel.getSnapshot().micMuted === true && controls[0].classList.contains('on')
   out.controlCount = controls.length
   out.micLabel = controls[0].querySelector('.vg-action-label')?.textContent ?? ''
+  controls[1].click()
+  out.speakerMuted = channel.getSnapshot().speakerMuted === true && controls[1].classList.contains('on')
+  controls[1].click()
   const micRect = controls[0].getBoundingClientRect()
   const hangRect = call.querySelector('.vg-action.hang').getBoundingClientRect()
   out.sameControlRow = Math.abs(micRect.top - hangRect.top) <= 4
@@ -173,59 +221,77 @@ const result = await page.evaluate(() => {
 
 check(result.idleHidden, 'idle leaves the call window and pill hidden')
 check(result.listeningVisible, 'starting a call shows the window')
-check(result.status === '在听 · 直接说话', 'the status mirrors the channel', result.status)
-check(result.timerVisible, 'the call timer stays visible in the window')
+check(result.status === '在听', 'the compact bar shows the short status', result.status)
+check(result.timerVisible, 'the call timer stays visible in the bar')
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
-check(result.skinInitial === 'paper' && result.skinAfter === 'night' && result.skinStored === 'night',
-  'the skin button switches and remembers the chosen skin', { initial: result.skinInitial, after: result.skinAfter, stored: result.skinStored })
-check(result.miniBars === 10, 'the compact live signal renders its bars', result.miniBars)
+check(result.size === 'compact' && result.rect.width <= 300 && result.rect.height <= 96,
+  'a call opens as the compact bar', { size: result.size, rect: result.rect })
+check(result.pinned === 'true', 'a call opens pinned to the bottom-right corner', result.pinned)
+check(result.layer.position === 'fixed' && result.layer.pointerEvents === 'none' && Math.abs(result.layer.width - result.layer.windowWidth) <= 1,
+  'the call layer covers the viewport without swallowing clicks', result.layer)
+check(result.card.position === 'absolute' && result.card.pointerEvents === 'auto' && result.card.boxSizing === 'border-box',
+  'the card is positioned and clickable inside the layer', result.card)
+check(result.barIcons === 4, 'the bar carries pin, size, collapse and hang-up', result.barIcons)
+check(result.skinInitial === 'day' && result.skinDark === 'night' && result.skinLight === 'day',
+  'the card follows the host theme', { initial: result.skinInitial, dark: result.skinDark, light: result.skinLight })
+check(result.sizeAfterExpand === 'full' && result.expandedShowsScene, 'the size control expands the transcript',
+  { size: result.sizeAfterExpand, scene: result.expandedShowsScene })
+check(result.fullStatus.includes('在听 · 直接说话'), 'the expanded card keeps the fuller status', result.fullStatus)
+check(result.sizeAfterCollapse === 'compact' && result.compactHidesScene, 'the size control collapses back to the bar',
+  { size: result.sizeAfterCollapse, scene: result.compactHidesScene })
+check(result.pinnedDefault && result.unpinned && result.repinned, 'the pin unpins the card and pins it back',
+  { pinnedDefault: result.pinnedDefault, unpinned: result.unpinned, repinned: result.repinned })
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
-check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
+check(result.pillStatus === '在听', 'the pill names the call state', result.pillStatus)
 check(result.expandedAgain, 'clicking the pill restores the window')
 check(result.micMuted, 'the microphone control mutes the channel')
-check(result.controlCount === 2 && result.sameControlRow, 'mute and hang-up share one row', { controls: result.controlCount, sameRow: result.sameControlRow })
+check(result.speakerMuted, 'the speaker control mutes playback')
+check(result.controlCount === 3 && result.sameControlRow, 'mic, speaker and hang-up share one row',
+  { controls: result.controlCount, sameRow: result.sameControlRow })
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
-check(result.analyzingStatus.includes('深度求索中') && result.analyzingStatus.includes('32 秒'),
+check(result.analyzingStatus.includes('深度求索') && result.analyzingStatus.includes('32 秒'),
   'the window mirrors the main-chat working status', result.analyzingStatus)
-check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
+check(result.workingStatus.includes('深度求索') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
   'the status shows elapsed time and current tool work', result.workingStatus)
 check(result.autoMuteLabel === '自动静音' && result.autoMuteStatus.includes('自动静音'),
   'auto-mute is visible on the mic control and status', { label: result.autoMuteLabel, status: result.autoMuteStatus })
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
 
-// Drag with a real pointer: the head is the window handle. Wait out the
-// entrance animation so the measured rectangle is the settled one.
+// Drag with a real pointer: the bar is the window handle. Wait out the
+// entrance animation so the measured rectangle is the settled one. The card
+// is in the full size here so the drag target is the wide bar.
 await page.waitForTimeout(320)
 const settled = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
-  return { width: rect.width, height: rect.height }
+  return { width: rect.width, height: rect.height, size: window.__vgSmoke.call.dataset.size }
 })
-check(Math.round(settled.width) === 275 && Math.round(settled.height) === 495,
-  'the window is the 275x495 card', settled)
-const box = await page.locator('.vg-grip').boundingBox()
+check(settled.size === 'full' && Math.round(settled.width) === 300 && Math.round(settled.height) === 300,
+  'the expanded card is the 300x300 full step', settled)
+const box = await page.locator('.vg-bar').boundingBox()
 const beforeDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
   return { left: rect.left, top: rect.top }
 })
-await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+await page.mouse.move(box.x + 90, box.y + box.height / 2)
 await page.mouse.down()
-await page.mouse.move(box.x + box.width / 2 - 60, box.y + box.height / 2 + 24, { steps: 6 })
+await page.mouse.move(box.x + 90 - 60, box.y + box.height / 2 + 24, { steps: 6 })
 await page.mouse.up()
 const afterDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
   const stored = (() => {
     try { return JSON.parse(localStorage.getItem('dsh.voice-global.window') ?? '{}') } catch { return null }
   })()
-  return { left: rect.left, top: rect.top, stored }
+  return { left: rect.left, top: rect.top, stored, pinned: window.__vgSmoke.call.dataset.pinned }
 })
 check(
-  Math.abs((afterDrag.left - beforeDrag.left) + 60) <= 2 && Math.abs((afterDrag.top - beforeDrag.top) - 24) <= 2,
-  'the head drags the window',
+  Math.abs((afterDrag.left - beforeDrag.left) + 60) <= 2 && Math.abs(afterDrag.stored.y - (beforeDrag.top + 24)) <= 2,
+  'the bar drags the window',
   { beforeDrag, afterDrag },
 )
+check(afterDrag.pinned === 'false', 'dragging unpins the card so it stays where it was dropped', afterDrag.pinned)
 check(Number.isFinite(afterDrag.stored?.x) && Number.isFinite(afterDrag.stored?.y),
   'the dragged position is remembered', afterDrag.stored)
 
@@ -338,6 +404,62 @@ check(sidebarResult.time === '03:21', 'the sidebar entry shows the live call tim
 check(sidebarResult.dot, 'the sidebar entry marks an active call')
 check(sidebarResult.railClass.includes('rail'), 'the collapsed rail renders the icon-only variant', sidebarResult.railClass)
 await page.locator('.vg-sidebar-preview').screenshot({ path: join(here, '..', 'docs', 'ui-sidebar.png') })
+
+// Render the real settings section into a DSH-like settings pane.
+const settingsResult = await page.evaluate(() => {
+  const plugin = window.__vgPlugin
+  const React = window.__vgReactShim
+  const { makeSettingsPage } = plugin.__test__
+  const render = (node, parent) => {
+    if (node === null || node === undefined || node === false) return
+    if (typeof node === 'string' || typeof node === 'number') {
+      parent.appendChild(document.createTextNode(String(node)))
+      return
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) render(child, parent)
+      return
+    }
+    if (typeof node !== 'object' || node.type === undefined) return
+    const { type, props } = node
+    const children = node.children ?? props?.children ?? []
+    if (typeof type === 'function') {
+      render(type(props ?? {}), parent)
+      return
+    }
+    const element = (type === 'svg' || type === 'path')
+      ? document.createElementNS('http://www.w3.org/2000/svg', type)
+      : document.createElement(type)
+    for (const [key, value] of Object.entries(props ?? {})) {
+      if (key === 'children' || value === undefined || value === null || key === 'onClick' || key === 'onChange') continue
+      if (key === 'className') element.setAttribute('class', String(value))
+      else if (key === 'style' && typeof value === 'object') Object.assign(element.style, value)
+      else element.setAttribute(key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), String(value))
+    }
+    render(children, element)
+    parent.appendChild(element)
+  }
+  const Page = makeSettingsPage({ remote: {}, get: () => undefined })
+  const host = document.createElement('div')
+  host.className = 'vg-settings-preview'
+  host.style.cssText = 'position:fixed;left:24px;top:24px;width:626px;max-height:720px;overflow:auto;z-index:99999;padding:16px 24px;background:#fff;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.12);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1d1d20'
+  render(Page({}), host)
+  document.body.appendChild(host)
+  return {
+    cards: host.querySelectorAll('.vg-set-card').length,
+    rows: host.querySelectorAll('.vg-set-row').length,
+    hasService: host.textContent.includes('语音服务'),
+    hasParams: host.textContent.includes('通话参数'),
+    hasAdvanced: host.textContent.includes('高级设置'),
+    width: host.querySelector('.vg-set').getBoundingClientRect().width,
+  }
+})
+check(settingsResult.cards >= 3 && settingsResult.rows >= 10,
+  'the settings section renders as grouped cards', settingsResult)
+check(settingsResult.hasService && settingsResult.hasParams && settingsResult.hasAdvanced,
+  'the settings section keeps every group', settingsResult)
+await page.locator('.vg-settings-preview').screenshot({ path: join(here, '..', 'docs', 'ui-settings.png') })
+await page.evaluate(() => document.querySelector('.vg-settings-preview').remove())
 await page.evaluate(() => document.querySelector('.vg-sidebar-preview').remove())
 
 // Freeze the CSS animations at one moment so the captured image is stable
@@ -345,7 +467,7 @@ await page.evaluate(() => document.querySelector('.vg-sidebar-preview').remove()
 await page.evaluate(() => {
   for (const animation of document.getAnimations()) {
     const name = animation.animationName ?? ''
-    if (name === 'vgBar' || name === 'vgRing' || name === 'vgIn') {
+    if (name === 'vgIn') {
       animation.pause()
       animation.currentTime = 480
     }
@@ -353,6 +475,15 @@ await page.evaluate(() => {
 })
 // Capture the real rendered window for the README.
 await page.locator('.vg-call').screenshot({ path: join(here, '..', 'docs', 'ui-call.png') })
+// The compact bar and the collapsed pill are the two other sizes worth showing.
+await page.evaluate(() => {
+  const { channel, call, pill } = window.__vgSmoke
+  call.querySelector('.vg-size').click()
+  channel.update({ phase: 'listening', duration: 207, micMuted: false, speakerMuted: false, agentActive: false, agentMs: 0, activity: '' })
+})
+await page.locator('.vg-call').screenshot({ path: join(here, '..', 'docs', 'ui-call-compact.png') })
+await page.evaluate(() => window.__vgSmoke.call.querySelector('.vg-min').click())
+await page.locator('.vg-pill').screenshot({ path: join(here, '..', 'docs', 'ui-pill.png') })
 
 const disposed = await page.evaluate(() => {
   window.__vgSmoke.dispose()

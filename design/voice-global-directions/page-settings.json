@@ -1,0 +1,95 @@
+{
+  "screens": {
+    "d-window.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "d-capsule.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "d-sidebar.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "d-settings.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "d-panel.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "e-window.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "e-capsule.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "e-sidebar.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "e-settings.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "e-panel.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "f-window.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "f-capsule.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "f-sidebar.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "f-settings.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "f-panel.html": {
+      "original": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    }
+  },
+  "format": "dsh-design-studio/page-settings@1"
+}
