@@ -3147,14 +3147,21 @@ window.__ModuleLoader__.load({
             setProviders(saved ?? defaults)
             const remote = ctx.remote
             if (next.credentialRefs && remote?.credentials) {
-              const response = await remote.credentials.describe(Object.values(next.credentialRefs))
-              if (response?.ok) {
-                const infos = response.value
-                setCredentials({
-                  apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
-                  appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
-                  accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] },
-                })
+              try {
+                const response = await remote.credentials.describe(Object.values(next.credentialRefs))
+                if (response?.ok) {
+                  const infos = response.value
+                  setCredentials({
+                    apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
+                    appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
+                    accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] },
+                  })
+                }
+              } catch (error) {
+                // Older Hosts may not expose the credentials remote. The provider
+                // form still works; only the secret inputs stay unavailable.
+                setCredentials(null)
+                setFailure(t('凭据控件暂不可用：请重启应用或更新 Host。', 'Credential controls are unavailable: restart the app or update the Host.'))
               }
             }
           } catch (error) {
@@ -3470,7 +3477,7 @@ window.__ModuleLoader__.load({
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote'],
+      inject: ['slots', 'sessions', 'remote', 'remote.credentials'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.

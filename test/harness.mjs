@@ -52,6 +52,7 @@ const plugin = captured.spec.factory(name => {
 })
 
 assert(Array.isArray(plugin.inject) && plugin.inject.includes('slots'), 'declares its injected services')
+assert(plugin.inject.includes('remote.credentials'), 'declares the credential remote the service page writes through')
 
 /** Recorded slot registrations from `apply`. */
 const registered = []
