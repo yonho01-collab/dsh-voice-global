@@ -3234,7 +3234,7 @@ window.__ModuleLoader__.load({
         }
 
         return h('div', { style: styles.page },
-          h('h3', { style: styles.h3 }, t('语音服务（独立）', 'Speech service (standalone)')),
+          h('h3', { style: styles.h3 }, 'dsh-voice-global'),
           h('p', { style: styles.hint },
             t('这个插件自带语音服务，不依赖 Voice call 插件。豆包凭据保存在宿主凭据库，不会回显；DeepSeek 复用 Harness 的 API Key。',
               'This plugin ships its own speech stack and does not need the Voice call plugin. Doubao credentials are stored in the Host credential store and never echoed; DeepSeek reuses the Harness API key.')),
@@ -3553,7 +3553,7 @@ window.__ModuleLoader__.load({
           name: 'settings.section',
           id: 'voice-global-service',
           order: 29,
-          label: () => t('语音服务（独立）', 'Speech service (standalone)'),
+          label: () => 'dsh-voice-global',
         }, ServicePage))
       },
 

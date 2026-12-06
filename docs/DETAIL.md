@@ -16,7 +16,7 @@
 
 ## 配置
 
-**设置 → 语音服务（独立）**：
+**设置 → dsh-voice-global**：
 
 - 识别/合成厂商（DeepSeek / 豆包）
 - 豆包凭据（API Key 优先，或旧控制台 App ID + Access Token），保存到宿主凭据库
