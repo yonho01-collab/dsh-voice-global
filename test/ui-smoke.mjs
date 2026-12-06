@@ -136,6 +136,9 @@ const result = await page.evaluate(() => {
   controls[0].click()
   out.micMuted = channel.getSnapshot().micMuted === true && controls[0].classList.contains('on')
   out.controlCount = controls.length
+  const micRect = controls[0].getBoundingClientRect()
+  const hangRect = call.querySelector('.vg-hang').getBoundingClientRect()
+  out.sameControlRow = Math.abs(micRect.top - hangRect.top) <= 4
   channel.update({ userText: '预识别还能再提前吗？', assistantText: '可以，把预识别静音调到 150 毫秒。' })
   out.sceneText = scene.textContent
   out.sceneHeight = scene.getBoundingClientRect().height
@@ -164,7 +167,7 @@ check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer
 check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
 check(result.expandedAgain, 'clicking the pill restores the window')
 check(result.micMuted, 'the microphone control mutes the channel')
-check(result.controlCount === 1, 'only the microphone control remains', result.controlCount)
+check(result.controlCount === 2 && result.sameControlRow, 'mute and hang-up share one row', { controls: result.controlCount, sameRow: result.sameControlRow })
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
 check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),

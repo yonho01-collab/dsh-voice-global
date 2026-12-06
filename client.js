@@ -2499,18 +2499,17 @@ window.__ModuleLoader__.load({
       .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.42); }
       .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.85); }
       .vg-scene .vg-text { min-width: 0; word-break: break-word; white-space: pre-wrap; }
-      .vg-bottom { flex: none; padding: 10px 16px 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 26px; }
+      .vg-bottom { flex: none; padding: 8px 16px 12px; display: flex; flex-direction: column; align-items: center; }
+      .vg-controls { display: flex; align-items: flex-start; justify-content: center; gap: 26px; }
       .vg-ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 10px; cursor: pointer; }
       .vg-ctl .vg-bubble { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
       .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
       .vg-ctl .vg-bubble svg { width: 19px; height: 19px; color: rgba(240,244,255,.92); }
       .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
       .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 50px; height: 50px; border-radius: 25px; border: 0; display: grid; place-items: center; cursor: pointer;
+      .vg-hang { width: 44px; height: 44px; border-radius: 22px; border: 0; display: grid; place-items: center; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 10px 22px rgba(229,52,63,.4); }
-      .vg-hang svg { width: 22px; height: 22px; }
-      .vg-hang-label { font-size: 10px; color: rgba(233,238,255,.58); margin-top: -2px; }
+      .vg-hang svg { width: 19px; height: 19px; }
       .vg-pill { position: absolute; width: 150px; height: 44px; border-radius: 22px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
         box-shadow: 0 14px 34px rgba(7,10,24,.45); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 11px;
@@ -2876,9 +2875,11 @@ window.__ModuleLoader__.load({
       hang.type = 'button'
       hang.title = t('挂断', 'Hang up')
       hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
+      const hangControl = el('div', 'vg-ctl vg-hang-control')
+      hangControl.appendChild(hang)
+      hangControl.appendChild(el('span', 'vg-ctl-label', t('挂断', 'Hang up')))
+      controls.appendChild(hangControl)
       bottom.appendChild(controls)
-      bottom.appendChild(hang)
-      bottom.appendChild(el('div', 'vg-hang-label', t('挂断', 'Hang up')))
 
       call.appendChild(grip)
       call.appendChild(top)
