@@ -609,6 +609,10 @@ window.__ModuleLoader__.load({
         this.callGeneration = 0
         /** Abort handle for the recognition of the current utterance. */
         this.asrAbort = null
+        /** Serializes utterances competing to own the next turn. */
+        this.submitTail = Promise.resolve()
+        /** Call-start synthesis requests, cancelled when the call ends. */
+        this.primeControllers = new Set()
         /** Millisecond marks of the last turn, used for the latency readout. */
         this.turnMarks = null
         /** First-audio delay of the last turn in milliseconds. */
@@ -775,6 +779,7 @@ window.__ModuleLoader__.load({
         const key = this.phraseKey(text)
         if (audioCache.has(key)) return
         const controller = new AbortController()
+        this.primeControllers.add(controller)
         // A provider stream that never ends must not keep priming forever.
         const timeout = setTimeout(() => controller.abort(), 15000)
         const chunks = []
@@ -791,6 +796,7 @@ window.__ModuleLoader__.load({
           // Priming is best effort.
         } finally {
           clearTimeout(timeout)
+          this.primeControllers.delete(controller)
         }
       }
 
@@ -985,6 +991,7 @@ window.__ModuleLoader__.load({
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
         this.callGeneration += 1
+        const generation = this.callGeneration
         this.settings = loadSettings()
         // Every call starts by measuring the room again: the laptop may have
         // moved from a quiet desk to a café since the last one.
@@ -1021,6 +1028,14 @@ window.__ModuleLoader__.load({
           await this.stop(true, this.binding !== null)
           return
         }
+        // Hanging up while the permission prompt was open: the microphone is
+        // live, but this call is gone. Release it instead of booking a stream
+        // onto a stopped channel.
+        if (generation !== this.callGeneration) {
+          this.stream?.getTracks().forEach(track => track.stop())
+          this.stream = null
+          return
+        }
         // Start measuring the room only now: before the stream is live the
         // analyser sees nothing, and a speech detector with no baseline is
         // exactly what opened junk turns in a noisy room.
@@ -1042,7 +1057,7 @@ window.__ModuleLoader__.load({
           this.catalog = unwrap(await speech.catalog(new AbortController().signal))
           return speech
         })()
-        const sessionLeg = this.openSessionOnce()
+        const sessionLeg = this.openSessionOnce(generation)
         // The session leg is awaited below; mark it handled in the meantime so
         // a fast failure is not reported as an unhandled rejection.
         sessionLeg.catch(() => {})
@@ -1050,15 +1065,18 @@ window.__ModuleLoader__.load({
         try {
           await speechLeg
         } catch (error) {
+          if (generation !== this.callGeneration) return
           this.report('speech', error)
           await this.stop(true, false)
           return
         }
+        if (generation !== this.callGeneration) return
         // Warm the cached filler while the user says their first sentence.
         void this.primePhrase(this.fillerText())
         try {
           await sessionLeg
         } catch (error) {
+          if (generation !== this.callGeneration) return
           this.report('session', error)
           await this.stop(true, false)
         }
@@ -1093,7 +1111,14 @@ window.__ModuleLoader__.load({
         // Without this the abandoned turn's promise never resolves, and the
         // next call waits out the 8 s race timeout before it can prompt.
         this.closeTurn()
+        this.turnTail = Promise.resolve()
+        this.turnRelease = null
         this.interrupted = false
+        this.submitTail = Promise.resolve()
+        for (const controller of this.primeControllers) {
+          try { controller.abort() } catch { /* already settled */ }
+        }
+        this.primeControllers.clear()
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
@@ -1127,8 +1152,12 @@ window.__ModuleLoader__.load({
       }
 
       /** Create or reopen the dedicated voice session and watch its replies. */
-      async openSession() {
+      async openSession(generation = this.callGeneration) {
         const sessions = this.ctx.sessions
+        // Everything below can await a host round trip. If the call was hung up
+        // in the meantime this open belongs to nobody: never install its
+        // binding, presence or subscription on the idle channel.
+        const stale = () => generation !== this.callGeneration
         const preset = this.settings?.agentPreset || ''
         const storedPreset = localStorage.getItem(PRESET_KEY) ?? ''
         let stored = localStorage.getItem(SESSION_KEY)
@@ -1162,6 +1191,10 @@ window.__ModuleLoader__.load({
           try { reference.release() } catch { /* released */ }
           reference = null
         }
+        if (stale()) {
+          if (reference !== null) { try { reference.release() } catch { /* released */ } }
+          return
+        }
         if (reference === null) {
           // Either the Session is gone or the Host reported a conflict; asking
           // create with the same identity reuses it when it is reusable and
@@ -1181,12 +1214,23 @@ window.__ModuleLoader__.load({
           }
           reference = sessions.retain(id, { source: 'voice-global' })
           await reference.ready
+          if (stale()) { try { reference.release() } catch { /* released */ } return }
           localStorage.setItem(SESSION_KEY, id)
           try { await reference.binding.session.rename(this.settings?.sessionTitle || t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
+        }
+        if (stale()) {
+          if (reference !== null) { try { reference.release() } catch { /* released */ } }
+          return
         }
         this.reference = reference
         this.binding = this.reference.binding
         await this.openPresence(id)
+        if (stale()) {
+          this.closePresence()
+          this.binding = null
+          if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
+          return
+        }
         this.update({ sessionId: id })
         this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
       }
@@ -1199,9 +1243,9 @@ window.__ModuleLoader__.load({
        * `openSession`, which used to create duplicate sessions under load.
        * @returns {Promise<void>} resolves once the binding is usable.
        */
-      openSessionOnce() {
+      openSessionOnce(generation = this.callGeneration) {
         if (this.sessionPromise === null) {
-          this.sessionPromise = this.openSession().catch(error => {
+          this.sessionPromise = this.openSession(generation).catch(error => {
             this.sessionPromise = null
             throw error
           })
@@ -1371,6 +1415,7 @@ window.__ModuleLoader__.load({
         if (this.speaker?.playing || this.state.phase === 'speaking') {
           // Real barge-in: drop the queued voice and steer the running turn.
           this.cutSpeech()
+          this.clearFiller()
           this.interrupted = true
           // The answer that was already streaming belongs to the abandoned
           // turn; keep it on screen but never let its remaining sentences play
@@ -1384,6 +1429,9 @@ window.__ModuleLoader__.load({
       /** Promote the pre-roll buffer into a fresh utterance. */
       beginUtterance() {
         this.recording = true
+        // A placeholder armed for the previous turn loses its meaning the
+        // moment the user starts talking again.
+        this.clearFiller()
         this.dropSpeculation('new-utterance')
         this.speculationCount = 0
         this.update({ recording: true })
@@ -1547,15 +1595,27 @@ window.__ModuleLoader__.load({
           let text = ''
           if (speculative !== null) {
             // Started while the endpoint timer was still counting down; at this
-            // point it has had the whole silence window as a head start.
-            text = await speculative.promise
+            // point it has had the whole silence window as a head start. A
+            // recognizer that never answers must not leave the card in
+            // `thinking` forever: the deadline falls back to a fresh request.
+            text = await this.withDeadline(speculative.promise, 10000, '')
           }
           if (text === '') {
             marks.asrStart = Date.now()
             const controller = new AbortController()
             this.asrAbort = controller
-            const result = unwrap(await speech.transcribe({ wavBase64 }, controller.signal))
-            text = String(result?.text ?? '').trim()
+            const abort = setTimeout(() => controller.abort(), 12000)
+            try {
+              const result = unwrap(await this.withDeadline(
+                speech.transcribe({ wavBase64 }, controller.signal),
+                12000,
+                { value: { text: '' } },
+              ))
+              text = String(result?.text ?? '').trim()
+            } finally {
+              clearTimeout(abort)
+              this.asrAbort = null
+            }
           }
           marks.asrAt = Date.now()
           return text
@@ -1565,7 +1625,7 @@ window.__ModuleLoader__.load({
         transcription.catch(() => {})
         if (this.binding === null) {
           try {
-            await this.openSessionOnce()
+            await this.openSessionOnce(generation)
           } catch (error) {
             if (generation !== this.callGeneration) return
             this.report('session', error)
@@ -1591,37 +1651,49 @@ window.__ModuleLoader__.load({
             return
           }
           this.update({ userText: text, assistantText: '' })
-          // Speech arriving while the previous answer is still streaming must
-          // not seed a second turn: the old reply would land in the new one.
-          // Let the old turn settle first; while it does, `muted` keeps the old
-          // tail from being spoken and its text still belongs to the old turn.
-          let turnWait = null
-          const turnTimeout = new Promise(resolve => { turnWait = setTimeout(resolve, 8000) })
-          await Promise.race([this.turnTail, turnTimeout])
-          if (turnWait !== null) clearTimeout(turnWait)
-          if (generation !== this.callGeneration) return
-          this.closeTurn()
-          this.awaiting = true
-          this.muted = false
-          this.replyText = ''
-          this.pending = ''
-          this.seenEntries = new Set()
-          this.spokenSentences = 0
-          this.spokenOverflow = false
-          this.update({ truncated: false })
-          this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
-          this.turnOpen = true
-          const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
-          this.interrupted = false
-          marks.promptAt = Date.now()
-          trace(`prompt:${mode}`)
-          this.update({ stage: 'sent', sentAt: Date.now() })
-          this.armFiller()
-          await this.binding.session.prompt([{ type: 'text', text }], mode)
-          this.armWatchdog()
+          // Only one utterance may claim the next turn. Two recognitions that
+          // waited on the same old turn otherwise resume together, and the
+          // second closes the turn the first just opened before both prompt.
+          const slot = this.acquireSubmit()
+          try {
+            await slot.wait
+            if (generation !== this.callGeneration) return
+            // Speech arriving while the previous answer is still streaming must
+            // not seed a second turn: the old reply would land in the new one.
+            // Let the old turn settle first; while it does, `muted` keeps the
+            // old tail from being spoken and its text belongs to the old turn.
+            let turnWait = null
+            const turnTimeout = new Promise(resolve => { turnWait = setTimeout(resolve, 8000) })
+            await Promise.race([this.turnTail, turnTimeout])
+            if (turnWait !== null) clearTimeout(turnWait)
+            if (generation !== this.callGeneration) return
+            this.closeTurn()
+            this.awaiting = true
+            this.muted = false
+            this.replyText = ''
+            this.pending = ''
+            this.seenEntries = new Set()
+            this.spokenSentences = 0
+            this.spokenOverflow = false
+            this.update({ truncated: false })
+            this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
+            this.turnOpen = true
+            const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
+            this.interrupted = false
+            marks.deltaAt = undefined
+            marks.promptAt = Date.now()
+            trace(`prompt:${mode}`)
+            this.update({ stage: 'sent', sentAt: Date.now() })
+            this.armFiller()
+            await this.binding.session.prompt([{ type: 'text', text }], mode)
+            this.armWatchdog()
+          } finally {
+            slot.release()
+          }
         } catch (error) {
           this.asrAbort = null
           if (generation !== this.callGeneration) return
+          this.stopWaitClock()
           this.awaiting = false
           this.turnOpen = false
           this.clearFiller()
@@ -1630,6 +1702,40 @@ window.__ModuleLoader__.load({
           this.closeTurn()
           this.update({ phase: 'listening', error: error instanceof Error ? error.message : String(error) })
         }
+      }
+
+      /**
+       * Await a promise with a deadline, falling back instead of hanging.
+       * @param {Promise<any>} promise - work to wait for.
+       * @param {number} ms - deadline.
+       * @param {any} fallback - value returned when the deadline wins.
+       * @returns {Promise<any>} the result or the fallback.
+       */
+      async withDeadline(promise, ms, fallback) {
+        let timer = null
+        try {
+          return await Promise.race([
+            promise,
+            new Promise(resolve => { timer = setTimeout(() => resolve(fallback), ms) }),
+          ])
+        } finally {
+          if (timer !== null) clearTimeout(timer)
+        }
+      }
+
+      /**
+       * Claim the right to own the next turn.
+       *
+       * Utterances are recognized in parallel, but only one may reset the turn
+       * state and submit after the previous answer settles.
+       * @returns {{ wait: Promise<void>, release: () => void }} the slot.
+       */
+      acquireSubmit() {
+        let release = () => {}
+        const done = new Promise(resolve => { release = resolve })
+        const wait = this.submitTail
+        this.submitTail = done
+        return { wait, release }
       }
 
       /** Mark the active turn finished and let a queued utterance start. */
@@ -1703,6 +1809,7 @@ window.__ModuleLoader__.load({
             this.flushReply()
             this.awaiting = false
             this.closeTurn()
+            this.stopWaitClock()
             if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
             this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
@@ -1720,7 +1827,11 @@ window.__ModuleLoader__.load({
       appendReply(text, flush) {
         if (String(text).trim() !== '') this.clearFiller()
         if (!text) return
-        if (this.turnMarks !== null && this.turnMarks.deltaAt === undefined) {
+        if (
+          this.turnMarks !== null
+          && this.turnMarks.promptAt !== undefined
+          && this.turnMarks.deltaAt === undefined
+        ) {
           this.turnMarks.deltaAt = Date.now()
         }
         this.replyText += text
@@ -1763,6 +1874,7 @@ window.__ModuleLoader__.load({
       flushReply() {
         this.flushSentences(true)
         this.awaiting = false
+        this.stopWaitClock()
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (!this.speaker?.playing) this.update({ phase: 'listening' })
       }
@@ -1898,8 +2010,9 @@ window.__ModuleLoader__.load({
 
       /** Play queued jobs in submit order while their producers run in parallel. */
       async playJobs() {
+        const generation = this.callGeneration
         try {
-          while (this.jobs.length > 0) {
+          while (this.jobs.length > 0 && generation === this.callGeneration) {
             const job = this.jobs[0]
             if (job.generation !== this.speakGeneration || this.speaker === null) {
               this.jobs.shift()
@@ -1909,11 +2022,23 @@ window.__ModuleLoader__.load({
             this.update({ phase: 'speaking' })
             let index = 0
             try {
-              while (job.generation === this.speakGeneration && this.speaker !== null) {
+              while (
+                job.generation === this.speakGeneration
+                && generation === this.callGeneration
+                && this.speaker !== null
+              ) {
                 if (index < job.chunks.length) {
                   const chunk = job.chunks[index]
                   index += 1
-                  this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000), job.tag)
+                  try {
+                    this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000), job.tag)
+                  } catch (error) {
+                    // A malformed provider chunk must drop this sentence, not
+                    // wedge the queue or surface as an unhandled rejection.
+                    job.failure = error
+                    trace(`playback:dropped ${String(error?.message ?? error).slice(0, 120)}`)
+                    break
+                  }
                   // The echo canceller needs a moment to converge after our own
                   // audio starts; frames inside this window never barge in.
                   if (index === 1) this.playbackGuardUntil = Date.now() + 150
@@ -1937,7 +2062,16 @@ window.__ModuleLoader__.load({
           }
         } finally {
           this.playerRunning = false
-          if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
+          // A hang-up runs stop() first and leaves a null speaker; a late
+          // continuation must never publish `listening` over the idle card.
+          if (
+            generation === this.callGeneration
+            && this.speaker !== null
+            && !this.awaiting
+            && !this.speaker.playing
+          ) {
+            this.update({ phase: 'listening' })
+          }
         }
       }
 

@@ -166,6 +166,7 @@ function applySettings(patch) {
 /** Fake speech service with configurable timings. */
 function makeSpeech(config = {}) {
   const settings = { asrMs: 300, ttsFirstMs: 100, ttsChunkMs: 15, transcript: '问个问题', ...config }
+  const script = Array.isArray(settings.transcripts) ? [...settings.transcripts] : null
   const calls = { transcribe: [], synthesize: [] }
   const catalog = {
     sampleRate: 24000,
@@ -186,7 +187,8 @@ function makeSpeech(config = {}) {
     async transcribe(request) {
       calls.transcribe.push({ at: Date.now(), bytes: request.wavBase64.length })
       await delay(settings.asrMs)
-      return { ok: true, value: { text: settings.transcript } }
+      const text = script !== null && script.length > 0 ? script.shift() : settings.transcript
+      return { ok: true, value: { text } }
     },
     synthesize(request, signal) {
       calls.synthesize.push({ at: Date.now(), text: request.text })
@@ -394,12 +396,20 @@ for (const speculative of [false, true]) {
   const endpointAt = channel.turnMarks?.endAt ?? binding.prompts[0].at
   const promptDelay = binding.prompts[0].at - endpointAt
   check(channel.getSnapshot().userText === '问个问题', 'scenario 2: transcript reached the session')
-  check(speech.calls.transcribe.length === (speculative ? 1 : 1), 'scenario 2: one recognition request per utterance', speech.calls.transcribe.length)
-  check(
-    speculative ? speech.calls.transcribe[0].at < endpointAt : true,
-    'scenario 2: the speculative request starts before the endpoint',
-    { requestAt: speech.calls.transcribe[0]?.at, endpointAt },
-  )
+  check(speech.calls.transcribe.length === 1, 'scenario 2: one recognition request per utterance', speech.calls.transcribe.length)
+  if (speculative) {
+    check(
+      speech.calls.transcribe[0].at < endpointAt,
+      'scenario 2: the speculative request starts before the endpoint',
+      { requestAt: speech.calls.transcribe[0]?.at, endpointAt },
+    )
+  } else {
+    check(
+      speech.calls.transcribe[0].at >= endpointAt,
+      'scenario 2: without speculation recognition starts after the endpoint',
+      { requestAt: speech.calls.transcribe[0]?.at, endpointAt },
+    )
+  }
   if (speculative) speculativePromptDelay = promptDelay
   else baselinePromptDelay = promptDelay
   // Let the turn settle so `stop` cannot race the reply.
@@ -725,6 +735,82 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   check(binding.prompts.length === 1, 'scenario 10: the next call submits its prompt')
   binding.settle('可以。')
   await delay(80)
+  await channel.stop()
+}
+
+// -------------------------------------------------------------- scenario 11
+// Two utterances recognized while the previous turn is still open must claim
+// turns one at a time: one prompt per settled answer, in order, never two.
+{
+  const speech = makeSpeech({
+    asrMs: 40,
+    ttsFirstMs: 40,
+    ttsChunkMs: 10,
+    transcripts: ['第一个问题', '第二个问题', '第三个问题'],
+  })
+  applySettings({ silenceMs: 130, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0, firstChunkChars: 0 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  // Let the 250 ms room calibration finish before speaking.
+  await feed(channel, QUIET, 300)
+  await feed(channel, LOUD, 500)
+  await feed(channel, QUIET, 200)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'first prompt')
+  check(binding.prompts[0].text === '第一个问题', 'scenario 11: the first transcript is used')
+  // Two more questions while the first answer is still outstanding.
+  await feed(channel, LOUD, 500)
+  await feed(channel, QUIET, 200)
+  await feed(channel, LOUD, 500)
+  await feed(channel, QUIET, 200)
+  await delay(150)
+  check(binding.prompts.length === 1, 'scenario 11: queued utterances do not prompt early', binding.prompts.length)
+  binding.settle('第一个答案。')
+  await delay(250)
+  check(binding.prompts.length === 2, 'scenario 11: only one queued utterance claims the next turn', binding.prompts.length)
+  if (binding.prompts.length >= 2) {
+    check(binding.prompts[1].text === '第二个问题', 'scenario 11: turns are claimed in order', binding.prompts[1].text)
+  }
+  binding.settle('第二个答案。')
+  await delay(250)
+  check(binding.prompts.length === 3, 'scenario 11: the remaining utterance is submitted after the second', binding.prompts.length)
+  if (binding.prompts.length >= 3) {
+    check(binding.prompts[2].text === '第三个问题', 'scenario 11: the second queued transcript is used', binding.prompts[2].text)
+  }
+  binding.settle('第三个答案。')
+  await delay(80)
+  await channel.stop()
+}
+
+// -------------------------------------------------------------- scenario 12
+// Hanging up while audio is still playing must leave an idle card that a new
+// call can start from: the player's late continuation used to republish
+// `listening` over the idle state and block start().
+{
+  const speech = makeSpeech({ asrMs: 40, ttsFirstMs: 40, ttsChunkMs: 15 })
+  applySettings({ silenceMs: 130, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0, firstChunkChars: 0 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  speaker.hold = true // keep "playing" until stopped, like a real queue
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, QUIET, 300)
+  await feed(channel, LOUD, 500)
+  await feed(channel, QUIET, 200)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  binding.streamText('这是一个比较长的答案，')
+  binding.settle('这是一个比较长的答案，还在播放。')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'playing audio')
+  await channel.stop()
+  await delay(150)
+  check(channel.getSnapshot().phase === 'idle', 'scenario 12: hang-up during playback stays idle', channel.getSnapshot().phase)
+  const promptsAfterStop = binding.prompts.length
+  await channel.start()
+  check(channel.getSnapshot().phase === 'listening', 'scenario 12: the next call starts normally')
+  check(binding.prompts.length === promptsAfterStop, 'scenario 12: the stopped call submits nothing more', binding.prompts.length)
   await channel.stop()
 }
 
