@@ -1004,13 +1004,16 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   }
   const workspaceId = await channel.resolveVoiceWorkspace()
   check(workspaceId === 'ws-voice', 'scenario 17: the voice Workspace is discovered by title', workspaceId)
-  check(/^语音频道 · \d{2}-\d{2} \d{2}:\d{2}$/u.test(channel.sessionTitleForNow()),
-    'scenario 17: session titles carry the call time', channel.sessionTitleForNow())
+  check(/^\d{2}-\d{2} \d{2}:\d{2} · 语音频道$/u.test(channel.sessionTitleForNow()),
+    'scenario 17: session titles put the call time first', channel.sessionTitleForNow())
   await channel.openSession(0)
   await channel.openSession(0)
   check(created.length === 2, 'scenario 17: every call creates its own session', created.length)
   check(created.every(options => options.workspaceId === 'ws-voice'), 'scenario 17: sessions are created inside the voice Workspace', created)
   check(renamed.length === 2, 'scenario 17: each call session is titled', renamed.length)
+  channel.titleFromUtterance('嗯，帮我优化一下插件界面和语音设置')
+  check(/^\d{2}-\d{2} \d{2}:\d{2} · 帮我优化/u.test(channel.voiceSessionTitle),
+    'scenario 17: the first utterance becomes the topic after the time', channel.voiceSessionTitle)
 
   // Mute controls are local and reversible.
   const speaker = makeSpeaker()

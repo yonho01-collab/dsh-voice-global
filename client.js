@@ -633,6 +633,10 @@ window.__ModuleLoader__.load({
         this.voiceWorkspaceId = null
         /** Sidebar/phone-window title of the call currently running. */
         this.voiceSessionTitle = ''
+        /** Time prefix of this call's Session title. */
+        this.sessionStamp = ''
+        /** Short topic taken from the first utterance, appended to the time. */
+        this.titleSummary = ''
         /** Pending-answer counter and its interval. */
         this.waitTimer = null
         /** Fallback utterance for a slow model. */
@@ -1062,6 +1066,8 @@ window.__ModuleLoader__.load({
         this.fillerPhrase = null
         this.lastFillerAt = 0
         this.turnIndex = 0
+        this.sessionStamp = ''
+        this.titleSummary = ''
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
           stage: '', waitedMs: 0, firstResponseMs: 0, latency: null,
@@ -1205,6 +1211,9 @@ window.__ModuleLoader__.load({
         this.speaker?.dispose()
         this.speaker = null
         if (!keepSession) {
+          if (this.titleSummary !== '' && this.binding !== null) {
+            try { await this.binding.session.rename(this.sessionTitleForNow()) } catch { /* cosmetic */ }
+          }
           if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
           if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
           this.binding = null
@@ -1268,15 +1277,53 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Title for this call's Session: one chronological row per call.
-       * @returns {string} e.g. `语音频道 · 12-06 18:21`.
+       * Time prefix for this call's Session title.
+       * @returns {string} e.g. `12-06 18:21`.
        */
-      sessionTitleForNow() {
+      titleStamp() {
+        if (this.sessionStamp) return this.sessionStamp
         const now = new Date()
         const pad = value => String(value).padStart(2, '0')
-        const stamp = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+        return `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+      }
+
+      /**
+       * Session title: time first, then a short topic once the user has spoken.
+       * @param {string} [summary] - optional topic overriding the stored one.
+       * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
+       */
+      sessionTitleForNow(summary = '') {
         const base = this.settings?.sessionTitle || t('语音频道', 'Voice channel')
-        return `${base} · ${stamp}`
+        const topic = String(summary || this.titleSummary || base).replace(/\s+/g, ' ').trim()
+        return `${this.titleStamp()} · ${topic}`
+      }
+
+      /**
+       * Keep the call title readable: drop fillers/punctuation and cap it.
+       * @param {string} text - recognized first utterance.
+       * @returns {string} short topic, possibly empty.
+       */
+      topicFromUtterance(text) {
+        let value = String(text ?? '').replace(/[。！？!?，,、；;：:\s]+/g, ' ').trim()
+        value = value.replace(/^(嗯|啊|哦|喂|你好|那个|就是|麻烦)[\s,，]*/u, '').trim()
+        if (value === '') return ''
+        const chars = Array.from(value)
+        return chars.length > 22 ? `${chars.slice(0, 22).join('').trim()}…` : value
+      }
+
+      /**
+       * Rename the current Session after its first utterance: time + topic.
+       * @param {string} text - recognized user text.
+       */
+      titleFromUtterance(text) {
+        if (this.titleSummary !== '' || this.binding === null) return
+        const summary = this.topicFromUtterance(text)
+        if (summary === '') return
+        this.titleSummary = summary
+        this.voiceSessionTitle = this.sessionTitleForNow()
+        try {
+          void this.binding.session.rename(this.voiceSessionTitle).catch(() => {})
+        } catch { /* title is cosmetic */ }
       }
 
       /**
@@ -1329,6 +1376,8 @@ window.__ModuleLoader__.load({
           }
           return
         }
+        this.sessionStamp = this.titleStamp()
+        this.titleSummary = ''
         this.voiceSessionTitle = this.sessionTitleForNow()
         try {
           await reference.binding.session.rename(this.voiceSessionTitle)
@@ -1800,6 +1849,7 @@ window.__ModuleLoader__.load({
             return
           }
           this.update({ userText: text, assistantText: '', stage: 'queued' })
+          this.titleFromUtterance(text)
           // Only one utterance may claim the next turn. Two recognitions that
           // waited on the same old turn otherwise resume together, and the
           // second closes the turn the first just opened before both prompt.
@@ -2353,81 +2403,71 @@ window.__ModuleLoader__.load({
     const CALL_CSS = `
       .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
       .vg-call {
-        position: absolute; width: min(300px, calc(100vw - 16px)); height: 540px; max-height: calc(100vh - 32px); pointer-events: auto;
-        border-radius: 24px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
+        position: absolute; width: min(250px, calc(100vw - 16px)); height: 450px; max-height: calc(100vh - 24px); pointer-events: auto;
+        border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
         background:
           radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
           radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%),
           linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
-        box-shadow: 0 30px 80px rgba(7,10,24,.5), inset 0 1px 0 rgba(255,255,255,.08);
+        box-shadow: 0 24px 64px rgba(7,10,24,.5), inset 0 1px 0 rgba(255,255,255,.08);
         font-family: inherit; animation: vgIn .18s ease-out;
       }
-      @keyframes vgIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+      @keyframes vgIn { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
       .vg-call[hidden], .vg-pill[hidden] { display: none; }
-      .vg-grip { height: 26px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
+      .vg-grip { height: 22px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
       .vg-grip:active { cursor: grabbing; }
-      .vg-grip i { width: 36px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
-      .vg-call-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 14px 0; font-size: 11px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
+      .vg-grip i { width: 32px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
+      .vg-call-top { display: flex; align-items: center; gap: 6px; padding: 2px 12px 0; font-size: 10px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
       .vg-call-top:active { cursor: grabbing; }
-      .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 6px; }
-      .vg-call-top .vg-live-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
-      .vg-min { width: 26px; height: 26px; border-radius: 13px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 14px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+      .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+      .vg-call-top .vg-live-dot { width: 5px; height: 5px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 6px rgba(82,227,165,.8); }
+      .vg-top-timer { margin-left: auto; font-size: 11px; letter-spacing: .04em; font-variant-numeric: tabular-nums; color: rgba(240,244,255,.82); }
+      .vg-min { width: 22px; height: 22px; border-radius: 11px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; flex: none; }
       .vg-min:hover { background: rgba(255,255,255,.14); }
-      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 14px 18px 0; overflow: hidden; }
-      .vg-avatar-wrap { position: relative; width: 94px; height: 94px; flex: none; display: grid; place-items: center; margin-top: 2px; }
-      .vg-ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.14); animation: vgRing 3s ease-out infinite; }
-      .vg-ring.r2 { animation-delay: 1s; }
-      .vg-ring.r3 { animation-delay: 2s; }
-      @keyframes vgRing { 0% { transform: scale(.72); opacity: .55; } 100% { transform: scale(1.42); opacity: 0; } }
-      .vg-avatar { position: relative; width: 72px; height: 72px; border-radius: 36px; display: grid; place-items: center; color: #eaf0ff;
-        background: linear-gradient(150deg, rgba(255,255,255,.18), rgba(255,255,255,.04)), linear-gradient(140deg, #4f6dff, #3148c9);
-        box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 18px 46px rgba(26,43,128,.55); }
-      .vg-avatar svg { width: 30px; height: 30px; }
-      .vg-name { margin-top: 12px; font-size: 15px; font-weight: 600; letter-spacing: .01em; }
-      .vg-status { margin-top: 3px; min-height: 16px; font-size: 12px; color: rgba(233,238,255,.58); }
-      .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
-      .vg-timer { margin-top: 4px; font-size: 28px; font-weight: 250; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
-      .vg-wave { flex: none; height: 34px; display: flex; align-items: center; gap: 3px; margin-top: 10px; overflow: hidden; }
-      .vg-wave i { width: 2.5px; border-radius: 2px; background: rgba(224,232,255,.8); height: 9px; animation: vgBar 1s ease-in-out infinite; }
-      .vg-wave i:nth-child(3n) { animation-delay: .15s; }
-      .vg-wave i:nth-child(3n+1) { animation-delay: .3s; }
-      .vg-wave i:nth-child(4n) { animation-delay: .45s; }
-      .vg-wave i:nth-child(5n) { animation-delay: .6s; }
-      @keyframes vgBar { 0%, 100% { height: 7px; opacity: .5; } 50% { height: 24px; opacity: 1; } }
+      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 6px 12px 0; overflow: hidden; }
+      .vg-wave-wrap { position: relative; flex: none; width: 100%; height: 72px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+      .vg-wave-wrap::before { content: ''; position: absolute; width: 96px; height: 96px; border-radius: 50%; background: radial-gradient(circle, rgba(79,109,255,.30), rgba(79,109,255,0) 68%); }
+      .vg-wave { position: relative; height: 54px; display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; overflow: hidden; }
+      .vg-wave i { width: 2px; border-radius: 2px; background: rgba(224,232,255,.82); height: 7px; animation: vgBar .95s ease-in-out infinite; }
+      .vg-wave i:nth-child(3n) { animation-delay: .12s; }
+      .vg-wave i:nth-child(3n+1) { animation-delay: .26s; }
+      .vg-wave i:nth-child(4n) { animation-delay: .4s; }
+      .vg-wave i:nth-child(5n) { animation-delay: .55s; }
+      @keyframes vgBar { 0%, 100% { height: 6px; opacity: .5; } 50% { height: 27px; opacity: 1; } }
       .vg-call[data-mode="recording"] .vg-wave i { background: #ffc46b; }
       .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
-      .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.6s; opacity: .55; }
-      .vg-scene { width: 100%; margin-top: 8px; border-radius: 14px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 7px 10px; display: none; gap: 4px; max-height: 50px; overflow: hidden; flex: none; }
-      .vg-scene.has-text { display: grid; }
-      .vg-scene.expanded { position: absolute; left: 18px; right: 18px; bottom: 6px; z-index: 2; max-height: 190px; overflow: auto; background: rgba(10, 14, 30, .94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 12px 30px rgba(0,0,0,.35); }
-      .vg-scene .vg-row { display: none; gap: 6px; font-size: 11px; line-height: 1.45; color: rgba(233,238,255,.78); }
+      .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.5s; opacity: .55; }
+      .vg-name { margin-top: 2px; font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+      .vg-status { margin-top: 2px; min-height: 14px; font-size: 10px; color: rgba(233,238,255,.6); }
+      .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
+      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 6px; border-radius: 12px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 7px 9px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
+      .vg-scene .vg-row { display: none; gap: 6px; font-size: 11px; line-height: 1.5; color: rgba(233,238,255,.82); }
       .vg-scene .vg-row.has-text { display: flex; }
-      .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.4); }
-      .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.82); }
-      .vg-scene .vg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .vg-scene:not(.expanded) .vg-text { white-space: nowrap; }
-      .vg-bottom { flex: none; padding: 12px 18px 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 18px; }
-      .vg-ctl { display: grid; justify-items: center; gap: 5px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 10px; cursor: pointer; }
-      .vg-ctl .vg-bubble { width: 46px; height: 46px; border-radius: 23px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
+      .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.42); }
+      .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.85); }
+      .vg-scene .vg-text { min-width: 0; word-break: break-word; white-space: pre-wrap; }
+      .vg-bottom { flex: none; padding: 8px 14px 12px; display: flex; flex-direction: column; align-items: center; gap: 7px; }
+      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 26px; }
+      .vg-ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 9px; cursor: pointer; }
+      .vg-ctl .vg-bubble { width: 40px; height: 40px; border-radius: 20px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
       .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
-      .vg-ctl .vg-bubble svg { width: 18px; height: 18px; color: rgba(240,244,255,.92); }
+      .vg-ctl .vg-bubble svg { width: 17px; height: 17px; color: rgba(240,244,255,.92); }
       .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
       .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 54px; height: 54px; border-radius: 27px; border: 0; display: grid; place-items: center; cursor: pointer;
-        background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 12px 28px rgba(229,52,63,.4); }
-      .vg-hang svg { width: 22px; height: 22px; }
-      .vg-hang-label { font-size: 10px; color: rgba(233,238,255,.58); margin-top: -2px; }
-      .vg-pill { position: absolute; width: 160px; height: 46px; border-radius: 23px; pointer-events: auto; color: #f4f6ff;
+      .vg-hang { width: 46px; height: 46px; border-radius: 23px; border: 0; display: grid; place-items: center; cursor: pointer;
+        background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 10px 22px rgba(229,52,63,.4); }
+      .vg-hang svg { width: 20px; height: 20px; }
+      .vg-hang-label { font-size: 9px; color: rgba(233,238,255,.58); margin-top: -2px; }
+      .vg-pill { position: absolute; width: 140px; height: 40px; border-radius: 20px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
-        box-shadow: 0 16px 40px rgba(7,10,24,.45); display: flex; align-items: center; gap: 8px; padding: 0 7px 0 12px;
+        box-shadow: 0 14px 34px rgba(7,10,24,.45); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 11px;
         font-family: inherit; animation: vgIn .18s ease-out; }
-      .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 4px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
-      .vg-pill .vg-pill-time { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
-      .vg-pill .vg-pill-name { font-size: 9px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44px; }
-      .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
+      .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 7px rgba(82,227,165,.8); }
+      .vg-pill .vg-pill-time { font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+      .vg-pill .vg-pill-name { font-size: 9px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38px; }
+      .vg-pill .vg-pill-hang { width: 28px; height: 28px; border-radius: 14px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
-      .vg-pill .vg-pill-hang svg { width: 15px; height: 15px; }
+      .vg-pill .vg-pill-hang svg { width: 14px; height: 14px; }
       .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
         height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
         font-size: 13px; font-weight: 500; cursor: pointer; box-shadow: 0 10px 24px rgba(47,111,237,.35); }
@@ -2707,7 +2747,6 @@ window.__ModuleLoader__.load({
 
       const MIC_ICON = ['M9 3.5h6v10a3 3 0 0 1-6 0z', 'M5.5 11.5a6.5 6.5 0 0 0 13 0', 'M12 18v3']
       const SPEAKER_ICON = ['M4 10v4h4l5 4V6l-5 4H4z', 'M16.5 8.5a5 5 0 0 1 0 7', 'M19 6a8.5 8.5 0 0 1 0 12']
-      const CAPTIONS_ICON = ['M4 5.5h16v12H4z', 'M7 10h4', 'M14 10h3', 'M7 13.5h7']
 
       // ------------------------------------------------------------- window
       const layer = el('div', 'vg-call-layer')
@@ -2726,22 +2765,18 @@ window.__ModuleLoader__.load({
       const minButton = el('button', 'vg-min', '−')
       minButton.type = 'button'
       minButton.title = t('收起为小窗', 'Collapse')
+      const timer = el('div', 'vg-top-timer', '00:00')
       top.appendChild(enc)
+      top.appendChild(timer)
       top.appendChild(minButton)
 
       const stage = el('div', 'vg-stage')
-      const avatarWrap = el('div', 'vg-avatar-wrap')
-      avatarWrap.appendChild(el('span', 'vg-ring'))
-      avatarWrap.appendChild(el('span', 'vg-ring r2'))
-      avatarWrap.appendChild(el('span', 'vg-ring r3'))
-      const avatar = el('div', 'vg-avatar')
-      avatar.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(-8 12 12)' }))
-      avatarWrap.appendChild(avatar)
+      const waveWrap = el('div', 'vg-wave-wrap')
+      const wave = el('div', 'vg-wave')
+      for (let index = 0; index < 24; index += 1) wave.appendChild(el('i'))
+      waveWrap.appendChild(wave)
       const name = el('div', 'vg-name', t('语音频道', 'Voice channel'))
       const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
-      const timer = el('div', 'vg-timer', '00:00')
-      const wave = el('div', 'vg-wave')
-      for (let index = 0; index < 28; index += 1) wave.appendChild(el('i'))
 
       const scene = el('div', 'vg-scene')
       const userRow = el('div', 'vg-row')
@@ -2755,11 +2790,9 @@ window.__ModuleLoader__.load({
       scene.appendChild(userRow)
       scene.appendChild(aiRow)
 
-      stage.appendChild(avatarWrap)
+      stage.appendChild(waveWrap)
       stage.appendChild(name)
       stage.appendChild(status)
-      stage.appendChild(wave)
-      stage.appendChild(timer)
       stage.appendChild(scene)
 
       const bottom = el('div', 'vg-bottom')
@@ -2784,7 +2817,6 @@ window.__ModuleLoader__.load({
       }
       const micControl = control(MIC_ICON, t('静音', 'Mute'))
       const speakerControl = control(SPEAKER_ICON, t('免提', 'Speaker'))
-      const captionsControl = control(CAPTIONS_ICON, t('字幕', 'Captions'))
 
       const hang = el('button', 'vg-hang')
       hang.type = 'button'
@@ -2852,10 +2884,9 @@ window.__ModuleLoader__.load({
       }
       const stored = readWindowState()
       let minimized = stored.minimized === true
-      let captionsExpanded = false
       let position = {
-        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 300 - 28),
-        y: Number.isFinite(stored.y) ? stored.y : 56,
+        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 250 - 24),
+        y: Number.isFinite(stored.y) ? stored.y : 48,
       }
 
       /**
@@ -2878,12 +2909,12 @@ window.__ModuleLoader__.load({
 
       /** Apply the remembered position to both the window and the pill. */
       const applyPosition = () => {
-        const callWidth = Math.min(300, window.innerWidth - 16)
-        const callHeight = Math.min(540, window.innerHeight - 32)
+        const callWidth = Math.min(250, window.innerWidth - 16)
+        const callHeight = Math.min(450, window.innerHeight - 24)
         position = clampRect(position.x, position.y, callWidth, callHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
-        const pillPosition = clampRect(position.x, position.y, 160, 46)
+        const pillPosition = clampRect(position.x, position.y, 140, 40)
         pill.style.left = `${pillPosition.x}px`
         pill.style.top = `${pillPosition.y}px`
       }
@@ -2979,9 +3010,7 @@ window.__ModuleLoader__.load({
         aiText.textContent = ai
         userRow.classList.toggle('has-text', user !== '')
         aiRow.classList.toggle('has-text', ai !== '')
-        scene.classList.toggle('has-text', user !== '' || ai !== '')
-        scene.classList.toggle('expanded', captionsExpanded)
-        if (captionsExpanded) scene.scrollTop = scene.scrollHeight
+        scene.scrollTop = scene.scrollHeight
 
         // Controls
         micControl.button.classList.toggle('on', snapshot.micMuted === true)
@@ -2990,7 +3019,6 @@ window.__ModuleLoader__.load({
         speakerControl.button.classList.toggle('on', snapshot.speakerMuted === true)
         speakerControl.button.title = snapshot.speakerMuted ? t('取消免提静音', 'Unmute speaker') : t('免提', 'Speaker')
         speakerControl.label.textContent = snapshot.speakerMuted ? t('取消免提', 'Unmute') : t('免提', 'Speaker')
-        captionsControl.button.classList.toggle('on', captionsExpanded)
         pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
@@ -3017,10 +3045,6 @@ window.__ModuleLoader__.load({
       })
       speakerControl.button.addEventListener('click', () => {
         channel.setSpeakerMuted(!(channel.getSnapshot().speakerMuted === true))
-      })
-      captionsControl.button.addEventListener('click', () => {
-        captionsExpanded = !captionsExpanded
-        update()
       })
       hang.addEventListener('click', () => void channel.stop())
       pillHang.addEventListener('click', () => void channel.stop())
@@ -3109,6 +3133,7 @@ window.__ModuleLoader__.load({
         const [credentials, setCredentials] = React.useState(null)
         const [formState, setFormState] = React.useState(null)
         const [providers, setProviders] = React.useState({ asrProvider: '', ttsProvider: '' })
+        const [voice, setVoice] = React.useState('')
         const [draft, setDraft] = React.useState({ apiKey: '', appId: '', accessToken: '' })
         const [failure, setFailure] = React.useState('')
         const [note, setNote] = React.useState('')
@@ -3132,19 +3157,22 @@ window.__ModuleLoader__.load({
             }
             const forms = ctx.get?.('configForms')
             let saved = null
+            let snapshot = null
             if (forms && next.settingsNamespace) {
               const form = forms.get(next.settingsNamespace)
               formRef.current = form
-              const snapshot = form.getSnapshot()
+              snapshot = form.getSnapshot()
               setFormState(snapshot)
               if (snapshot.status === 'ready' && snapshot.value) {
                 saved = {
                   asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
                   ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
+                  speaker: snapshot.value.speaker ?? next.voice?.speaker ?? '',
                 }
               }
             }
             setProviders(saved ?? defaults)
+            setVoice(snapshot?.value?.speaker ?? next.voice?.speaker ?? '')
             const remote = ctx.remote
             if (next.credentialRefs && remote?.credentials) {
               try {
@@ -3199,6 +3227,9 @@ window.__ModuleLoader__.load({
                 }
                 if (providers.ttsProvider && providers.ttsProvider !== current.ttsProvider) {
                   ops.push({ op: 'set', path: ['ttsProvider'], value: providers.ttsProvider })
+                }
+                if (voice && voice !== current.speaker) {
+                  ops.push({ op: 'set', path: ['speaker'], value: voice })
                 }
                 if (ops.length > 0) {
                   const accepted = await form.mutate(ops, snapshot.revision)
@@ -3273,6 +3304,20 @@ window.__ModuleLoader__.load({
             },
             h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
             h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
+            ),
+          ),
+          h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
+            h('select', {
+              value: voice,
+              onChange: event => setVoice(event.target.value),
+              style: styles.input,
+            },
+            h('option', { value: '' }, t('跟随语音服务当前设置', 'Use the saved speech setting')),
+            (catalog?.voices ?? []).map(option => h('option', {
+              key: option.speaker,
+              value: option.speaker,
+            }, `${option.name || option.speaker} · ${option.speaker}`)),
             ),
           ),
 

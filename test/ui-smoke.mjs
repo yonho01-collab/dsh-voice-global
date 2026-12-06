@@ -114,12 +114,13 @@ const result = await page.evaluate(() => {
   channel.update({ phase: 'listening', duration: 83, micMuted: false, speakerMuted: false })
   out.listeningVisible = visible(call)
   out.status = call.querySelector('.vg-status').textContent
-  out.timer = call.querySelector('.vg-timer').textContent
+  out.timer = call.querySelector('.vg-top-timer').textContent
   out.animationMode = call.dataset.mode
   out.rect = call.getBoundingClientRect().toJSON()
-  out.waveAboveTimer = (() => {
-    const children = [...call.querySelector('.vg-stage').children]
-    return children.indexOf(call.querySelector('.vg-wave')) < children.indexOf(call.querySelector('.vg-timer'))
+  out.waveWherePhoneWas = (() => {
+    const stage = call.querySelector('.vg-stage')
+    const wrap = call.querySelector('.vg-wave-wrap')
+    return wrap !== null && [...stage.children].indexOf(wrap) === 0
   })()
 
   // Collapse to the pill and come back.
@@ -130,19 +131,18 @@ const result = await page.evaluate(() => {
   pill.click()
   out.expandedAgain = visible(call) && !visible(pill)
 
-  // Microphone, speaker and captions controls.
+  // Microphone and speaker controls.
   controls[0].click()
   out.micMuted = channel.getSnapshot().micMuted === true && controls[0].classList.contains('on')
   controls[1].click()
   out.speakerMuted = channel.getSnapshot().speakerMuted === true && controls[1].classList.contains('on')
   channel.update({ userText: '预识别还能再提前吗？', assistantText: '可以，把预识别静音调到 150 毫秒。' })
-  controls[2].click()
-  out.sceneExpanded = scene.classList.contains('expanded')
   out.sceneText = scene.textContent
+  out.sceneHeight = scene.getBoundingClientRect().height
 
   // Timer follows the channel clock.
   channel.update({ duration: 125 })
-  out.timerUpdated = call.querySelector('.vg-timer').textContent === '02:05'
+  out.timerUpdated = call.querySelector('.vg-top-timer').textContent === '02:05'
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
   window.__vgSmoke = { channel, call, pill, controls, scene, dispose, disposeStyles }
   return out
@@ -153,14 +153,14 @@ check(result.listeningVisible, 'starting a call shows the window')
 check(result.status === '在听 · 直接说话', 'the status mirrors the channel', result.status)
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
-check(result.waveAboveTimer, 'the waveform sits above the timer')
+check(result.waveWherePhoneWas, 'the waveform takes the old phone-icon slot')
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
 check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
 check(result.expandedAgain, 'clicking the pill restores the window')
 check(result.micMuted, 'the microphone control mutes the channel')
 check(result.speakerMuted, 'the speaker control mutes playback')
-check(result.sceneExpanded && result.sceneText.includes('150'), 'the captions control expands the transcript', result.sceneText)
+check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
 
@@ -171,8 +171,8 @@ const settled = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
   return { width: rect.width, height: rect.height }
 })
-check(Math.round(settled.width) === 300 && Math.round(settled.height) === 540,
-  'the window is the compact 300x540 card', settled)
+check(Math.round(settled.width) === 250 && Math.round(settled.height) === 450,
+  'the window is the compact 250x450 card', settled)
 const box = await page.locator('.vg-grip').boundingBox()
 const beforeDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
@@ -211,8 +211,6 @@ const finalState = await page.evaluate(() => {
   channel.update({ phase: 'idle' })
   const fallback = window.__vgSmoke.call.parentElement.querySelector('.vg-fallback')
   out.fallbackVisible = fallback !== null && !fallback.hidden
-  // Collapse the transcript again so the capture shows the normal in-call view.
-  window.__vgSmoke.controls[2].click()
   channel.update({
     phase: 'speaking', duration: 207, micMuted: false, speakerMuted: false,
     userText: '预识别再提前一点，识别这一段还能压吗？',
@@ -239,7 +237,7 @@ const wave = await page.evaluate(() => {
     inner: first?.toJSON?.() ?? null,
   }
 })
-check(wave.count === 28 && wave.width > 1 && wave.height > 2,
+check(wave.count === 24 && wave.width > 1 && wave.height > 2,
   'the waveform renders visible bars', wave)
 
 // Render the real sidebar entry component into a DSH-like sidebar preview.
