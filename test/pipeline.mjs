@@ -121,6 +121,10 @@ let noisyCloseDelay = null
 let noisyFalseTurn = null
 let slowSessionPromptMs = null
 let slowSessionAudioMs = null
+let echoBargeInMs = null
+let nextCallPromptMs = null
+let hangupAsrPhase = null
+let longCallResidue = null
 /**
  * Assert one condition.
  * @param {boolean} condition - whether it held.
@@ -814,6 +818,147 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
+
+// -------------------------------------------------------------- scenario 13
+// A speakerphone leaks the assistant's own voice back into the microphone.
+// Residual echo must not barge in; a person speaking over it still must.
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 80, ttsChunkMs: 20 })
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, firstChunkChars: 8 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  // Let the room calibration finish first: a user who starts talking during it
+  // would raise the floor and make the old detector look quieter than it is.
+  await feed(channel, QUIET, 300)
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  binding.streamText('我这边先确认一下，')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'answer audio')
+  speaker.hold = true
+  speaker.playing = true
+  await delay(320)
+  // RMS 0.028: above the 0.02 threshold, below twice it. This is what a
+  // speakerphone echo looks like to the detector.
+  const ECHO = Float32Array.from({ length: FRAME }, (_, i) => Math.sin((2 * Math.PI * 220 * i) / RATE) * 0.04)
+  await feed(channel, ECHO, 600)
+  check(channel.interrupted === false, 'scenario 13: playback echo alone does not barge in', { interrupted: channel.interrupted })
+  check(channel.recording === false, 'scenario 13: playback echo does not open a turn', { recording: channel.recording })
+  const speechStartedAt = Date.now()
+  let interruptedAt = 0
+  const unsubscribe = channel.subscribe(() => {
+    if (channel.interrupted && interruptedAt === 0) interruptedAt = Date.now()
+  })
+  await feed(channel, LOUD, 500)
+  unsubscribe()
+  echoBargeInMs = interruptedAt === 0 ? null : interruptedAt - speechStartedAt
+  check(channel.interrupted === true, 'scenario 13: a real voice still interrupts the answer')
+  check(echoBargeInMs !== null && echoBargeInMs < 600, 'scenario 13: interrupting takes under 600 ms', { bargeIn: echoBargeInMs })
+  await feed(channel, QUIET, 300)
+  await channel.stop()
+}
+
+// -------------------------------------------------------------- scenario 14
+// Six turns must not leave timers, jobs or a player behind. The pending-answer
+// clock used to tick every 200 ms for the whole call after the first turn.
+{
+  const speech = makeSpeech({ asrMs: 40, ttsFirstMs: 40, ttsChunkMs: 5 })
+  applySettings({ silenceMs: 150, prefillSilenceMs: 0, minSpeechMs: 60, firstChunkChars: 0, fillerDelayMs: 0, maxSpokenSentences: 2 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  for (let turn = 0; turn < 6; turn += 1) {
+    const before = binding.prompts.length
+    await feed(channel, LOUD, 400)
+    await feed(channel, QUIET, 220)
+    await waitFor(() => binding.prompts.length === before + 1, 3000, `turn ${turn} prompt`)
+    binding.streamText(`第${turn}轮回答。`)
+    binding.settle(`第${turn}轮回答。`)
+    await waitFor(() => channel.getSnapshot().phase === 'listening', 3000, `turn ${turn} settle`)
+  }
+  await delay(500)
+  longCallResidue = {
+    jobs: channel.jobs.length,
+    waitTimer: channel.waitTimer !== null,
+    watchdog: channel.watchdog !== null,
+    fillerTimer: channel.fillerTimer !== null,
+    settleTimer: channel.settleTimer !== null,
+    playing: speaker.playing,
+    phase: channel.getSnapshot().phase,
+  }
+  check(longCallResidue.jobs === 0, 'scenario 14: no synthesis job survives the turns', longCallResidue)
+  check(longCallResidue.waitTimer === false, 'scenario 14: the wait clock is not left running', longCallResidue)
+  check(longCallResidue.watchdog === false, 'scenario 14: no reply watchdog survives the turns', longCallResidue)
+  check(longCallResidue.fillerTimer === false, 'scenario 14: no filler timer survives the turns', longCallResidue)
+  check(longCallResidue.settleTimer === false, 'scenario 14: the settle poll stops once playback drains', longCallResidue)
+  check(longCallResidue.phase === 'listening', 'scenario 14: six turns leave the call listening', longCallResidue)
+  check(binding.prompts.length === 6, 'scenario 14: every turn was submitted once', binding.prompts.length)
+  await channel.stop()
+}
+
+// -------------------------------------------------------------- scenario 15
+// Hanging up while an answer is still streaming must close that turn. The
+// abandoned promise used to make the next call wait out the 8 s race.
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 60 })
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, firstChunkChars: 0, fillerDelayMs: 0, maxSpokenSentences: 3 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  let speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'first prompt')
+  binding.streamText('这是第一段回答，')
+  await delay(80)
+  check(channel.awaiting === true, 'scenario 15: the first turn is still open when the call ends')
+  await channel.stop()
+  await channel.start()
+  speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  const speechEndedAt = Date.now()
+  await feed(channel, QUIET, 300)
+  const second = await waitFor(() => (binding.prompts.length === 2 ? binding.prompts[1] : null), 9000, 'second prompt').catch(() => null)
+  nextCallPromptMs = second === null ? null : second.at - speechEndedAt
+  check(second !== null, 'scenario 15: the next call can ask')
+  check(nextCallPromptMs !== null && nextCallPromptMs < 900, 'scenario 15: a new call does not wait on the abandoned turn', { promptDelay: nextCallPromptMs })
+  await channel.stop()
+}
+
+// -------------------------------------------------------------- scenario 16
+// Hanging up while the recognizer is in flight must leave the dock idle: a
+// late transcript used to land on a released binding and flip the phase.
+{
+  const speech = makeSpeech({ asrMs: 400 })
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => speech.calls.transcribe.length === 1, 2000, 'recognition in flight')
+  await channel.stop()
+  await delay(600)
+  hangupAsrPhase = channel.getSnapshot().phase
+  check(hangupAsrPhase === 'idle', 'scenario 16: hanging up during transcription leaves the call idle', { phase: hangupAsrPhase })
+  check(channel.getSnapshot().error === null, 'scenario 16: no late error is shown', { error: channel.getSnapshot().error })
+  check(channel.waitTimer === null, 'scenario 16: the wait clock is released on hang-up')
+  check(binding.prompts.length === 0, 'scenario 16: the late transcript is not submitted', binding.prompts.length)
+  await channel.start()
+  check(channel.getSnapshot().phase === 'listening', 'scenario 16: the next call can start')
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')
@@ -823,5 +968,9 @@ console.log(`  end-of-speech -> first audio ${firstAudioDelayMs} ms (model 150 m
 console.log(`  slow-model filler            ${fillerDelayObserved} ms after prompt (target 200 ms, cached)`)
 console.log(`  noisy-room close             ${noisyCloseDelay ?? 'never'} ms after speech (silence target 300, noise above threshold)`)
 console.log(`  1st question (slow session)  prompt ${slowSessionPromptMs ?? '—'} ms / first audio ${slowSessionAudioMs ?? '—'} ms after speech (session 900 ms, ASR 300 ms)`)
+console.log(`  echo-safe barge-in           interrupt after ${echoBargeInMs ?? '—'} ms (echo 1.4x threshold did not trigger)`)
+console.log(`  next call after hang-up      prompt ${nextCallPromptMs ?? '—'} ms after speech (race timeout is 8000)`)
+console.log(`  hang-up during ASR           phase ${hangupAsrPhase ?? '—'} (must stay idle)`)
+console.log(`  long call (6 turns)          residue ${longCallResidue === null ? '—' : JSON.stringify(longCallResidue)}`)
 console.log(failures === 0 ? '\nall pipeline checks passed' : `\n${failures} pipeline check(s) failed`)
 process.exit(failures === 0 ? 0 : 1)

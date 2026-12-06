@@ -628,6 +628,8 @@ window.__ModuleLoader__.load({
         this.presenceAbort = null
         /** Playback echo grace window; frames inside it never count as speech. */
         this.playbackGuardUntil = 0
+        /** When a chunk was last scheduled, so the echo tail is guarded too. */
+        this.lastPlaybackAt = 0
         /** Sentences already spoken in this turn, and whether more were cut. */
         this.spokenSentences = 0
         this.spokenOverflow = false
@@ -872,6 +874,9 @@ window.__ModuleLoader__.load({
        */
       playTick() {
         try {
+          // The blip itself can leak into the microphone; it must not be read
+          // as the start of the user's next turn.
+          this.playbackGuardUntil = Math.max(this.playbackGuardUntil, Date.now() + 180)
           const context = this.speaker?.contextOf() ?? sharedAudioContext()
           const oscillator = context.createOscillator()
           const gain = context.createGain()
@@ -950,6 +955,7 @@ window.__ModuleLoader__.load({
       /** Abandon whatever is queued or still streaming to the speaker. */
       cutSpeech() {
         this.speakGeneration += 1
+        this.lastPlaybackAt = 0
         const jobs = this.jobs
         this.jobs = []
         for (const job of jobs) {
@@ -1303,7 +1309,10 @@ window.__ModuleLoader__.load({
         // real barge-in could no longer clear the onset bar.
         if (this.speaker?.playing) return
         if (Date.now() < this.calibrateUntil) {
-          this.noiseFloor = Math.min(this.noiseFloor, level)
+          // Only frames that could plausibly be a room are measured here. A
+          // user who starts talking the instant the call opens must not teach
+          // the detector that their voice is the noise floor.
+          if (level < threshold * 4) this.noiseFloor = Math.min(this.noiseFloor, level)
           return
         }
         if (!Number.isFinite(this.noiseFloor)) {
@@ -1312,6 +1321,11 @@ window.__ModuleLoader__.load({
           if (level <= threshold) this.noiseFloor = level
           return
         }
+        // Only frames below the speech bar may raise the floor. Learning from
+        // a loud frame looked harmless until the first frame of a barge-in
+        // raised it enough that the rest of the user's voice became "noise".
+        if (level < this.noiseFloor) { this.noiseFloor = level; return }
+        if (level >= this.onsetThreshold(threshold)) return
         this.noiseFloor += (level - this.noiseFloor) * NOISE_TRACK_ALPHA
       }
 
@@ -1336,6 +1350,22 @@ window.__ModuleLoader__.load({
       releaseThreshold(threshold, onset) {
         const floor = Number.isFinite(this.noiseFloor) ? this.noiseFloor : 0
         return Math.min(onset * 0.8, Math.max(threshold * 0.6, floor * 1.6))
+      }
+
+      /**
+       * Level a barge-in has to clear while our own audio is playing.
+       *
+       * The echo canceller is good but not perfect on a speakerphone, so the
+       * bar is twice the room-aware onset: residual echo of our own voice sits
+       * well below that, while a person talking into the same microphone does
+       * not. It is deliberately fixed rather than learned: an estimate learned
+       * from the microphone during playback climbs toward the user's own voice
+       * and eventually makes the assistant uninterruptible.
+       * @param {number} onset - the room-aware onset threshold.
+       * @returns {number} barge-in threshold.
+       */
+      bargeInThreshold(onset) {
+        return onset * 2
       }
 
       /**
@@ -1400,7 +1430,12 @@ window.__ModuleLoader__.load({
         // the pre-roll so nothing the user said is lost.
         if (Date.now() < this.calibrateUntil) return
 
-        if (loud) {
+        const playing = this.speaker?.playing === true
+        // The microphone keeps hearing us after the last sample (speaker tail,
+        // room reverb), so the echo bar also covers a moment after playback.
+        const echoWindow = playing || Date.now() - this.lastPlaybackAt < 250
+        const bargeBar = echoWindow ? this.bargeInThreshold(onset) : onset
+        if (level > bargeBar) {
           this.voicedMs += frameMs
         } else {
           this.voicedMs = 0
@@ -1409,7 +1444,9 @@ window.__ModuleLoader__.load({
         // counting that tail as speech would barge in on our own voice.
         const guarded = Date.now() < this.playbackGuardUntil
         if (guarded) this.voicedMs = 0
-        const needed = this.speaker?.playing ? Math.max(minSpeechMs, 180) : Math.max(minSpeechMs, 60)
+        // A barge-in while the assistant speaks needs slightly more evidence
+        // than a normal onset: it is the one decision that can cut a sentence.
+        const needed = echoWindow ? Math.max(minSpeechMs, 240) : Math.max(minSpeechMs, 60)
         if (this.voicedMs < needed) return
 
         if (this.speaker?.playing || this.state.phase === 'speaking') {
@@ -1741,6 +1778,9 @@ window.__ModuleLoader__.load({
       /** Mark the active turn finished and let a queued utterance start. */
       closeTurn() {
         this.turnOpen = false
+        // A watchdog belongs to the turn that armed it; a timer left over from
+        // an older turn used to fire during a later one and cut its speech.
+        if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         const release = this.turnRelease
         this.turnRelease = null
         if (typeof release === 'function') release()
@@ -2041,6 +2081,7 @@ window.__ModuleLoader__.load({
                   }
                   // The echo canceller needs a moment to converge after our own
                   // audio starts; frames inside this window never barge in.
+                  this.lastPlaybackAt = Date.now()
                   if (index === 1) this.playbackGuardUntil = Date.now() + 150
                   if (job.kind === 'answer') this.markFirstAudio()
                   this.scheduleSettle()
