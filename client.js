@@ -2047,7 +2047,14 @@ window.__ModuleLoader__.load({
                   continue
                 }
                 if (job.done) break
-                await this.nextChunk(job, index)
+                // A provider stream that never yields would otherwise hold the
+                // call in "speaking" until the user hangs up.
+                const stalled = await this.withDeadline(this.nextChunk(job, index), 20000, 'timeout')
+                if (stalled === 'timeout') {
+                  job.failure = new Error('tts stall')
+                  trace('speak:stalled')
+                  break
+                }
               }
             } finally {
               // A barge-in clears the queue; only remove this job when the queue
