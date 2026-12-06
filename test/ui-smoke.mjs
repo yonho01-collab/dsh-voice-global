@@ -106,7 +106,7 @@ const result = await page.evaluate(() => {
   const call = document.querySelector('.vg-call')
   const pill = document.querySelector('.vg-pill')
   const scene = document.querySelector('.vg-scene')
-  const controls = [...document.querySelectorAll('.vg-ctl')]
+  const controls = [...document.querySelectorAll('.vg-action')]
   const out = {}
   const visible = element => element !== null && !element.hidden
 
@@ -115,14 +115,10 @@ const result = await page.evaluate(() => {
   out.listeningVisible = visible(call)
   out.status = call.querySelector('.vg-status').textContent
   out.timer = call.querySelector('.vg-timer').textContent
-  out.timerVisible = call.querySelector('.vg-timer-row') !== null && call.querySelector('.vg-timer').getBoundingClientRect().height > 8
+  out.timerVisible = call.querySelector('.vg-timer') !== null && call.querySelector('.vg-timer').getBoundingClientRect().height > 8
   out.animationMode = call.dataset.mode
   out.rect = call.getBoundingClientRect().toJSON()
-  out.waveWherePhoneWas = (() => {
-    const stage = call.querySelector('.vg-stage')
-    const wrap = call.querySelector('.vg-wave-wrap')
-    return wrap !== null && [...stage.children].indexOf(wrap) === 0
-  })()
+  out.miniBars = call.querySelectorAll('.vg-mini i').length
 
   // Skin button flips the surface and persists it.
   out.skinInitial = call.dataset.skin
@@ -145,8 +141,9 @@ const result = await page.evaluate(() => {
   controls[0].click()
   out.micMuted = channel.getSnapshot().micMuted === true && controls[0].classList.contains('on')
   out.controlCount = controls.length
+  out.micLabel = controls[0].querySelector('.vg-action-label')?.textContent ?? ''
   const micRect = controls[0].getBoundingClientRect()
-  const hangRect = call.querySelector('.vg-hang').getBoundingClientRect()
+  const hangRect = call.querySelector('.vg-action.hang').getBoundingClientRect()
   out.sameControlRow = Math.abs(micRect.top - hangRect.top) <= 4
   channel.update({ userText: '预识别还能再提前吗？', assistantText: '可以，把预识别静音调到 150 毫秒。' })
   out.sceneText = scene.textContent
@@ -159,7 +156,6 @@ const result = await page.evaluate(() => {
   // A turn running from any client shows analysis + elapsed time.
   channel.update({ phase: 'speaking', agentActive: true, agentMs: 32000, activity: '' })
   out.analyzingStatus = call.querySelector('.vg-status').textContent
-  out.workingDetail = call.querySelector('.vg-detail').textContent
 
   // While a tool runs, the status line shows elapsed time and what it is doing.
   channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json', agentActive: false, agentMs: 0 })
@@ -167,7 +163,7 @@ const result = await page.evaluate(() => {
 
   // Auto-mute shows its own label and status while the mic stays off.
   channel.update({ phase: 'listening', micMuted: false, autoMuted: true })
-  out.autoMuteLabel = controls[0].querySelector('.vg-ctl-label').textContent
+  out.autoMuteLabel = controls[0].querySelector('.vg-action-label').textContent
   out.autoMuteStatus = call.querySelector('.vg-status').textContent
   channel.update({ phase: 'speaking', micMuted: false, autoMuted: false })
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
@@ -181,9 +177,9 @@ check(result.status === '在听 · 直接说话', 'the status mirrors the channe
 check(result.timerVisible, 'the call timer stays visible in the window')
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
-check(result.skinInitial === 'night' && result.skinAfter === 'paper' && result.skinStored === 'paper',
-  'the skin button switches and remembers the paper skin', { initial: result.skinInitial, after: result.skinAfter, stored: result.skinStored })
-check(result.waveWherePhoneWas, 'the waveform takes the old phone-icon slot')
+check(result.skinInitial === 'paper' && result.skinAfter === 'night' && result.skinStored === 'night',
+  'the skin button switches and remembers the chosen skin', { initial: result.skinInitial, after: result.skinAfter, stored: result.skinStored })
+check(result.miniBars === 10, 'the compact live signal renders its bars', result.miniBars)
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
 check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
@@ -192,8 +188,8 @@ check(result.micMuted, 'the microphone control mutes the channel')
 check(result.controlCount === 2 && result.sameControlRow, 'mute and hang-up share one row', { controls: result.controlCount, sameRow: result.sameControlRow })
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
-check(result.analyzingStatus === '正在分析请求' && result.workingDetail.includes('深度求索中') && result.workingDetail.includes('32 秒'),
-  'the window mirrors the main-chat working status', { status: result.analyzingStatus, detail: result.workingDetail })
+check(result.analyzingStatus.includes('深度求索中') && result.analyzingStatus.includes('32 秒'),
+  'the window mirrors the main-chat working status', result.analyzingStatus)
 check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
   'the status shows elapsed time and current tool work', result.workingStatus)
 check(result.autoMuteLabel === '自动静音' && result.autoMuteStatus.includes('自动静音'),
@@ -260,23 +256,6 @@ check(finalState.errorVisible && finalState.errorText === '麦克风没有授权
 check(finalState.idleAgain, 'hanging up hides the window again')
 check(finalState.fallbackVisible, 'a missing sidebar slot reveals the fallback entry')
 
-const wave = await page.evaluate(() => {
-  const container = window.__vgSmoke.call.querySelector('.vg-wave')
-  const bars = [...container.querySelectorAll('i')]
-  const first = bars[0]?.getBoundingClientRect()
-  return {
-    count: bars.length,
-    display: getComputedStyle(container).display,
-    barDisplay: bars[0] === undefined ? null : getComputedStyle(bars[0]).display,
-    width: first?.width ?? 0,
-    height: first?.height ?? 0,
-    color: bars[0] === undefined ? null : getComputedStyle(bars[0]).backgroundColor,
-    rect: container.getBoundingClientRect().toJSON(),
-    inner: first?.toJSON?.() ?? null,
-  }
-})
-check(wave.count === 24 && wave.width > 1 && wave.height > 2,
-  'the waveform renders visible bars', wave)
 
 // Render the real sidebar entry component into a DSH-like sidebar preview.
 const sidebarResult = await page.evaluate(() => {

@@ -84,7 +84,7 @@ window.__ModuleLoader__.load({
       // turn ends or when the agent explicitly asks the user something.
       autoMuteWhileThinking: true,
       // night | paper | auto (follow the Host theme when it exposes one).
-      skin: 'night',
+      skin: 'paper',
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -2601,111 +2601,95 @@ window.__ModuleLoader__.load({
     const CALL_CSS = `
       .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
       .vg-call {
-        position: absolute; width: min(275px, calc(100vw - 16px)); height: 495px; max-height: calc(100vh - 24px); pointer-events: auto;
-        border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
-        background:
-          radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
-          radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%),
-          linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
-        box-shadow: 0 24px 64px rgba(7,10,24,.5), inset 0 1px 0 rgba(255,255,255,.08);
+        --vg-bg: radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%), radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%), linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
+        --vg-ink: #f5f7fb;
+        --vg-muted: rgba(235, 238, 248, .58);
+        --vg-dim: rgba(235, 238, 248, .42);
+        --vg-line: rgba(255, 255, 255, .1);
+        --vg-soft: rgba(255, 255, 255, .08);
+        --vg-blue: #8aa4ff;
+        --vg-green: #5ee0aa;
+        --vg-red: #ff8a90;
+        --vg-red-line: rgba(255, 114, 120, .5);
+        position: absolute; box-sizing: border-box; width: min(275px, calc(100vw - 16px)); height: 495px; max-height: calc(100vh - 24px); pointer-events: auto;
+        border: 1px solid rgba(255, 255, 255, .07); border-radius: 24px; overflow: hidden;
+        display: flex; flex-direction: column; padding: 0 18px 8px;
+        color: var(--vg-ink); background: var(--vg-bg);
+        box-shadow: 0 2px 6px rgba(7, 10, 24, .14), 0 26px 60px -14px rgba(7, 10, 24, .48);
         font-family: inherit; animation: vgIn .18s ease-out;
+      }
+      .vg-call[data-skin="paper"] {
+        --vg-bg: linear-gradient(180deg, #fcfaf5, #f4f0e8);
+        --vg-ink: #1f2329;
+        --vg-muted: #666d78;
+        --vg-dim: #8a9099;
+        --vg-line: rgba(31, 35, 41, .1);
+        --vg-soft: rgba(31, 35, 41, .05);
+        --vg-blue: #2f5fe0;
+        --vg-green: #1f7a58;
+        --vg-red: #c93b42;
+        --vg-red-line: rgba(201, 59, 66, .5);
+        border-color: rgba(31, 35, 41, .12);
+        box-shadow: 0 2px 6px rgba(31, 35, 41, .07), 0 24px 52px -18px rgba(31, 35, 41, .26);
       }
       @keyframes vgIn { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
       .vg-call[hidden], .vg-pill[hidden] { display: none; }
-      .vg-grip { height: 24px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
+      .vg-grip { height: 22px; flex: none; display: grid; place-items: center; cursor: grab; touch-action: none; }
       .vg-grip:active { cursor: grabbing; }
-      .vg-grip i { width: 32px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
-      .vg-call-top { display: flex; align-items: center; gap: 7px; padding: 2px 13px 0; font-size: 11px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
+      .vg-grip i { width: 26px; height: 2px; border-radius: 2px; background: var(--vg-line); display: block; }
+      .vg-call-top { flex: none; display: flex; align-items: center; gap: 4px; height: 24px; cursor: grab; touch-action: none; }
       .vg-call-top:active { cursor: grabbing; }
-      .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
-      .vg-call-top .vg-live-dot { width: 5px; height: 5px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 6px rgba(82,227,165,.8); }
-      .vg-timer-row { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
-      .vg-timer-label { font-size: 10px; color: rgba(233,238,255,.45); }
-      .vg-timer { font-size: 20px; font-weight: 300; letter-spacing: .06em; font-variant-numeric: tabular-nums; color: rgba(244,247,255,.94); }
-      .vg-min { width: 24px; height: 24px; border-radius: 12px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; flex: none; }
-      .vg-min:hover { background: rgba(255,255,255,.14); }
-      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 7px 13px 0; overflow: hidden; }
-      .vg-wave-wrap { position: relative; flex: none; width: 100%; height: 80px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
-      .vg-wave-wrap::before { content: ''; position: absolute; width: 106px; height: 106px; border-radius: 50%; background: radial-gradient(circle, rgba(79,109,255,.30), rgba(79,109,255,0) 68%); }
-      .vg-wave { position: relative; height: 60px; display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; overflow: hidden; }
-      .vg-wave i { width: 2px; border-radius: 2px; background: rgba(224,232,255,.82); height: 7px; animation: vgBar .95s ease-in-out infinite; }
-      .vg-wave i:nth-child(3n) { animation-delay: .12s; }
-      .vg-wave i:nth-child(3n+1) { animation-delay: .26s; }
-      .vg-wave i:nth-child(4n) { animation-delay: .4s; }
-      .vg-wave i:nth-child(5n) { animation-delay: .55s; }
-      @keyframes vgBar { 0%, 100% { height: 7px; opacity: .5; } 50% { height: 30px; opacity: 1; } }
-      .vg-call[data-mode="recording"] .vg-wave i { background: #ffc46b; }
-      .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
-      .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.5s; opacity: .55; }
-      .vg-name { margin-top: 2px; font-size: 14px; font-weight: 600; letter-spacing: .01em; }
-      .vg-status { margin-top: 2px; min-height: 15px; max-width: 100%; text-align: center; line-height: 1.35; font-size: 11px; color: rgba(233,238,255,.6); }
-      .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
-      .vg-call[data-mode="thinking"] .vg-status { color: rgba(240,244,255,.86); }
-      .vg-detail { min-height: 0; margin-top: 1px; font-size: 10px; line-height: 1.3; color: rgba(233,238,255,.45); font-variant-numeric: tabular-nums; }
-      .vg-detail[hidden] { display: none; }
-      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; padding: 0 2px 4px; display: grid; align-content: start; gap: 6px; overflow: auto; scrollbar-width: thin; }
-      .vg-scene .vg-row { display: none; gap: 6px; font-size: 12px; line-height: 1.5; color: rgba(233,238,255,.82); }
-      .vg-scene .vg-row.has-text { display: flex; }
-      .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.42); }
-      .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.85); }
-      .vg-scene .vg-text { min-width: 0; word-break: break-word; white-space: pre-wrap; }
-      .vg-bottom { flex: none; padding: 8px 16px 12px; display: flex; flex-direction: column; align-items: center; }
-      .vg-controls { display: flex; align-items: flex-start; justify-content: center; gap: 26px; }
-      .vg-ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 10px; cursor: pointer; }
-      .vg-ctl .vg-bubble { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
-      .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
-      .vg-ctl .vg-bubble svg { width: 19px; height: 19px; color: rgba(240,244,255,.92); }
-      .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
-      .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 44px; height: 44px; border-radius: 22px; border: 1px solid rgba(255,114,120,.5); display: grid; place-items: center; cursor: pointer;
-        background: rgba(255,114,120,.06); color: #ff8a90; box-shadow: none; }
-      .vg-hang:hover { background: rgba(255,114,120,.12); }
-      .vg-hang svg { width: 19px; height: 19px; }
+      .vg-timer { font-size: 11px; letter-spacing: .05em; font-variant-numeric: tabular-nums; color: var(--vg-muted); }
+      .vg-skin, .vg-min {
+        width: 24px; height: 24px; border: 0; border-radius: 50%; flex: none;
+        background: var(--vg-soft); color: var(--vg-muted); display: grid; place-items: center;
+        font-size: 13px; line-height: 1; cursor: pointer;
+      }
+      .vg-skin { margin-left: auto; }
+      .vg-skin svg { width: 12px; height: 12px; }
+      .vg-skin:hover, .vg-min:hover { filter: brightness(1.12); }
+      .vg-live { flex: none; display: flex; align-items: center; gap: 7px; min-height: 20px; margin-top: 3px; }
+      .vg-live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--vg-blue); flex: none; }
+      .vg-call[data-mode="speaking"] .vg-live-dot { background: var(--vg-green); }
+      .vg-call[data-mode="error"] .vg-live-dot { background: var(--vg-red); }
+      .vg-status { flex: 1; min-width: 0; font-size: 10px; line-height: 1.4; color: var(--vg-blue); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .vg-call[data-mode="listening"] .vg-status { color: var(--vg-muted); }
+      .vg-call[data-mode="speaking"] .vg-status { color: var(--vg-green); }
+      .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); white-space: normal; }
+      .vg-mini { flex: none; display: flex; align-items: center; gap: 2px; height: 18px; margin-left: auto; }
+      .vg-mini i { width: 2px; border-radius: 2px; background: var(--vg-blue); height: 6px; animation: vgMini 1.3s ease-in-out infinite alternate; }
+      .vg-mini i:nth-child(2n) { animation-delay: .2s; }
+      .vg-mini i:nth-child(3n) { animation-delay: .4s; }
+      @keyframes vgMini { from { opacity: .45; transform: scaleY(.8); } to { opacity: 1; transform: none; } }
+      .vg-call[data-mode="listening"] .vg-mini i { background: var(--vg-muted); }
+      .vg-call[data-mode="speaking"] .vg-mini i { background: var(--vg-green); }
+      .vg-call[data-mode="error"] .vg-mini i { background: var(--vg-red); opacity: .4; }
+      .vg-scene { flex: 1; min-height: 0; margin-top: 12px; display: grid; align-content: start; gap: 13px; overflow: auto; scrollbar-width: thin; }
+      .vg-row { display: none; }
+      .vg-row.has-text { display: grid; gap: 3px; }
+      .vg-who { font-size: 10px; line-height: 1.4; color: var(--vg-muted); }
+      .vg-row.ai .vg-who { color: var(--vg-green); }
+      .vg-text { font-size: 13px; line-height: 1.65; color: var(--vg-ink); word-break: break-word; white-space: pre-wrap; }
+      .vg-row.ai .vg-text { color: var(--vg-ink); }
+      .vg-controls { flex: none; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--vg-line); padding-top: 4px; }
+      .vg-action { height: 44px; padding: 0 4px; display: inline-flex; align-items: center; gap: 6px; border: 0; background: 0 0; font: inherit; font-size: 11px; color: var(--vg-muted); cursor: pointer; }
+      .vg-action svg { width: 14px; height: 14px; }
+      .vg-action.on { color: var(--vg-green); }
+      .vg-action.hang { color: var(--vg-red); }
+      .vg-action.hang:hover { opacity: .8; }
       .vg-pill { position: absolute; width: 150px; height: 44px; border-radius: 22px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
         box-shadow: 0 14px 34px rgba(7,10,24,.45); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 11px;
         font-family: inherit; animation: vgIn .18s ease-out; }
+      .vg-pill[data-skin="paper"] { color: #1f2329; background: #fcfaf5; border-color: rgba(31,35,41,.12); box-shadow: 0 14px 34px rgba(31,35,41,.18); }
       .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 7px rgba(82,227,165,.8); }
+      .vg-pill[data-skin="paper"] .vg-pill-dot { background: #1f7a58; box-shadow: 0 0 7px rgba(31,122,88,.4); }
       .vg-pill .vg-pill-time { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
       .vg-pill .vg-pill-name { font-size: 10px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38px; }
+      .vg-pill[data-skin="paper"] .vg-pill-name { color: #666d78; }
       .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
-      .vg-pill .vg-pill-hang svg { width: 14px; height: 14px; }
-      .vg-skin { width: 26px; height: 26px; border-radius: 13px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); margin-left: auto; margin-right: 4px; display: grid; place-items: center; cursor: pointer; }
-      .vg-skin:hover { background: rgba(255,255,255,.14); }
-      .vg-skin svg { width: 12px; height: 12px; }
-
-      /* Paper skin: the same layout, light paper surface. */
-      .vg-call[data-skin="paper"] {
-        color: #1f2329;
-        background: linear-gradient(180deg, #fcfaf5, #f4f0e8);
-        border: 1px solid rgba(31,35,41,.12);
-        box-shadow: 0 2px 6px rgba(31,35,41,.07), 0 24px 52px -18px rgba(31,35,41,.26);
-      }
-      .vg-call[data-skin="paper"] .vg-grip i { background: rgba(31,35,41,.16); }
-      .vg-call[data-skin="paper"] .vg-call-top { color: #666d78; }
-      .vg-call[data-skin="paper"] .vg-live-dot { background: #1f7a58; box-shadow: 0 0 6px rgba(31,122,88,.5); }
-      .vg-call[data-skin="paper"] .vg-min,
-      .vg-call[data-skin="paper"] .vg-skin { background: rgba(31,35,41,.05); color: #666d78; }
-      .vg-call[data-skin="paper"] .vg-wave-wrap::before { background: radial-gradient(circle, rgba(47,95,224,.12), rgba(47,95,224,0) 68%); }
-      .vg-call[data-skin="paper"] .vg-wave i { background: #2f5fe0; }
-      .vg-call[data-skin="paper"] .vg-name { color: #1f2329; }
-      .vg-call[data-skin="paper"] .vg-status { color: #2f5fe0; }
-      .vg-call[data-skin="paper"] .vg-detail { color: #7a7f88; }
-      .vg-call[data-skin="paper"] .vg-timer-label { color: #8a9099; }
-      .vg-call[data-skin="paper"] .vg-timer { color: #1f2329; }
-      .vg-call[data-skin="paper"] .vg-scene { border-color: rgba(31,35,41,.1); background: rgba(255,255,255,.55); }
-      .vg-call[data-skin="paper"] .vg-scene .vg-row { color: #1f2329; }
-      .vg-call[data-skin="paper"] .vg-scene .vg-who { color: #666d78; }
-      .vg-call[data-skin="paper"] .vg-scene .vg-row.ai .vg-who { color: #1f7a58; }
-      .vg-call[data-skin="paper"] .vg-ctl { color: #666d78; }
-      .vg-call[data-skin="paper"] .vg-ctl .vg-bubble { background: rgba(31,35,41,.045); border-color: rgba(31,35,41,.1); }
-      .vg-call[data-skin="paper"] .vg-ctl .vg-bubble svg { color: #1f2329; }
-      .vg-call[data-skin="paper"] .vg-hang { border-color: rgba(201,59,66,.5); color: #c93b42; background: rgba(201,59,66,.04); }
-      .vg-pill[data-skin="paper"] { color: #1f2329; background: #fcfaf5; border-color: rgba(31,35,41,.12); box-shadow: 0 14px 34px rgba(31,35,41,.18); }
-      .vg-pill[data-skin="paper"] .vg-pill-time { color: #1f2329; }
-      .vg-pill[data-skin="paper"] .vg-pill-name { color: #666d78; }
-      .vg-pill[data-skin="paper"] .vg-pill-dot { background: #1f7a58; box-shadow: 0 0 7px rgba(31,122,88,.4); }
+      .vg-pill .vg-pill-hang svg { width: 15px; height: 15px; }
 
       .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
         height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
@@ -2997,33 +2981,25 @@ window.__ModuleLoader__.load({
       grip.appendChild(el('i'))
 
       const top = el('div', 'vg-call-top')
-      const enc = el('span', 'vg-enc')
-      enc.appendChild(el('span', 'vg-live-dot'))
-      enc.appendChild(document.createTextNode(t('已连接 · 加密通话', 'Connected · encrypted')))
-      const minButton = el('button', 'vg-min', '−')
-      minButton.type = 'button'
-      minButton.title = t('收起为小窗', 'Collapse')
+      const timer = el('span', 'vg-timer', '00:00')
       const skinButton = el('button', 'vg-skin')
       skinButton.type = 'button'
       skinButton.title = t('切换皮肤', 'Switch skin')
       skinButton.appendChild(icon(['M12 3v2', 'M12 19v2', 'M3 12h2', 'M19 12h2', 'M5.6 5.6l1.4 1.4', 'M17 17l1.4 1.4', 'M18.4 5.6L17 7', 'M7 17l-1.4 1.4', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z']))
-      top.appendChild(enc)
+      const minButton = el('button', 'vg-min', '−')
+      minButton.type = 'button'
+      minButton.title = t('收起为小窗', 'Collapse')
+      top.appendChild(timer)
       top.appendChild(skinButton)
       top.appendChild(minButton)
 
-      const stage = el('div', 'vg-stage')
-      const waveWrap = el('div', 'vg-wave-wrap')
-      const wave = el('div', 'vg-wave')
-      for (let index = 0; index < 24; index += 1) wave.appendChild(el('i'))
-      waveWrap.appendChild(wave)
-      const name = el('div', 'vg-name', t('语音频道', 'Voice channel'))
+      const live = el('div', 'vg-live')
+      live.appendChild(el('span', 'vg-live-dot'))
       const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
-      const detail = el('div', 'vg-detail')
-      detail.hidden = true
-      const timerRow = el('div', 'vg-timer-row')
-      timerRow.appendChild(el('span', 'vg-timer-label', t('通话时长', 'Duration')))
-      const timer = el('div', 'vg-timer', '00:00')
-      timerRow.appendChild(timer)
+      live.appendChild(status)
+      const mini = el('div', 'vg-mini')
+      for (let index = 0; index < 10; index += 1) mini.appendChild(el('i'))
+      live.appendChild(mini)
 
       const scene = el('div', 'vg-scene')
       const userRow = el('div', 'vg-row')
@@ -3037,49 +3013,31 @@ window.__ModuleLoader__.load({
       scene.appendChild(userRow)
       scene.appendChild(aiRow)
 
-      stage.appendChild(waveWrap)
-      stage.appendChild(name)
-      stage.appendChild(status)
-      stage.appendChild(detail)
-      stage.appendChild(timerRow)
-      stage.appendChild(scene)
-
-      const bottom = el('div', 'vg-bottom')
       const controls = el('div', 'vg-controls')
-
       /**
-       * Build one circular call control.
+       * Build one text action in the bottom row.
        * @param {string|string[]} paths - icon paths.
        * @param {string} label - visible label.
-       * @returns {{button: HTMLButtonElement, bubble: HTMLElement}} the control.
+       * @param {string} [extra] - extra class such as `hang`.
+       * @returns {{button: HTMLButtonElement, label: HTMLElement}} the action.
        */
-      const control = (paths, label) => {
-        const button = el('button', 'vg-ctl')
+      const action = (paths, label, extra = '') => {
+        const button = el('button', `vg-action${extra === '' ? '' : ` ${extra}`}`)
         button.type = 'button'
-        const bubble = el('span', 'vg-bubble')
-        bubble.appendChild(icon(paths))
-        button.appendChild(bubble)
-        const labelNode = el('span', 'vg-ctl-label', label)
+        button.appendChild(icon(paths, extra === 'hang' ? { stroke: false, transform: 'rotate(135 12 12)' } : {}))
+        const labelNode = el('span', 'vg-action-label', label)
         button.appendChild(labelNode)
         controls.appendChild(button)
-        return { button, bubble, label: labelNode }
+        return { button, label: labelNode }
       }
-      const micControl = control(MIC_ICON, t('静音', 'Mute'))
-
-      const hang = el('button', 'vg-hang')
-      hang.type = 'button'
-      hang.title = t('挂断', 'Hang up')
-      hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
-      const hangControl = el('div', 'vg-ctl vg-hang-control')
-      hangControl.appendChild(hang)
-      hangControl.appendChild(el('span', 'vg-ctl-label', t('挂断', 'Hang up')))
-      controls.appendChild(hangControl)
-      bottom.appendChild(controls)
+      const micControl = action(MIC_ICON, t('静音', 'Mute'))
+      const hang = action(PHONE_PATH, t('挂断', 'Hang up'), 'hang').button
 
       call.appendChild(grip)
       call.appendChild(top)
-      call.appendChild(stage)
-      call.appendChild(bottom)
+      call.appendChild(live)
+      call.appendChild(scene)
+      call.appendChild(controls)
       layer.appendChild(call)
 
       // Collapsed pill
@@ -3210,20 +3168,14 @@ window.__ModuleLoader__.load({
             : t('麦克风已静音', 'Microphone muted')
         }
         if (state.recording) return t('正在听你说…', 'Listening to you…')
-        if (state.agentActive === true) {
-          return String(state.activity || '') !== ''
-            ? String(state.activity)
-            : t('正在分析请求', 'Analyzing the request')
-        }
-        if (state.phase === 'thinking') {
-          const seconds = Math.floor(Math.max(0, Number(state.waitedMs) || 0) / 1000)
-          const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
+        const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
+        const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
+        const activity = String(state.activity || '')
+        if (state.agentActive === true || state.phase === 'thinking') {
           if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
           if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
-          const activity = String(state.activity || '')
-          return activity === ''
-            ? t(`深度求索中${elapsed}`, `DeepSeek is working${elapsed}`)
-            : t(`深度求索中${elapsed} · ${activity}`, `DeepSeek is working${elapsed} · ${activity}`)
+          return t(`深度求索中${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
+            `DeepSeek is working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
         }
         if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
         return t('在听 · 直接说话', 'Listening · just talk')
@@ -3264,14 +3216,7 @@ window.__ModuleLoader__.load({
                 ? 'thinking'
                 : 'listening'
         call.dataset.mode = mode
-        const label = t('语音频道', 'Voice channel')
-        name.textContent = label
         status.textContent = statusFor(snapshot)
-        const workingSeconds = Math.floor(Math.max(0, Number(snapshot.agentActive ? snapshot.agentMs : snapshot.waitedMs) || 0) / 1000)
-        detail.textContent = snapshot.agentActive === true && workingSeconds >= 1
-          ? t(`深度求索中，用时 ${workingSeconds} 秒…`, `DeepSeek is working, ${workingSeconds}s…`)
-          : ''
-        detail.hidden = detail.textContent === ''
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
         pillTime.textContent = clock
@@ -3292,7 +3237,7 @@ window.__ModuleLoader__.load({
                 : snapshot.phase === 'starting'
                   ? t('连接中', 'Connecting')
                   : t('通话中', 'In call')
-        call.setAttribute('aria-label', `${label} · ${status.textContent}`)
+        call.setAttribute('aria-label', `${t('语音通话', 'Voice call')} · ${status.textContent}`)
 
         // Transcript card
         const user = shortText(snapshot.userText)
