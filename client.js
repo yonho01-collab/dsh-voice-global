@@ -586,6 +586,8 @@ window.__ModuleLoader__.load({
         this.waitTimer = null
         /** Fallback utterance for a slow model. */
         this.fillerTimer = null
+        /** The placeholder job, when one is playing or still queued. */
+        this.fillerJob = null
         /** Live personal-agent call stream; null when not on a call. */
         this.presenceStream = null
         this.presenceAbort = null
@@ -786,9 +788,29 @@ window.__ModuleLoader__.load({
         }, delay)
       }
 
-      /** Cancel the pending filler; the real answer arrived first. */
+      /**
+       * Cancel the pending filler.
+       *
+       * If the answer starts while the placeholder is still playing, the
+       * placeholder is cut: the user wants the answer, not the rest of an
+       * acknowledgement booked for a slow model.
+       */
       clearFiller() {
         if (this.fillerTimer !== null) { clearTimeout(this.fillerTimer); this.fillerTimer = null }
+        const job = this.fillerJob
+        this.fillerJob = null
+        if (job === null) return
+        job.done = true
+        job.chunks = []
+        try { job.controller.abort() } catch { /* already settled */ }
+        // Audio already scheduled cannot be un-scheduled; stop the queue only
+        // when the placeholder is what is currently on the speaker.
+        if (this.jobs[0] === job) this.speaker?.stop()
+        const index = this.jobs.indexOf(job)
+        if (index >= 0) this.jobs.splice(index, 1)
+        this.wakeJob(job)
+        job.resolve?.()
+        trace('filler:cut')
       }
 
       /** Drive the "waited Ns" counter shown while an answer is pending. */
@@ -899,6 +921,7 @@ window.__ModuleLoader__.load({
           this.wakeJob(job)
           job.resolve?.()
         }
+        this.fillerJob = null
         this.speaker?.stop()
       }
 
@@ -1036,6 +1059,7 @@ window.__ModuleLoader__.load({
         this.stopCallClock()
         this.stopWaitClock()
         this.clearFiller()
+        this.fillerJob = null
         this.closePresence()
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
@@ -1464,6 +1488,34 @@ window.__ModuleLoader__.load({
           this.update({ phase: 'listening' })
           return
         }
+        // Two distinct waits: recognition, then the model. Showing which one is
+        // running is the difference between "it heard me" and "is it stuck?".
+        this.update({ phase: 'thinking', stage: 'transcribing', sentAt: 0, waitedMs: 0 })
+        this.startWaitClock()
+        const marks = this.turnMarks ?? (this.turnMarks = { endAt: Date.now() })
+        // Recognition does not depend on the session, so start it while the
+        // session is still opening. On the first turn the session can take a
+        // second (retain, create, personalAgent.call), and waiting for it
+        // before the recognizer used to add that whole time to the first
+        // answer. Only submitting the prompt needs the binding.
+        const transcription = (async () => {
+          let text = ''
+          if (speculative !== null) {
+            // Started while the endpoint timer was still counting down; at this
+            // point it has had the whole silence window as a head start.
+            text = await speculative.promise
+          }
+          if (text === '') {
+            marks.asrStart = Date.now()
+            const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
+            text = String(result?.text ?? '').trim()
+          }
+          marks.asrAt = Date.now()
+          return text
+        })()
+        // A session failure returns below without awaiting this promise; do not
+        // let its rejection surface as an unhandled one.
+        transcription.catch(() => {})
         if (this.binding === null) {
           try {
             await this.openSessionOnce()
@@ -1477,27 +1529,8 @@ window.__ModuleLoader__.load({
             return
           }
         }
-        // Recognition starts immediately; only submitting the prompt has to
-        // wait for the previous turn, otherwise every utterance pays for the
-        // tail of the answer before the recognizer even runs.
-        // Two distinct waits: recognition, then the model. Showing which one is
-        // running is the difference between "it heard me" and "is it stuck?".
-        this.update({ phase: 'thinking', stage: 'transcribing', sentAt: 0, waitedMs: 0 })
-        this.startWaitClock()
-        const marks = this.turnMarks ?? (this.turnMarks = { endAt: Date.now() })
         try {
-          let text = ''
-          if (speculative !== null) {
-            // Started while the endpoint timer was still counting down; at this
-            // point it has had the whole silence window as a head start.
-            text = await speculative.promise
-          }
-          if (text === '') {
-            marks.asrStart = Date.now()
-            const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
-            text = String(result?.text ?? '').trim()
-          }
-          marks.asrAt = Date.now()
+          const text = await transcription
           if (text === '') {
             this.update({ phase: 'listening' })
             return
@@ -1708,6 +1741,7 @@ window.__ModuleLoader__.load({
         }
         job.promise = new Promise(resolve => { job.resolve = resolve })
         this.jobs.push(job)
+        if (kind === 'filler') this.fillerJob = job
         const cached = audioCache.get(key)
         if (cached !== undefined) {
           job.chunks = cached.slice()

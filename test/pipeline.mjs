@@ -119,6 +119,8 @@ let firstAudioDelayMs = 0
 let fillerDelayObserved = 0
 let noisyCloseDelay = null
 let noisyFalseTurn = null
+let slowSessionPromptMs = null
+let slowSessionAudioMs = null
 /**
  * Assert one condition.
  * @param {boolean} condition - whether it held.
@@ -260,17 +262,25 @@ function makeSpeaker() {
     appended: [],
     playing: false,
     hold: false,
+    stopCalls: 0,
+    events: [],
     context: { currentTime: 0, state: 'running' },
     contextOf() { return this.context },
     append(audio, rate) {
       this.appended.push({ audio, rate, at: Date.now() })
+      this.events.push({ kind: 'append', audio, at: Date.now() })
       this.playing = true
       clearTimeout(this.timer)
       if (!this.hold) {
         this.timer = setTimeout(() => { this.playing = false; this.onIdle?.() }, 30)
       }
     },
-    stop() { clearTimeout(this.timer); this.playing = false },
+    stop() {
+      this.stopCalls += 1
+      this.events.push({ kind: 'stop', at: Date.now() })
+      clearTimeout(this.timer)
+      this.playing = false
+    },
     dispose() { this.stop() },
     get remaining() { return 0 },
   }
@@ -600,6 +610,87 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
+
+// --------------------------------------------------------------- scenario 8
+// The first question of a call often arrives while the voice session is still
+// opening (retain, create, personalAgent.call). Recognition does not need that
+// session; it must run during the wait, or the first answer pays for both.
+
+{
+  const speech = makeSpeech({ asrMs: 300, ttsFirstMs: 80, ttsChunkMs: 10 })
+  applySettings({
+    silenceMs: 200,
+    prefillSilenceMs: 0,
+    minSpeechMs: 60,
+    firstChunkChars: 0,
+    fillerDelayMs: 0,
+  })
+  const { channel, binding } = makeChannel({ speech, sessionDelay: 900 })
+  const startedAt = Date.now()
+  const starting = channel.start()
+  await waitFor(() => channel.getSnapshot().phase === 'listening', 1000, 'listening')
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  const speechEndedAt = Date.now()
+  await feed(channel, QUIET, 300)
+  const prompt = await waitFor(() => (binding.prompts.length === 1 ? binding.prompts[0] : null), 4000, 'prompt').catch(() => null)
+  slowSessionPromptMs = prompt === null ? null : prompt.at - speechEndedAt
+  const asrStartedAt = speech.calls.transcribe[0]?.at ? speech.calls.transcribe[0].at - startedAt : null
+
+  check(prompt !== null, 'scenario 8: the first question is submitted')
+  check(asrStartedAt !== null && asrStartedAt < 850, 'scenario 8: recognition starts while the session is still opening', { asrStartedAt })
+  check(slowSessionPromptMs !== null && slowSessionPromptMs < 650, 'scenario 8: the first prompt does not pay for the session wait', { promptDelay: slowSessionPromptMs })
+
+  if (prompt !== null) {
+    await delay(60)
+    binding.streamText('三点二十。')
+    binding.settle('三点二十。')
+    await waitFor(() => speaker.appended.length > 0, 2000, 'first answer audio').catch(() => null)
+    slowSessionAudioMs = speaker.appended.length > 0 ? speaker.appended[0].at - speechEndedAt : null
+    check(slowSessionAudioMs !== null && slowSessionAudioMs < 800, 'scenario 8: first answer audio follows the endpoint', { firstAudio: slowSessionAudioMs })
+  }
+  await starting
+  await channel.stop()
+}
+
+// --------------------------------------------------------------- scenario 7
+// A placeholder booked for a slow model must stop as soon as real text lands.
+
+{
+  const speech = makeSpeech({ asrMs: 50, ttsFirstMs: 60, ttsChunkMs: 80 })
+  applySettings({
+    silenceMs: 200,
+    prefillSilenceMs: 0,
+    minSpeechMs: 60,
+    fillerDelayMs: 100,
+    firstChunkChars: 8,
+    maxSpokenSentences: 2,
+  })
+  const { channel, binding } = makeChannel({ speech })
+  audioCache.clear()
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'filler audio')
+  check(channel.fillerJob !== null, 'scenario 7: the placeholder is tracked while it plays')
+  const stopCallsBefore = speaker.stopCalls
+  await delay(120)
+  binding.streamText('真的答案来了。')
+  await waitFor(() => channel.fillerJob === null, 1000, 'filler cut')
+  check(speaker.stopCalls > stopCallsBefore, 'scenario 7: the playing placeholder is cut', speaker.stopCalls)
+  await waitFor(() => speaker.events.some(event => event.kind === 'append' && event.at > speaker.events.find(e => e.kind === 'stop')?.at), 2000, 'answer after the cut')
+  check(true, 'scenario 7: the real answer plays right after the cut')
+  binding.settle('真的答案来了。')
+  await delay(80)
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')
@@ -608,5 +699,6 @@ console.log(`  end-of-speech -> prompt      baseline ${baselinePromptDelay} ms  
 console.log(`  end-of-speech -> first audio ${firstAudioDelayMs} ms (model 150 ms + TTS first chunk 120 ms)`)
 console.log(`  slow-model filler            ${fillerDelayObserved} ms after prompt (target 200 ms, cached)`)
 console.log(`  noisy-room close             ${noisyCloseDelay ?? 'never'} ms after speech (silence target 300, noise above threshold)`)
+console.log(`  1st question (slow session)  prompt ${slowSessionPromptMs ?? '—'} ms / first audio ${slowSessionAudioMs ?? '—'} ms after speech (session 900 ms, ASR 300 ms)`)
 console.log(failures === 0 ? '\nall pipeline checks passed' : `\n${failures} pipeline check(s) failed`)
 process.exit(failures === 0 ? 0 : 1)
