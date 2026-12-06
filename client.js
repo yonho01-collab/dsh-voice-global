@@ -562,6 +562,8 @@ window.__ModuleLoader__.load({
           stage: '',
           waitedMs: 0,
           activity: '',
+          agentActive: false,
+          agentMs: 0,
           micMuted: false,
           speakerMuted: false,
         }
@@ -638,6 +640,14 @@ window.__ModuleLoader__.load({
         this.sessionStamp = ''
         /** Short topic taken from the first utterance, appended to the time. */
         this.titleSummary = ''
+        /** Whether the latest session turn is still running (any client source). */
+        this.agentActive = false
+        /** Wall-clock start of the running turn, for the elapsed label. */
+        this.agentSince = 0
+        /** Interval that repaints the elapsed seconds while the turn runs. */
+        this.agentClock = null
+        /** Session events already folded into the agent-working indicator. */
+        this.seenAgentEvents = new Set()
         /** Pending-answer counter and its interval. */
         this.waitTimer = null
         /** Fallback utterance for a slow model. */
@@ -1071,7 +1081,7 @@ window.__ModuleLoader__.load({
         this.titleSummary = ''
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
-          stage: '', waitedMs: 0, activity: '', firstResponseMs: 0, latency: null,
+          stage: '', waitedMs: 0, activity: '', agentActive: false, agentMs: 0, firstResponseMs: 0, latency: null,
           micMuted: false, speakerMuted: false,
         })
         // Microphone first: permission can take a second on its own.
@@ -1225,7 +1235,8 @@ window.__ModuleLoader__.load({
         this.pending = ''
         this.speculation = null
         if (keepState) return
-        this.update({ phase: 'idle', level: 0, error: null, activity: '' })
+        this.endAgentWork()
+        this.update({ phase: 'idle', level: 0, error: null, activity: '', agentActive: false, agentMs: 0 })
       }
 
       /** Create or reopen the dedicated voice session and watch its replies. */
@@ -2011,12 +2022,58 @@ window.__ModuleLoader__.load({
         this.update({ activity })
       }
 
+      /** Start or refresh the "agent is working" indicator. */
+      touchAgent() {
+        if (this.agentActive) return
+        this.agentActive = true
+        this.agentSince = Date.now()
+        this.agentClock = setInterval(() => {
+          this.update({ agentMs: Date.now() - this.agentSince })
+        }, 500)
+        this.update({ agentActive: true, agentMs: 0 })
+      }
+
+      /** Stop the agent-working indicator and its clock. */
+      endAgentWork() {
+        if (this.agentClock !== null) { clearInterval(this.agentClock); this.agentClock = null }
+        if (!this.agentActive) return
+        this.agentActive = false
+        this.update({ agentActive: false, agentMs: 0 })
+      }
+
+      /**
+       * Track turn/tool events even when this client is not awaiting its own
+       * reply: a message typed in the main chat also starts a turn in the same
+       * Session, and the call card must show that work instead of a stale
+       * "speaking" label.
+       * @param {readonly object[]} entries - event-window entries.
+       */
+      trackAgentEvents(entries) {
+        for (const entry of entries ?? []) {
+          const event = entry?.event
+          if (!event?.type) continue
+          const key = entryKey(entry)
+          if (this.seenAgentEvents.has(key)) continue
+          this.seenAgentEvents.add(key)
+          if (event.type === 'turn/start' || event.type === 'step/start') {
+            this.touchAgent()
+          } else if (event.type === 'tool/call') {
+            this.touchAgent()
+            this.update({ activity: this.activityFromTool(String(event.data?.name ?? ''), event.data?.arguments) })
+          } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
+            this.endAgentWork()
+            this.update({ activity: '' })
+          }
+        }
+      }
+
       /** Fold one event-window publication into speakable text. */
       onEventWindow() {
         if (this.binding === null) return
         const snapshot = this.binding.eventSource.getSnapshot()
         const change = snapshot.change
         if (!change) return
+        this.trackAgentEvents(change.entries ?? (change.entry ? [change.entry] : []))
         // The same entries can be replayed as `append` and again once the
         // attempt settles; remember what was folded so a reply never doubles.
         const fold = (entries, settled) => {
@@ -2493,6 +2550,8 @@ window.__ModuleLoader__.load({
       .vg-status { margin-top: 2px; min-height: 15px; max-width: 100%; text-align: center; line-height: 1.35; font-size: 11px; color: rgba(233,238,255,.6); }
       .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
       .vg-call[data-mode="thinking"] .vg-status { color: rgba(240,244,255,.86); }
+      .vg-detail { min-height: 0; margin-top: 1px; font-size: 10px; line-height: 1.3; color: rgba(233,238,255,.45); font-variant-numeric: tabular-nums; }
+      .vg-detail[hidden] { display: none; }
       .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; border-radius: 13px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 10px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
       .vg-scene .vg-row { display: none; gap: 6px; font-size: 12px; line-height: 1.5; color: rgba(233,238,255,.82); }
       .vg-scene .vg-row.has-text { display: flex; }
@@ -2826,6 +2885,8 @@ window.__ModuleLoader__.load({
       waveWrap.appendChild(wave)
       const name = el('div', 'vg-name', t('语音频道', 'Voice channel'))
       const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
+      const detail = el('div', 'vg-detail')
+      detail.hidden = true
       const timerRow = el('div', 'vg-timer-row')
       timerRow.appendChild(el('span', 'vg-timer-label', t('通话时长', 'Duration')))
       const timer = el('div', 'vg-timer', '00:00')
@@ -2846,6 +2907,7 @@ window.__ModuleLoader__.load({
       stage.appendChild(waveWrap)
       stage.appendChild(name)
       stage.appendChild(status)
+      stage.appendChild(detail)
       stage.appendChild(timerRow)
       stage.appendChild(scene)
 
@@ -2990,6 +3052,11 @@ window.__ModuleLoader__.load({
           return t('麦克风已静音', 'Microphone muted')
         }
         if (state.recording) return t('正在听你说…', 'Listening to you…')
+        if (state.agentActive === true) {
+          return String(state.activity || '') !== ''
+            ? String(state.activity)
+            : t('正在分析请求', 'Analyzing the request')
+        }
         if (state.phase === 'thinking') {
           const seconds = Math.floor(Math.max(0, Number(state.waitedMs) || 0) / 1000)
           const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
@@ -3041,6 +3108,11 @@ window.__ModuleLoader__.load({
         const label = t('语音频道', 'Voice channel')
         name.textContent = label
         status.textContent = statusFor(snapshot)
+        const workingSeconds = Math.floor(Math.max(0, Number(snapshot.agentActive ? snapshot.agentMs : snapshot.waitedMs) || 0) / 1000)
+        detail.textContent = snapshot.agentActive === true && workingSeconds >= 1
+          ? t(`深度求索中，用时 ${workingSeconds} 秒…`, `DeepSeek is working, ${workingSeconds}s…`)
+          : ''
+        detail.hidden = detail.textContent === ''
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
         pillTime.textContent = clock

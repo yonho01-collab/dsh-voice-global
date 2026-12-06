@@ -147,8 +147,13 @@ const result = await page.evaluate(() => {
   channel.update({ duration: 125 })
   out.timerUpdated = call.querySelector('.vg-timer').textContent === '02:05'
 
+  // A turn running from any client shows analysis + elapsed time.
+  channel.update({ phase: 'speaking', agentActive: true, agentMs: 32000, activity: '' })
+  out.analyzingStatus = call.querySelector('.vg-status').textContent
+  out.workingDetail = call.querySelector('.vg-detail').textContent
+
   // While a tool runs, the status line shows elapsed time and what it is doing.
-  channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json' })
+  channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json', agentActive: false, agentMs: 0 })
   out.workingStatus = call.querySelector('.vg-status').textContent
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
   window.__vgSmoke = { channel, call, pill, controls, scene, dispose, disposeStyles }
@@ -170,6 +175,8 @@ check(result.micMuted, 'the microphone control mutes the channel')
 check(result.controlCount === 2 && result.sameControlRow, 'mute and hang-up share one row', { controls: result.controlCount, sameRow: result.sameControlRow })
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
+check(result.analyzingStatus === '正在分析请求' && result.workingDetail.includes('深度求索中') && result.workingDetail.includes('32 秒'),
+  'the window mirrors the main-chat working status', { status: result.analyzingStatus, detail: result.workingDetail })
 check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
   'the status shows elapsed time and current tool work', result.workingStatus)
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
@@ -222,7 +229,9 @@ const finalState = await page.evaluate(() => {
   const fallback = window.__vgSmoke.call.parentElement.querySelector('.vg-fallback')
   out.fallbackVisible = fallback !== null && !fallback.hidden
   channel.update({
-    phase: 'speaking', duration: 207, micMuted: false, speakerMuted: false,
+    phase: 'thinking', stage: 'sent', duration: 207, waitedMs: 32000,
+    micMuted: false, speakerMuted: false,
+    agentActive: true, agentMs: 32000, activity: '',
     userText: '预识别再提前一点，识别这一段还能压吗？',
     assistantText: '可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。',
   })
