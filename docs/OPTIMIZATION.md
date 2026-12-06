@@ -11,7 +11,10 @@
 | 说完 → 提示词发出（识别 350 ms、断句 300 ms） | 358 ms | **196 ms** |
 | 说完 → 首段音频（模型 150 ms + 合成首包 120 ms） | 约 430 ms | **307 ms** |
 | 慢回复垫音（模型 600 ms 未出字） | 2200 ms 后才开始合成 | **201 ms** 就有声音 |
+| 慢回复场景下真答案被垫音挡在后面 | 无（会等垫音放完） | 正文一到就把垫音按任务标签切掉 |
 | 播完 → 状态回到「在听」 | 最多 250 ms 轮询延迟 | 最后一帧结束即回到 |
+| 噪声高于阈值的房间能否正常断句 | 会开空轮、5 s 后才收尾 | 按房间噪声底自适应，**317 ms** 收尾 |
+| 首轮碰巧会话还在创建（900 ms） | 会话就绪后才开始识别 | 识别与会话并行，提示词 508 ms / 首声 654 ms |
 
 真实环境（`silenceMs=500`、`prefillSilenceMs=250`）预期把「说完 → 提示词」缩短约
 `识别耗时 − 250 ms`，即常见识别 500–700 ms 时可省 250–450 ms；首响还额外受益于
@@ -29,8 +32,10 @@
 新链路：先申请麦克风，`listening` 立刻可开口；catalog 和会话在后台并行打开，
 第一句话的提交只等 `openSessionOnce()` 这一个共享 promise。失败仍然按
 `microphone / speech / session` 三段报错，不会因为会话慢吞掉麦克风错误。
+进一步地，首轮识别本身不依赖会话，所以 `recognize()` 先启动转写、再等
+`openSessionOnce()`：会话创建 900 ms 的极端情况下，提示词仍在断句后 508 ms 发出。
 
-代码：`VoiceChannel.start()`、`openSessionOnce()`。
+代码：`VoiceChannel.start()`、`openSessionOnce()`、`recognize()`。
 
 ### 2.2 识别：断句等待期间先猜一次
 
@@ -57,9 +62,12 @@
 - 通话开始后台预合成垫音「嗯，我看一下」；慢回复时 1.5 s（可调）就能出声，
   且垫音本身不再现场合成。缓存键包含 TTS 厂商、采样率、音色/语速/音调/语气，
   切换音色不会读到旧音频。
+- 垫音真的被「切」而不是排队：缓存垫音是一次性把整段音频排进播放队列的，
+  所以每个合成任务给音频打上 `tag`，正文一到就 `Speaker.stopTag()` 只淡出垫音，
+  不碰上一轮尾巴和即将播出的回答。
 - 打断时 abort 所有在途合成，播放端 25 ms 淡出，避免硬切的爆音。
 
-代码：`speak()/pumpSpeech()/startJob()/playJobs()/primePhrase()`、`Speaker`。
+代码：`speak()/pumpSpeech()/startJob()/playJobs()/primePhrase()/clearFiller()`、`Speaker`。
 开关：「慢回复垫音」设 0 关闭；「最多念几句」保持 2 时只会预取两句话。
 
 ### 2.5 打断：旧回答不再漏音
@@ -78,14 +86,24 @@
 - 回声保护窗口从固定 350 ms 改为「实际出声后 150 ms」，插话判定更快。
 - 音频上下文全页复用，不再每次通话新建；第二轮通话启动更快。
 
-### 2.7 端内延迟可观测
+### 2.7 端点：对着房间的噪声底，而不是固定阈值
+
+固定阈值分不清「吵的房间」和「人声」：房间本身高于阈值时会开一个空回合，
+此后又凑不齐静音，只能等 14 s 的单句上限才收尾。现在通话开始先量 250 ms
+房间底噪，起步阈值取 `max(阈值, 2.5×底噪)` 且不超过 6 倍阈值；回合内的收尾
+阈值更低（保底 1.6×底噪），一句话的尾音往下掉不会被当成停顿。底噪在空闲时
+慢速跟随，风扇/空调不会把回合一直撑开。
+
+代码：`trackNoise()`、`onsetThreshold()`、`releaseThreshold()`、`onFrame()`。
+
+### 2.8 端内延迟可观测
 
 每轮记录 `断句 / 识别完成 / 提示词发出 / 首字 / 首段音频`，面板「⋯」里显示
 上一轮「首响 x.x s · 识别 / 模型 / 合成」拆分；调试模式还会写
 `__vgTrace` 的 `latency:first-audio` 行。调参时先看这一行，再决定动「断句静音」
 「预识别静音」「第一句开口字符」还是「最多念几句」。
 
-### 2.8 渲染节流
+### 2.9 渲染节流
 
 右下面板原来在每个音量帧和 200 ms 等待计时上重建整个 transcript DOM。
 现在按字段 diff，只改真正变化的节点，减少主线程抖动（音频调度和 VAD 都在主线程）。
@@ -106,15 +124,20 @@ npm test
   5. 打断后旧回答剩余文本不合成、不播放，下一轮提示词为 `steer`；
   6. 播完立即回到 `listening`；
   7. 真实 `Speaker` 复用同一个页面级 AudioContext、最后一帧结束触发一次 idle、
-     打断时清空队列和游标。
+     打断时清空队列和游标；
+  8. 噪声高于阈值的房间：纯噪声不开回合，真实语音后 317 ms 收尾；
+  9. 会话创建 900 ms 的首轮：识别与会话并行，提示词 508 ms 发出；
+  10. 慢回复垫音还在播时正文到达：垫音按 tag 被切掉，正文立即开始。
 
 最近一次输出：
 
 ```
-listening after click        41 ms (session delay was 500 ms)
-end-of-speech -> prompt      baseline 358 ms   optimized 196 ms
-end-of-speech -> first audio 307 ms (model 150 ms + TTS first chunk 120 ms)
-slow-model filler            201 ms after prompt (target 200 ms, cached)
+listening after click        42 ms (session delay was 500 ms)
+end-of-speech -> prompt      baseline 355 ms   optimized 193 ms
+end-of-speech -> first audio 308 ms (model 150 ms + TTS first chunk 120 ms)
+slow-model filler            202 ms after prompt (target 200 ms, cached)
+noisy-room close             317 ms after speech (silence target 300, noise above threshold)
+1st question (slow session)  prompt 508 ms / first audio 654 ms after speech (session 900 ms, ASR 300 ms)
 ```
 
 **仍未验证**：真实麦克风下的体感延迟、真实豆包识别/合成耗时、长时间打断稳定性。
@@ -140,7 +163,13 @@ slow-model filler            201 ms after prompt (target 200 ms, cached)
 | 断句静音 | 500 | 300–400 | 更快断句，但更容易切断犹豫 |
 | 最多念几句 | 2 | 1 | 只念第一句，剩余只显示 |
 
-## 6. 下一步（按性价比）
+## 6. 这条链路的上限
+
+`docs/ROUTE-REVIEW.md` 对「哪些层值得留、物理下限在哪」做了独立复核：模型首字
+（真机 1.4–2.0 s）占首响的一半以上，本仓库能把流水线优化到「不比模型更慢」，
+但不可能做到电话级全双工。本文的改动都在这条边界内；真机体感仍需验收。
+
+## 7. 下一步（按性价比）
 
 1. **真机测一轮**：打开调试开关，读 `latency:first-audio` 的 asr/model/tts 拆分，
    确认瓶颈是识别、模型首字还是合成首包，再决定是否继续压。
