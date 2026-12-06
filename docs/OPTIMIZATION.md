@@ -48,7 +48,7 @@
 - 猜出来的文本为空时仍会走正式识别兜底。
 
 代码：`maybeSpeculate()`、`dropSpeculation()`、`recognize(wav, speculative)`。
-开关：设置 → 语音频道 →「预识别静音」，设 0 退回旧行为。
+开关：设置 → dsh-voice-global →「预识别静音」，设 0 退回旧行为。
 
 ### 2.3 反馈：断句那一刻就给「收到了」的信号
 

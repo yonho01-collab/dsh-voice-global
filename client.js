@@ -3312,8 +3312,7 @@ window.__ModuleLoader__.load({
           )
         }
 
-        return h('div', { style: styles.page },
-          h('h3', { style: styles.h3 }, 'dsh-voice-global'),
+        return h('div', { style: { display: 'grid', gap: 10 } },
           h('p', { style: styles.hint },
             t('这个插件自带语音服务，不依赖 Voice call 插件。豆包凭据保存在宿主凭据库，不会回显；DeepSeek 复用 Harness 的 API Key。',
               'This plugin ships its own speech stack and does not need the Voice call plugin. Doubao credentials are stored in the Host credential store and never echoed; DeepSeek reuses the Harness API key.')),
@@ -3384,6 +3383,7 @@ window.__ModuleLoader__.load({
      * @returns {Function} React component.
      */
     function makeSettingsPage(ctx) {
+      const ServiceSettings = makeServiceSettingsPage(ctx)
       return function VoiceGlobalSettings() {
         const [draft, setDraft] = React.useState(() => loadSettings())
         const [status, setStatus] = React.useState(null)
@@ -3431,37 +3431,12 @@ window.__ModuleLoader__.load({
         }
 
         return h('div', { style: styles.page },
-          h('h3', { style: styles.h3 }, t('语音频道', 'Voice channel')),
+          h('h3', { style: styles.h3 }, 'dsh-voice-global'),
           h('p', { style: styles.hint },
-            t('这些是通话侧参数，保存在本机浏览器里；厂商和豆包凭据在「设置 → 语音服务（独立）」里改。',
-              'Call-side preferences stored in this browser. Provider and credentials live under Settings → Speech service (standalone).')),
-
-          h('div', { style: styles.statusBox },
-            h('div', { style: styles.statusLine },
-              h('span', { style: styles.fieldLabel }, t('语音服务', 'Speech service')),
-              h('span', { style: styles.text }, status === null
-                ? t('检查中…', 'Checking…')
-                : status.available
-                  ? t('可用', 'Available')
-                  : t('不可用', 'Unavailable')),
-            ),
-            status?.available && status.catalog
-              ? h('div', null,
-                h('div', { style: styles.statusLine },
-                  h('span', { style: styles.fieldLabel }, t('识别 / 合成', 'ASR / TTS')),
-                  h('span', { style: styles.text }, `${status.catalog.asrProvider ?? '—'} / ${status.catalog.ttsProvider ?? '—'}`),
-                ),
-                h('div', { style: styles.statusLine },
-                  h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
-                  h('span', { style: styles.text }, status.catalog.voice?.speaker ?? '—'),
-                ),
-                h('div', { style: styles.statusLine },
-                  h('span', { style: styles.fieldLabel }, t('合成采样率', 'Sample rate')),
-                  h('span', { style: styles.text }, `${status.catalog.sampleRate ?? '—'} Hz`),
-                ),
-              )
-              : status?.error ? h('div', { style: styles.error }, status.error) : null,
-          ),
+            t('语音服务、豆包凭据和通话参数都在这一页；通话参数保存在本机浏览器里。',
+              'Speech service, Doubao credentials and call preferences all live on this page; call preferences are stored in this browser.')),
+          h(ServiceSettings, { key: 'service' }),
+          h('h4', { style: { ...styles.h3, marginTop: 10 } }, t('通话参数', 'Call preferences')),
 
           field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
           field(t('会话名前缀', 'Session title prefix'), 'sessionTitle', { type: 'text' }),
@@ -3625,15 +3600,8 @@ window.__ModuleLoader__.load({
           name: 'settings.section',
           id: 'voice-global',
           order: 30,
-          label: () => t('语音频道', 'Voice channel'),
-        }, SettingsPage))
-        const ServicePage = makeServiceSettingsPage(ctx)
-        ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: 'voice-global-service',
-          order: 29,
           label: () => 'dsh-voice-global',
-        }, ServicePage))
+        }, SettingsPage))
       },
 
       // The browser bundle loader ignores unknown exports; the offline harness
