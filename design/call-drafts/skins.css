@@ -1,0 +1,16 @@
+/* Replaceable skins. A screen opts in with class="skin-paper" (or any future skin). */
+.skin-paper {
+  --paper-surface: #fcfaf5;
+  --paper-surface-2: #f4f0e8;
+  --paper-text: #1f2329;
+  --paper-muted: #666d78;
+  --paper-dim: #8a9099;
+  --paper-line: oklch(20% 0.02 70 / .11);
+  --paper-line-soft: oklch(20% 0.02 70 / .07);
+  --paper-blue: #2f5fe0;
+  --paper-blue-soft: oklch(55% 0.16 264 / .10);
+  --paper-green: #1f7a58;
+  --paper-red: #c93b42;
+  --paper-shadow: 0 2px 6px oklch(30% 0.02 70 / .07), 0 26px 52px -18px oklch(30% 0.03 70 / .26);
+  --paper-highlight: inset 0 1px 0 oklch(100% 0 0 / .8);
+}
