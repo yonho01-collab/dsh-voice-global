@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN" data-state="working">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="app">
+  <meta name="dsh-states" content="working:工作中, listening:在听, speaking:AI 说话, error:出错">
+  <title>通话窗口 · dsh-voice-global</title>
+  <link rel="stylesheet" href="tokens.css">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 50% 30%, oklch(100% 0 0 / .7), transparent 55%),
+        radial-gradient(circle at 18% 88%, oklch(80% 0.05 270 / .22), transparent 45%),
+        var(--color-bg);
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      display: grid;
+      place-items: center;
+    }
+    .board {
+      position: relative;
+      width: 390px;
+      height: 844px;
+      overflow: hidden;
+      background-image: radial-gradient(var(--color-line-subtle) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .board::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 50% 44%, oklch(100% 0 0 / .8), transparent 62%);
+      pointer-events: none;
+    }
+    .board-head {
+      position: absolute;
+      top: 36px;
+      left: 28px;
+      right: 28px;
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      z-index: 2;
+    }
+    .board-head h1 {
+      margin: 0;
+      font-size: var(--text-lg);
+      font-weight: 600;
+      letter-spacing: -.01em;
+      color: var(--color-text);
+    }
+    .board-head p {
+      margin: 4px 0 0;
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.5;
+    }
+    .board-head .size {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .stage {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      display: grid;
+      place-items: center;
+      padding-bottom: 90px;
+    }
+    .card {
+      position: relative;
+      width: 275px;
+      height: 495px;
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      color: var(--call-ink);
+      background:
+        radial-gradient(120% 80% at 12% -10%, oklch(60% 0.19 270 / .44), transparent 58%),
+        radial-gradient(120% 90% at 100% 108%, oklch(60% 0.14 180 / .3), transparent 55%),
+        linear-gradient(160deg, var(--call-navy-1) 0%, var(--call-navy-2) 46%, var(--call-navy-3) 100%);
+      box-shadow:
+        0 2px 6px oklch(20% 0.03 270 / .12),
+        0 28px 60px -10px oklch(20% 0.05 270 / .42),
+        var(--highlight);
+      display: flex;
+      flex-direction: column;
+    }
+    .grip { height: 24px; flex: none; display: grid; place-items: center; }
+    .grip i { width: 32px; height: 3px; border-radius: var(--radius-full); background: oklch(100% 0 0 / .24); }
+    .top {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 2px 13px 0;
+      font-size: 11px;
+      color: var(--call-muted);
+    }
+    .live {
+      width: 5px; height: 5px; border-radius: var(--radius-full);
+      background: var(--call-green);
+      box-shadow: 0 0 6px oklch(82% 0.16 160 / .8);
+      flex: none;
+    }
+    .top .enc { white-space: nowrap; }
+    .min {
+      margin-left: auto;
+      width: 44px; height: 44px;
+      margin-right: -10px;
+      border: 0; background: 0 0;
+      display: grid; place-items: center;
+    }
+    .min-dot {
+      width: 24px; height: 24px;
+      border-radius: var(--radius-full);
+      background: oklch(100% 0 0 / .08);
+      color: var(--call-muted);
+      font-size: 14px; line-height: 1;
+      display: grid; place-items: center;
+    }
+    .main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 7px 13px 0;
+    }
+    .wave-wrap {
+      position: relative;
+      flex: none;
+      width: 100%;
+      height: 80px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .wave-wrap::before {
+      content: "";
+      position: absolute;
+      width: 106px; height: 106px;
+      border-radius: var(--radius-full);
+      background: radial-gradient(circle, var(--call-accent-soft), transparent 68%);
+    }
+    .wave { position: relative; display: flex; align-items: center; justify-content: center; gap: 2px; height: 60px; width: 100%; }
+    .wave i {
+      width: 2px; border-radius: var(--radius-full);
+      background: oklch(90% 0.03 270 / .82);
+      animation: pulse 1.6s ease-in-out infinite alternate;
+    }
+    .wave i:nth-child(2n) { animation-delay: .2s; }
+    .wave i:nth-child(3n) { animation-delay: .45s; }
+    .wave i:nth-child(5n) { animation-delay: .7s; }
+    @keyframes pulse { from { opacity: .55; } to { opacity: 1; } }
+    .name {
+      margin-top: 2px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: .01em;
+    }
+    .status {
+      margin-top: 2px;
+      min-height: 15px;
+      max-width: 100%;
+      text-align: center;
+      line-height: 1.35;
+      font-size: 11px;
+      color: oklch(92% 0.02 270 / .82);
+    }
+    .detail {
+      margin-top: 1px;
+      min-height: 13px;
+      font-size: 10px;
+      line-height: 1.3;
+      color: var(--call-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .timer-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .timer-label { font-size: 10px; color: var(--call-dim); }
+    .timer {
+      font-size: 20px;
+      font-weight: 300;
+      letter-spacing: .06em;
+      font-variant-numeric: tabular-nums;
+      color: oklch(97% 0.01 270 / .95);
+    }
+    .transcript {
+      width: 100%;
+      flex: 1;
+      min-height: 0;
+      margin-top: 7px;
+      padding: 8px 10px;
+      overflow: hidden;
+      border: 1px solid var(--call-line);
+      border-radius: 13px;
+      background: var(--call-panel);
+      display: grid;
+      align-content: start;
+      gap: 5px;
+    }
+    .row { display: flex; gap: 6px; font-size: 12px; line-height: 1.5; color: oklch(93% 0.02 270 / .86); }
+    .who { flex: none; color: var(--call-dim); }
+    .row.ai .who { color: oklch(80% 0.12 160 / .85); }
+    .text { min-width: 0; word-break: break-word; }
+    .controls {
+      flex: none;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 26px;
+      padding: 8px 16px 12px;
+    }
+    .ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: 0 0; padding: 0; color: var(--call-muted); font: inherit; font-size: 10px; }
+    .bubble {
+      width: 44px; height: 44px;
+      border-radius: var(--radius-full);
+      display: grid; place-items: center;
+      background: oklch(100% 0 0 / .09);
+      border: 1px solid oklch(100% 0 0 / .06);
+    }
+    .ctl svg { width: 19px; height: 19px; color: oklch(96% 0.01 270 / .92); }
+    .hang {
+      width: 44px; height: 44px;
+      border: 0; border-radius: var(--radius-full);
+      display: grid; place-items: center;
+      background: linear-gradient(180deg, var(--call-red-light), var(--call-red));
+      box-shadow: 0 10px 22px oklch(58% 0.2 25 / .4);
+    }
+    .hang svg { width: 19px; height: 19px; }
+
+    /* States: the workbench switches html[data-state]. */
+    .when { display: none; }
+    [data-state="working"] .status .when-working,
+    [data-state="listening"] .status .when-listening,
+    [data-state="speaking"] .status .when-speaking,
+    [data-state="error"] .status .when-error { display: inline; }
+    [data-state="working"] .detail { display: block; }
+    [data-state="listening"] .detail,
+    [data-state="speaking"] .detail,
+    [data-state="error"] .detail { display: none; }
+    [data-state="working"] .wave i { background: oklch(72% 0.14 270 / .95); }
+    [data-state="listening"] .wave i { background: oklch(90% 0.03 270 / .5); }
+    [data-state="speaking"] .wave i { background: var(--call-green); }
+    [data-state="error"] .wave i { background: var(--call-red-light); opacity: .45; }
+    [data-state="error"] .status { color: oklch(78% 0.13 20); }
+
+    .foot {
+      position: absolute;
+      left: 28px;
+      right: 28px;
+      bottom: 30px;
+      z-index: 2;
+    }
+    .states {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .states a {
+      min-height: 44px;
+      padding: 0 14px;
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--color-line);
+      border-radius: var(--radius-full);
+      background: oklch(100% 0 0 / .6);
+      color: var(--color-muted);
+      font-size: var(--text-xs);
+      text-decoration: none;
+    }
+    .states a[data-active] {
+      background: var(--color-text);
+      border-color: var(--color-text);
+      color: var(--color-bg);
+    }
+    .foot p {
+      margin: 10px 0 0;
+      font-size: var(--text-xs);
+      line-height: 1.5;
+      color: var(--color-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="board">
+    <header class="board-head">
+      <div>
+        <h1>通话窗口</h1>
+        <p>dsh-voice-global · 当前实现</p>
+      </div>
+      <div class="size">275 × 495</div>
+    </header>
+
+    <div class="stage">
+      <article class="card" aria-label="语音通话窗口">
+        <div class="grip"><i></i></div>
+        <div class="top">
+          <span class="live"></span>
+          <span class="enc">已连接 · 加密通话</span>
+          <button class="min" type="button" aria-label="收起"><span class="min-dot">−</span></button>
+        </div>
+        <div class="main">
+          <div class="wave-wrap">
+            <div class="wave" aria-hidden="true">
+              <i style="height:10px"></i><i style="height:20px"></i><i style="height:34px"></i><i style="height:18px"></i>
+              <i style="height:44px"></i><i style="height:26px"></i><i style="height:14px"></i><i style="height:38px"></i>
+              <i style="height:52px"></i><i style="height:30px"></i><i style="height:20px"></i><i style="height:46px"></i>
+              <i style="height:34px"></i><i style="height:56px"></i><i style="height:28px"></i><i style="height:16px"></i>
+              <i style="height:40px"></i><i style="height:48px"></i><i style="height:22px"></i><i style="height:32px"></i>
+              <i style="height:18px"></i><i style="height:12px"></i><i style="height:26px"></i><i style="height:10px"></i>
+            </div>
+          </div>
+          <div class="name">语音频道</div>
+          <div class="status">
+            <span class="when when-working">正在分析请求</span>
+            <span class="when when-listening">在听 · 直接说话</span>
+            <span class="when when-speaking">AI 正在说话</span>
+            <span class="when when-error">麦克风没有授权</span>
+          </div>
+          <div class="detail">深度求索中，用时 32 秒…</div>
+          <div class="timer-row">
+            <span class="timer-label">通话时长</span>
+            <span class="timer">03:27</span>
+          </div>
+          <div class="transcript">
+            <div class="row"><span class="who">你</span><span class="text">预识别再提前一点，识别这一段还能压吗？</span></div>
+            <div class="row ai"><span class="who">AI</span><span class="text">可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。</span></div>
+          </div>
+        </div>
+        <div class="controls">
+          <button class="ctl" type="button">
+            <span class="bubble">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 3.5h6v10a3 3 0 0 1-6 0z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/>
+              </svg>
+            </span>
+            <span>静音</span>
+          </button>
+          <div class="ctl">
+            <button class="hang" type="button" aria-label="挂断"></button>
+            <span>挂断</span>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <footer class="foot">
+      <nav class="states" aria-label="状态">
+        <a href="?state=working" data-active>工作中</a>
+        <a href="?state=listening">在听</a>
+        <a href="?state=speaking">AI 说话</a>
+        <a href="?state=error">出错</a>
+      </nav>
+      <p>设计台可切换状态；改动会同步到插件的通话窗口。</p>
+    </footer>
+  </div>
+  <script>
+    // The links above keep the current state visible when the workbench switches it.
+    const state = new URLSearchParams(location.search).get('state')
+    if (state) document.documentElement.dataset.state = state
+    for (const link of document.querySelectorAll('.states a')) {
+      link.toggleAttribute('data-active', link.getAttribute('href') === `?state=${document.documentElement.dataset.state}`)
+    }
+  </script>
+</body>
+</html>
