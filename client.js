@@ -69,6 +69,15 @@ window.__ModuleLoader__.load({
       // earlier, which is most of the delay a listener notices. 0 waits for the
       // punctuation, the old behaviour.
       firstChunkChars: 14,
+      // While the end-of-speech timer is still running, recognition can already
+      // be asked to transcribe the audio captured so far. If speaking resumes
+      // the guess is thrown away; if it does not, the transcript is ready by the
+      // time the utterance closes. 0 disables the speculative request.
+      prefillSilenceMs: 250,
+      // A slow model gets a short spoken placeholder after this long. The clip
+      // is synthesized at call start and cached, so the filler itself adds no
+      // delay to first sound. 0 disables it.
+      fillerDelayMs: 1500,
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -133,6 +142,48 @@ window.__ModuleLoader__.load({
     const DEFAULT_MAX_TEXT = 600
     /** How much audio before the detected onset is kept, in milliseconds. */
     const PREROLL_MS = 320
+    /**
+     * Short synthesized phrases remembered across calls (fillers, greetings).
+     *
+     * A phone call repeats the same handful of placeholder lines; synthesizing
+     * them once at call start turns "say something while the model thinks" from
+     * a second of dead air into an instantly playable buffer.
+     */
+    const audioCache = new Map()
+    /** Longest text kept in the phrase cache; replies themselves are not cached. */
+    const CACHE_MAX_CHARS = 48
+    /** Upper bound on cached phrases so a long call cannot grow without limit. */
+    const CACHE_MAX_ENTRIES = 24
+    /**
+     * One AudioContext for the whole page. Creating one per call costs a device
+     * handshake and a resume before the first sound; reusing it makes a second
+     * call start audibly faster.
+     */
+    const audioRuntime = { context: null }
+
+    /**
+     * The page-wide AudioContext, created on first use.
+     * @returns {AudioContext} a running context.
+     */
+    function sharedAudioContext() {
+      if (audioRuntime.context === null || audioRuntime.context.state === 'closed') audioRuntime.context = new AudioContext()
+      if (audioRuntime.context.state === 'suspended') void audioRuntime.context.resume()
+      return audioRuntime.context
+    }
+
+    /**
+     * Remember one synthesized phrase for a later call.
+     * @param {string} key - voice and text identity.
+     * @param {object[]} chunks - audio chunks in playback order.
+     */
+    function rememberPhrase(key, chunks) {
+      if (chunks.length === 0) return
+      if (audioCache.has(key)) audioCache.delete(key)
+      audioCache.set(key, chunks)
+      while (audioCache.size > CACHE_MAX_ENTRIES) {
+        audioCache.delete(audioCache.keys().next().value)
+      }
+    }
 
     // ---------------------------------------------------------------- helpers
 
@@ -231,6 +282,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Join recorded capture frames into one base64 WAV.
+     * @param {Float32Array[]} frames - consecutive capture frames.
+     * @param {number} rate - capture sample rate in Hz.
+     * @returns {string} canonical base64 16 kHz WAV.
+     */
+    function wavOfFrames(frames, rate) {
+      let total = 0
+      for (const frame of frames) total += frame.length
+      const samples = new Float32Array(total)
+      let offset = 0
+      for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
+      return wavOf(samples, rate)
+    }
+
+    /**
      * Root-mean-square loudness of one analysis frame.
      * @param {Float32Array} frame - time-domain samples.
      * @returns {number} normalized loudness.
@@ -255,21 +321,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Split streamed text into speakable sentences, keeping the remainder.
-     * @param {string} buffer - accumulated text.
-     * @param {boolean} flush - whether to emit trailing text without a terminator.
-     * @param {number} maxChars - longest single synthesis request.
-     * @param {number} [eager] - cut the first piece at the first clause break
-     *   once it is at least this long; 0 waits for a full stop.
-     * @returns {{ sentences: string[], rest: string }} split result.
-     */
-    /**
-     * Strip what a voice reply should not read aloud: emoji, markdown emphasis,
-     * list markers, code fences and links, keeping the words.
-     * @param {string} text - raw reply text.
-     * @returns {string} speakable text.
-     */
-    /**
      * Stable identity for one event-window entry, used to fold each entry once.
      * @param {object} entry - window entry.
      * @returns {string} identity key.
@@ -282,6 +333,12 @@ window.__ModuleLoader__.load({
       return `e:${String(entry.event?.seq ?? entry.event?.type)}`
     }
 
+    /**
+     * Strip what a voice reply should not read aloud: emoji, markdown emphasis,
+     * list markers, code fences and links, keeping the words.
+     * @param {string} text - raw reply text.
+     * @returns {string} speakable text.
+     */
     function speakable(text) {
       return String(text ?? '')
         .replace(/```[\s\S]*?```/g, ' ')
@@ -295,6 +352,28 @@ window.__ModuleLoader__.load({
         .replace(/\n/g, '，')
     }
 
+    /**
+     * Turn one split piece into the exact text sent to synthesis.
+     *
+     * An eager cut lands on a clause mark, and reading a dangling comma or
+     * colon aloud makes the voice pause oddly, so trailing separators are
+     * dropped before the request.
+     * @param {string} text - one sentence or clause.
+     * @returns {string} speakable text, empty when nothing is left.
+     */
+    function speakableSentence(text) {
+      return speakable(text).replace(/[，,、：:；;\s]+$/u, '').trim()
+    }
+
+    /**
+     * Split streamed text into speakable sentences, keeping the remainder.
+     * @param {string} buffer - accumulated text.
+     * @param {boolean} flush - whether to emit trailing text without a terminator.
+     * @param {number} maxChars - longest single synthesis request.
+     * @param {number} [eager] - cut the first piece at the first clause break
+     *   once it is at least this long; 0 waits for a full stop.
+     * @returns {{ sentences: string[], rest: string }} split result.
+     */
     function splitSentences(buffer, flush, maxChars, eager = 0) {
       const sentences = []
       let rest = buffer
@@ -349,15 +428,14 @@ window.__ModuleLoader__.load({
         this.volume = volume
         this.context = null
         this.cursor = 0
-        this.sources = new Set()
+        this.sources = new Map()
+        /** Called once the last queued source ends, so the dock can settle. */
+        this.onIdle = null
       }
 
       /** @returns {AudioContext} a running context, created on first use. */
       contextOf() {
-        if (this.context === null || this.context.state === 'closed') {
-          this.context = new AudioContext()
-        }
-        if (this.context.state === 'suspended') void this.context.resume()
+        this.context = sharedAudioContext()
         return this.context
       }
 
@@ -378,11 +456,17 @@ window.__ModuleLoader__.load({
         gain.gain.value = this.volume
         source.connect(gain)
         gain.connect(context.destination)
-        const start = Math.max(context.currentTime + 0.06, this.cursor)
+        // The first chunk of a turn starts almost immediately; later chunks
+        // follow the previous one so the sentence has no seam.
+        const start = Math.max(context.currentTime + 0.02, this.cursor)
         source.start(start)
         this.cursor = start + buffer.duration
-        this.sources.add(source)
-        source.onended = () => { this.sources.delete(source) }
+        this.sources.set(source, { source, gain })
+        source.onended = () => {
+          this.sources.delete(source)
+          try { gain.disconnect() } catch { /* already detached */ }
+          if (this.sources.size === 0) this.onIdle?.()
+        }
       }
 
       /** @returns {boolean} whether audio is still queued or playing. */
@@ -390,19 +474,32 @@ window.__ModuleLoader__.load({
         return this.sources.size > 0
       }
 
+      /** @returns {number} seconds of audio still queued or playing. */
+      get remaining() {
+        if (this.context === null) return 0
+        return Math.max(0, this.cursor - this.context.currentTime)
+      }
+
       /** Drop everything queued, for barge-in or hang-up. */
       stop() {
-        for (const source of this.sources) {
-          try { source.stop() } catch { /* already ended */ }
+        // A hard cut pops; a 25 ms ramp sounds like a person stopping to listen.
+        const now = this.context?.currentTime ?? 0
+        for (const { source, gain } of this.sources.values()) {
+          try {
+            gain.gain.cancelScheduledValues(now)
+            gain.gain.setValueAtTime(gain.gain.value, now)
+            gain.gain.linearRampToValueAtTime(0, now + 0.025)
+            source.stop(now + 0.03)
+          } catch { /* already ended */ }
         }
         this.sources.clear()
         this.cursor = 0
       }
 
-      /** Release the audio context. */
+      /** Release playback resources; the page-wide context stays warm. */
       dispose() {
         this.stop()
-        if (this.context !== null && this.context.state !== 'closed') void this.context.close()
+        this.onIdle = null
         this.context = null
       }
     }
@@ -436,7 +533,6 @@ window.__ModuleLoader__.load({
         this.analyser = null
         this.catalog = null
         this.speaker = null
-        this.speechTail = Promise.resolve()
         this.closePresence()
         this.awaiting = false
         this.interrupted = false
@@ -458,6 +554,22 @@ window.__ModuleLoader__.load({
         this.interrupted = false
         /** Incremented whenever queued speech must be abandoned. */
         this.speakGeneration = 0
+        /** Queued synthesis jobs, already started in parallel, played in order. */
+        this.jobs = []
+        /** Whether the ordered playback loop is running. */
+        this.playerRunning = false
+        /** Set while the abandoned answer must stay silent after a barge-in. */
+        this.muted = false
+        /** Provisional transcript started while the endpoint timer still runs. */
+        this.speculation = null
+        /** Speculative requests already spent on the current utterance. */
+        this.speculationCount = 0
+        /** In-flight session open, shared by call start and the first utterance. */
+        this.sessionPromise = null
+        /** Millisecond marks of the last turn, used for the latency readout. */
+        this.turnMarks = null
+        /** First-audio delay of the last turn in milliseconds. */
+        this.firstResponseMs = 0
         /** Pending-answer counter and its interval. */
         this.waitTimer = null
         /** Fallback utterance for a slow model. */
@@ -573,45 +685,93 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Open the speech connection before the first sentence needs it.
-       *
-       * The first synthesis of a call pays for transport setup; a throwaway
-       * request during the greeting hides that from the user.
+       * Identity of the current voice selection, so cached audio is never read
+       * back in a voice the user switched away from.
+       * @returns {string} cache namespace.
        */
-      warmSpeech() {
+      voiceKey() {
+        const catalog = this.catalog ?? {}
+        return JSON.stringify([catalog.ttsProvider ?? '', catalog.sampleRate ?? 0, this.voicePreference()])
+      }
+
+      /**
+       * Cache key for one short phrase.
+       * @param {string} text - speakable text.
+       * @returns {string} cache key.
+       */
+      phraseKey(text) {
+        return `${this.voiceKey()}|${text}`
+      }
+
+      /**
+       * Build one synthesis request for the current voice selection.
+       * @param {string} text - speakable text.
+       * @returns {object} synthesis request.
+       */
+      synthesisRequest(text) {
+        const request = { text }
+        const voice = this.voicePreference()
+        if (voice !== null) request.voice = voice
+        return request
+      }
+
+      /**
+       * Synthesize a short phrase into the shared cache.
+       *
+       * Runs at call start, before the user has said anything, so the first
+       * filler or greeting is already on hand and the synthesis connection is
+       * warm. Best effort: a failure only means the later request pays setup.
+       * @param {string} text - phrase to prepare.
+       * @returns {Promise<void>} resolves when the phrase is cached or skipped.
+       */
+      async primePhrase(text) {
         const speech = this.speech()
         if (speech === null) return
+        const key = this.phraseKey(text)
+        if (audioCache.has(key)) return
+        const controller = new AbortController()
+        // A provider stream that never ends must not keep priming forever.
+        const timeout = setTimeout(() => controller.abort(), 15000)
+        const chunks = []
         try {
-          const handle = speech.synthesize({ text: '嗯' }, new AbortController().signal)
-          void (async () => {
-            try {
-              const stream = unwrap(handle)
-              for await (const _ of stream) { /* drain and discard */ }
-              trace('speech:warm')
-            } catch {
-              // Warming is best effort.
-            }
-          })()
+          const stream = unwrap(speech.synthesize(this.synthesisRequest(text), controller.signal))
+          for await (const chunk of stream) {
+            if (chunk?.audio) chunks.push(chunk)
+          }
+          if (chunks.length > 0) {
+            rememberPhrase(key, chunks)
+            trace('speech:primed')
+          }
         } catch {
-          // Warming is best effort.
+          // Priming is best effort.
+        } finally {
+          clearTimeout(timeout)
         }
+      }
+
+      /** The short spoken placeholders a call can need before the answer. */
+      fillerText() {
+        return t('嗯，我看一下。', 'Mm, let me look.')
       }
 
       /**
        * Say something if the model is slow.
        *
        * A phone call cannot go silent for five seconds; a short filler keeps the
-       * conversation alive and tells the user the turn was accepted.
+       * conversation alive and tells the user the turn was accepted. The phrase
+       * was synthesized at call start, so it starts without another round trip.
        */
       armFiller() {
         this.clearFiller()
-        const startedAt = Date.now()
+        const settings = this.settings ?? loadSettings()
+        const delay = Number(settings.fillerDelayMs ?? 1500)
+        if (!(delay > 0)) return
         this.fillerTimer = setTimeout(() => {
           this.fillerTimer = null
-          if (!this.awaiting || this.replyText !== '' || Date.now() - startedAt < 1500) return
+          if (!this.awaiting || this.replyText !== '' || this.muted) return
           trace('filler:sent')
-          void this.speak(t('嗯，我看一下。', 'Mm, let me look.'))
-        }, 2200)
+          void this.speak(this.fillerText(), 'filler')
+        }, delay)
       }
 
       /** Cancel the pending filler; the real answer arrived first. */
@@ -634,15 +794,14 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * A short tick the moment the utterance is sent.
+       * A short tick the moment the utterance is closed.
        *
        * Silence after speaking is what makes a call feel dead; a 40 ms blip
-       * confirms the turn was accepted without waiting for the model.
+       * confirms the utterance was captured before recognition has answered.
        */
       playTick() {
         try {
-          const context = this.speaker?.context ?? this.tickContext ?? new AudioContext()
-          this.tickContext = context
+          const context = this.speaker?.contextOf() ?? sharedAudioContext()
           const oscillator = context.createOscillator()
           const gain = context.createGain()
           oscillator.frequency.value = 880
@@ -720,8 +879,15 @@ window.__ModuleLoader__.load({
       /** Abandon whatever is queued or still streaming to the speaker. */
       cutSpeech() {
         this.speakGeneration += 1
+        const jobs = this.jobs
+        this.jobs = []
+        for (const job of jobs) {
+          job.done = true
+          try { job.controller.abort() } catch { /* stream already gone */ }
+          this.wakeJob(job)
+          job.resolve?.()
+        }
         this.speaker?.stop()
-        this.speechTail = Promise.resolve()
       }
 
       /** Run the call timer and publish elapsed seconds once per tick. */
@@ -741,16 +907,55 @@ window.__ModuleLoader__.load({
         if (this.durationTimer !== null) { clearInterval(this.durationTimer); this.durationTimer = null }
       }
 
-      /** Start a call: open the session, then the microphone. */
+      /**
+       * Start a call.
+       *
+       * The microphone is opened first and alone: that is the leg the user
+       * waits on before they can say anything. The speech catalog and the
+       * dedicated session are independent, so they run in the background and
+       * the dock switches to `listening` the moment the microphone is live.
+       * A slow session therefore costs nothing to the first sentence.
+       */
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
-        this.update({ phase: 'starting', error: null, userText: '', assistantText: '' })
-        let stage = 'speech'
+        this.settings = loadSettings()
+        this.speaker = new Speaker(Number(this.settings.volume) || 1)
+        this.speaker.onIdle = () => this.settlePlayback()
+        this.update({
+          phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
+          stage: '', waitedMs: 0, firstResponseMs: 0, latency: null,
+        })
+        // Microphone first: permission can take a second on its own.
         try {
-          // The speech namespace is mounted by another client plugin, which can
-          // land a moment after this one. Waiting a few seconds turns a hard
-          // failure into a short pause when the user clicks immediately.
-          const speech = this.speech() ?? await this.waitForSpeech()
+          if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+            throw new Error(t('这个界面拿不到麦克风：请用桌面端或 HTTPS 打开', 'Microphone unavailable: use the desktop app or an HTTPS origin'))
+          }
+          await this.openMicrophone()
+        } catch (error) {
+          const name = error instanceof Error ? error.name : ''
+          const friendly = name === 'NotAllowedError'
+            ? new Error(t(
+              '麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试',
+              'Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry',
+            ))
+            : name === 'NotFoundError' || name === 'OverconstrainedError'
+              ? new Error(t(
+                '没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认',
+                'No microphone found: check the device, or pick System default under Settings → Voice channel',
+              ))
+              : error
+          this.report('microphone', friendly)
+          // A microphone failure must not tear down a session we already hold:
+          // keeping it lets the next attempt skip session creation.
+          await this.stop(true, this.binding !== null)
+          return
+        }
+        this.startCallClock()
+        this.update({ phase: 'listening' })
+
+        // Recognition/synthesis and the session open behind a live microphone.
+        const speechLeg = (async () => {
+          const speech = this.speech() ?? await this.waitForSpeech(3000)
           if (speech === null) {
             // Report what the client can actually see: without this the card
             // cannot distinguish a slow mount from a plugin that never mounted.
@@ -759,43 +964,28 @@ window.__ModuleLoader__.load({
               `No speech plugin is mounted (mounted: ${this.remoteSummary()})`,
             ))
           }
-          if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-            throw new Error(t('这个界面拿不到麦克风：请用桌面端或 HTTPS 打开', 'Microphone unavailable: use the desktop app or an HTTPS origin'))
-          }
-          stage = 'catalog'
           this.catalog = unwrap(await speech.catalog(new AbortController().signal))
-          this.settings = loadSettings()
-          this.speaker = new Speaker(Number(this.settings.volume) || 1)
-          stage = 'session'
-          await this.openSession()
-          stage = 'microphone'
-          try {
-            await this.openMicrophone()
-          } catch (error) {
-            const name = error instanceof Error ? error.name : ''
-            if (name === 'NotAllowedError') {
-              throw new Error(t(
-                '麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试',
-                'Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry',
-              ))
-            }
-            if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-              throw new Error(t(
-                '没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认',
-                'No microphone found: check the device, or pick System default under Settings → Voice channel',
-              ))
-            }
-            throw error
-          }
-          this.startCallClock()
-          this.update({ phase: 'listening' })
+          return speech
+        })()
+        const sessionLeg = this.openSessionOnce()
+        // The session leg is awaited below; mark it handled in the meantime so
+        // a fast failure is not reported as an unhandled rejection.
+        sessionLeg.catch(() => {})
+
+        try {
+          await speechLeg
         } catch (error) {
-          this.report(stage, error)
-          // A microphone failure must not tear down the session we just opened:
-          // keeping it lets the next attempt skip session creation, which is
-          // what previously left a trail of blank Sessions.
-          const keepSession = stage === 'microphone' && this.binding !== null
-          await this.stop(true, keepSession)
+          this.report('speech', error)
+          await this.stop(true, false)
+          return
+        }
+        // Warm the cached filler while the user says their first sentence.
+        void this.primePhrase(this.fillerText())
+        try {
+          await sessionLeg
+        } catch (error) {
+          this.report('session', error)
+          await this.stop(true, false)
         }
       }
 
@@ -818,6 +1008,9 @@ window.__ModuleLoader__.load({
         this.recording = false
         this.utterance = []
         this.preroll = []
+        this.dropSpeculation('stop')
+        this.cutSpeech()
+        this.muted = false
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
@@ -839,10 +1032,12 @@ window.__ModuleLoader__.load({
           if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
           if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
           this.binding = null
+          this.sessionPromise = null
         }
         this.awaiting = false
         this.replyText = ''
         this.pending = ''
+        this.speculation = null
         if (keepState) return
         this.update({ phase: 'idle', level: 0, error: null })
       }
@@ -912,6 +1107,24 @@ window.__ModuleLoader__.load({
         this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
       }
 
+      /**
+       * Open the dedicated session once per call.
+       *
+       * Call start runs this while the microphone is still being granted; the
+       * first utterance awaits the same promise instead of racing a second
+       * `openSession`, which used to create duplicate sessions under load.
+       * @returns {Promise<void>} resolves once the binding is usable.
+       */
+      openSessionOnce() {
+        if (this.sessionPromise === null) {
+          this.sessionPromise = this.openSession().catch(error => {
+            this.sessionPromise = null
+            throw error
+          })
+        }
+        return this.sessionPromise
+      }
+
       /** Open the microphone and start the utterance state machine. */
       async openMicrophone() {
         const settings = this.settings ?? loadSettings()
@@ -970,8 +1183,18 @@ window.__ModuleLoader__.load({
         if (this.recording) {
           this.utterance.push(new Float32Array(frame))
           this.elapsedMs += frameMs
-          if (loud) this.silentMs = 0
-          else this.silentMs += frameMs
+          if (loud) {
+            this.silentMs = 0
+            // Speech resumed after a provisional request: the transcript it is
+            // working on ends mid-sentence and must never be submitted.
+            if (level > threshold * 0.5) this.dropSpeculation('resumed')
+          } else {
+            this.silentMs += frameMs
+            // While the endpoint timer still runs, recognition can already work
+            // on the audio captured so far. The result is only used if silence
+            // lasts to the endpoint, so the guess is free when it is right.
+            this.maybeSpeculate(settings)
+          }
           if (this.elapsedMs >= maxUtteranceMs || this.silentMs >= silenceMs) {
             trace(`utterance:end ${Math.round(this.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(this.silentMs)})`)
             this.finishUtterance()
@@ -1000,6 +1223,10 @@ window.__ModuleLoader__.load({
           // Real barge-in: drop the queued voice and steer the running turn.
           this.cutSpeech()
           this.interrupted = true
+          // The answer that was already streaming belongs to the abandoned
+          // turn; keep it on screen but never let its remaining sentences play
+          // over the user's new question.
+          this.muted = true
           this.update({ phase: 'listening' })
         }
         this.beginUtterance()
@@ -1008,25 +1235,108 @@ window.__ModuleLoader__.load({
       /** Promote the pre-roll buffer into a fresh utterance. */
       beginUtterance() {
         this.recording = true
+        this.dropSpeculation('new-utterance')
+        this.speculationCount = 0
         this.update({ recording: true })
         this.utterance = this.preroll.slice()
         this.preroll = []
         this.silentMs = 0
         this.voicedMs = 0
         this.elapsedMs = 0
+        this.turnMarks = null
         this.update({ phase: 'listening' })
+      }
+
+      /**
+       * Ask recognition about the audio captured so far, without closing the
+       * utterance.
+       *
+       * A natural pause usually lasts longer than the endpoint timer, so the
+       * request can run during that wait; when the pause does become the end of
+       * the utterance the transcript is already on its way. One proviso: the
+       * request only covers audio up to the start of this silence gap, which is
+       * exactly the speech that matters at an endpoint.
+       * @param {object} settings - current call settings.
+       */
+      maybeSpeculate(settings) {
+        const prefill = Number(settings.prefillSilenceMs ?? 250)
+        if (!(prefill > 0)) return
+        if (this.speculation !== null) return
+        if (this.speculationCount >= 2) return
+        if (this.silentMs < prefill) return
+        // Too short to be a sentence: the round trip would mostly be wasted.
+        const voiced = this.elapsedMs - this.silentMs
+        if (voiced < 320) return
+        if (this.utterance.length === 0) return
+        const speech = this.speech()
+        if (speech === null) return
+        const controller = new AbortController()
+        // Snapshot the frames: capture keeps appending to the live array.
+        const frames = this.utterance.slice()
+        const startedAt = Date.now()
+        const promise = (async () => {
+          try {
+            const result = unwrap(await speech.transcribe({ wavBase64: wavOfFrames(frames, this.deviceRate || 48000) }, controller.signal))
+            const text = String(result?.text ?? '').trim()
+            trace(`asr:speculated ${Date.now() - startedAt}ms ${text ? 'hit' : 'empty'}`)
+            return text
+          } catch {
+            return ''
+          }
+        })()
+        this.speculation = { controller, promise, startedAt }
+        this.speculationCount += 1
+        trace(`asr:speculate ${Math.round(voiced)}ms`)
+      }
+
+      /**
+       * Invalidate the provisional transcript, cancelling its request.
+       * @param {string} reason - why it was dropped, for the trace.
+       */
+      dropSpeculation(reason) {
+        const speculation = this.speculation
+        if (speculation === null) return
+        this.speculation = null
+        try { speculation.controller.abort() } catch { /* already settled */ }
+        trace(`asr:speculation-drop ${reason}`)
+      }
+
+      /**
+       * Record the moment the answer's first audio is scheduled.
+       *
+       * Numbers are kept per turn so the dock can show where the delay went
+       * instead of only how long it felt.
+       */
+      markFirstAudio() {
+        const marks = this.turnMarks
+        if (marks === null || marks.audioAt !== undefined) return
+        marks.audioAt = Date.now()
+        const total = marks.audioAt - marks.endAt
+        this.firstResponseMs = total
+        const latency = {
+          total,
+          asr: marks.asrAt !== undefined ? Math.max(0, marks.asrAt - marks.endAt) : null,
+          model: marks.promptAt !== undefined && marks.deltaAt !== undefined
+            ? Math.max(0, marks.deltaAt - marks.promptAt)
+            : null,
+          tts: marks.deltaAt !== undefined ? Math.max(0, marks.audioAt - marks.deltaAt) : null,
+        }
+        trace(`latency:first-audio ${total}ms (asr ${latency.asr ?? '—'} / model ${latency.model ?? '—'} / tts ${latency.tts ?? '—'})`)
+        this.update({ firstResponseMs: total, latency })
       }
 
       /** Watch the playback queue until it empties, then publish `listening`. */
       scheduleSettle() {
         if (this.settleTimer !== null) return
+        // `Speaker.onIdle` settles the moment the last source ends; this slower
+        // poll only covers a dropped end event, so it never delays the state.
         this.settleTimer = setInterval(() => {
           this.settlePlayback()
           if (this.state.phase !== 'speaking' || this.speaker === null) {
             clearInterval(this.settleTimer)
             this.settleTimer = null
           }
-        }, 250)
+        }, 400)
       }
 
       /**
@@ -1049,29 +1359,42 @@ window.__ModuleLoader__.load({
         const frames = this.utterance
         this.utterance = []
         if (frames.length === 0) return
-        let total = 0
-        for (const frame of frames) total += frame.length
         const rate = this.deviceRate || 48000
-        const samples = new Float32Array(total)
-        let offset = 0
-        for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
-        void this.recognize(wavOf(samples, rate))
+        // The provisional request, if any, already covers exactly the speech in
+        // this recording; its trailing silence adds nothing to recognize.
+        const speculative = this.speculation
+        this.speculation = null
+        this.turnMarks = { endAt: Date.now() }
+        // A blip at the endpoint says "captured" while recognition runs, without
+        // waiting for the transcript before any feedback exists.
+        this.playTick()
+        void this.recognize(wavOfFrames(frames, rate), speculative)
       }
 
       /**
        * Transcribe one utterance and submit it to the voice session.
        * @param {string} wavBase64 - canonical base64 16 kHz WAV.
+       * @param {{ promise: Promise<string> } | null} speculative - provisional
+       *   transcript started during the endpoint wait, when one exists.
        */
-      /**
-       * Transcribe one utterance and submit it to the voice session.
-       * @param {string} wavBase64 - canonical base64 16 kHz WAV.
-       */
-      async recognize(wavBase64) {
+      async recognize(wavBase64, speculative = null) {
         const speech = this.speech()
-        if (speech === null) return
+        if (speech === null) {
+          this.update({ phase: 'listening' })
+          return
+        }
         if (this.binding === null) {
-          await this.openSession()
-          if (this.binding === null) return
+          try {
+            await this.openSessionOnce()
+          } catch (error) {
+            this.report('session', error)
+            this.update({ phase: 'listening' })
+            return
+          }
+          if (this.binding === null) {
+            this.update({ phase: 'listening' })
+            return
+          }
         }
         // Recognition starts immediately; only submitting the prompt has to
         // wait for the previous turn, otherwise every utterance pays for the
@@ -1080,37 +1403,59 @@ window.__ModuleLoader__.load({
         // running is the difference between "it heard me" and "is it stuck?".
         this.update({ phase: 'thinking', stage: 'transcribing', sentAt: 0, waitedMs: 0 })
         this.startWaitClock()
+        const marks = this.turnMarks ?? (this.turnMarks = { endAt: Date.now() })
         try {
-          const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
-          const text = String(result?.text ?? '').trim()
+          let text = ''
+          if (speculative !== null) {
+            // Started while the endpoint timer was still counting down; at this
+            // point it has had the whole silence window as a head start.
+            text = await speculative.promise
+          }
+          if (text === '') {
+            marks.asrStart = Date.now()
+            const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
+            text = String(result?.text ?? '').trim()
+          }
+          marks.asrAt = Date.now()
           if (text === '') {
             this.update({ phase: 'listening' })
             return
           }
           this.update({ userText: text, assistantText: '' })
+          // Speech arriving while the previous answer is still streaming must
+          // not seed a second turn: the old reply would land in the new one.
+          // Let the old turn settle first; while it does, `muted` keeps the old
+          // tail from being spoken and its text still belongs to the old turn.
+          let turnWait = null
+          const turnTimeout = new Promise(resolve => { turnWait = setTimeout(resolve, 8000) })
+          await Promise.race([this.turnTail, turnTimeout])
+          if (turnWait !== null) clearTimeout(turnWait)
+          this.closeTurn()
           this.awaiting = true
+          this.muted = false
           this.replyText = ''
           this.pending = ''
           this.seenEntries = new Set()
           this.spokenSentences = 0
           this.spokenOverflow = false
           this.update({ truncated: false })
-          // Speech arriving while the previous answer is still streaming must
-          // not seed a second turn: the old reply would land in the new one.
-          await this.turnTail
           this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
           this.turnOpen = true
           const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
           this.interrupted = false
+          marks.promptAt = Date.now()
           trace(`prompt:${mode}`)
           this.update({ stage: 'sent', sentAt: Date.now() })
-          this.playTick()
           this.armFiller()
           await this.binding.session.prompt([{ type: 'text', text }], mode)
           this.armWatchdog()
         } catch (error) {
           this.awaiting = false
           this.turnOpen = false
+          this.clearFiller()
+          // A failed submission must not leave the next utterance waiting on a
+          // turn that will never settle.
+          this.closeTurn()
           this.update({ phase: 'listening', error: error instanceof Error ? error.message : String(error) })
         }
       }
@@ -1203,6 +1548,9 @@ window.__ModuleLoader__.load({
       appendReply(text, flush) {
         if (String(text).trim() !== '') this.clearFiller()
         if (!text) return
+        if (this.turnMarks !== null && this.turnMarks.deltaAt === undefined) {
+          this.turnMarks.deltaAt = Date.now()
+        }
         this.replyText += text
         this.pending += text
         this.update({ assistantText: this.replyText })
@@ -1220,8 +1568,11 @@ window.__ModuleLoader__.load({
         this.pending = rest
         const budget = Number(settings.maxSpokenSentences ?? 3)
         for (const sentence of sentences) {
-          const clean = speakable(sentence).replace(/[，,]+$/, '').trim()
+          const clean = speakableSentence(sentence)
           if (clean === '') continue
+          // A barge-in abandoned this answer: the text stays on screen but its
+          // remaining sentences must not be voiced.
+          if (this.muted) continue
           // A phone call should not read an essay aloud: once the spoken budget
           // is spent the rest stays visible in the panel but is not spoken.
           if (this.spokenSentences >= budget) {
@@ -1232,7 +1583,7 @@ window.__ModuleLoader__.load({
             continue
           }
           this.spokenSentences += 1
-          void this.speak(clean)
+          void this.speak(clean, 'answer')
         }
       }
 
@@ -1246,42 +1597,173 @@ window.__ModuleLoader__.load({
 
       /**
        * Queue one sentence for synthesis and playback.
+       *
+       * Synthesis requests start immediately, up to two sentences ahead of
+       * playback, while playback itself stays strictly ordered. A two-sentence
+       * answer therefore no longer pays for the second request only after the
+       * first has finished streaming. Short canonical phrases are served from
+       * the cache filled at call start.
        * @param {string} text - sentence to speak.
+       * @param {'answer'|'filler'} [kind] - answer audio updates the latency
+       *   readout; filler audio does not.
+       * @returns {Promise<void>} resolves when this sentence played or was cut.
        */
-      async speak(text) {
-        const speech = this.speech()
-        if (speech === null || this.speaker === null) return
+      speak(text, kind = 'answer') {
         const trimmed = text.trim()
-        if (trimmed === '') return
-        // A stream method returns a stream handle, not a plain async iterable:
-        // unwrap a Remote result envelope before consuming the audio chunks.
-        const request = { text: trimmed }
-        const voice = this.voicePreference()
-        if (voice !== null) request.voice = voice
-        const handle = speech.synthesize(request, new AbortController().signal)
+        if (trimmed === '' || this.speaker === null) return Promise.resolve()
+        const key = this.phraseKey(trimmed)
+        const job = {
+          text: trimmed,
+          kind,
+          key,
+          cacheable: trimmed.length <= CACHE_MAX_CHARS,
+          generation: this.speakGeneration,
+          controller: new AbortController(),
+          chunks: [],
+          done: false,
+          failure: null,
+          producerStarted: false,
+          waiters: [],
+        }
+        job.promise = new Promise(resolve => { job.resolve = resolve })
+        this.jobs.push(job)
+        const cached = audioCache.get(key)
+        if (cached !== undefined) {
+          job.chunks = cached.slice()
+          job.done = true
+          trace('speech:cache-hit')
+        }
+        this.pumpSpeech()
+        return job.promise
+      }
+
+      /**
+       * Wake whoever waits on one job: the player, or the producer idle slot.
+       * @param {object} job - queued sentence.
+       */
+      wakeJob(job) {
+        const waiters = job.waiters
+        job.waiters = []
+        for (const resolve of waiters) resolve()
+      }
+
+      /**
+       * Wait for the next chunk of one job or for its completion.
+       * @param {object} job - queued sentence.
+       * @param {number} consumed - chunks of this job already played.
+       * @returns {Promise<void>} resolved when more audio or completion is known.
+       */
+      nextChunk(job, consumed) {
+        if (job.chunks.length > consumed || job.done) return Promise.resolve()
+        return new Promise(resolve => job.waiters.push(resolve))
+      }
+
+      /** Start synthesis for the jobs close enough to playback to matter. */
+      pumpSpeech() {
+        for (let index = 0; index < this.jobs.length && index < 2; index += 1) {
+          this.startJob(this.jobs[index])
+        }
+        if (this.playerRunning) return
+        this.playerRunning = true
+        void this.playJobs()
+      }
+
+      /**
+       * Start the synthesis request for one job.
+       * @param {object} job - queued sentence.
+       */
+      startJob(job) {
+        if (job.producerStarted || job.done || this.speaker === null) return
+        job.producerStarted = true
+        const speech = this.speech()
+        if (speech === null) {
+          job.failure = new Error('no speech service')
+          job.done = true
+          this.wakeJob(job)
+          return
+        }
+        let stream
         try {
-          const stream = unwrap(handle)
-          const generation = this.speakGeneration
-          this.speechTail = this.speechTail.then(async () => {
-            // A barge-in bumps the generation; anything in flight for the old
-            // one must not keep appending, or the cut answer resumes speaking.
-            if (this.speaker === null || generation !== this.speakGeneration) return
-            this.playbackGuardUntil = Date.now() + 350
-            this.update({ phase: 'speaking' })
-            for await (const chunk of stream) {
-              if (generation !== this.speakGeneration) break
-              if (!chunk?.audio) continue
-              this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
-              this.scheduleSettle()
-            }
-          }).catch(error => {
-            trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
-          }).finally(() => {
-            if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
-          })
-          await this.speechTail
+          // A stream method returns a stream handle, not a plain async iterable:
+          // unwrap a Remote result envelope before consuming the audio chunks.
+          stream = unwrap(speech.synthesize(this.synthesisRequest(job.text), job.controller.signal))
         } catch (error) {
+          job.failure = error
+          job.done = true
+          this.wakeJob(job)
           trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`)
+          return
+        }
+        void (async () => {
+          try {
+            for await (const chunk of stream) {
+              if (job.generation !== this.speakGeneration || job.controller.signal.aborted) break
+              if (!chunk?.audio) continue
+              job.chunks.push(chunk)
+              this.wakeJob(job)
+            }
+          } catch (error) {
+            if (job.generation === this.speakGeneration) {
+              job.failure = error
+              trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
+            }
+          } finally {
+            job.done = true
+            // Only complete phrases enter the cache; a cancelled attempt must
+            // not become the next turn's audio.
+            if (job.failure === null && job.cacheable && job.chunks.length > 0 && !job.controller.signal.aborted) {
+              rememberPhrase(job.key, job.chunks)
+            }
+            this.wakeJob(job)
+            // Starting the next request here overlaps its first audio with the
+            // tail of the sentence already playing.
+            this.pumpSpeech()
+          }
+        })()
+      }
+
+      /** Play queued jobs in submit order while their producers run in parallel. */
+      async playJobs() {
+        try {
+          while (this.jobs.length > 0) {
+            const job = this.jobs[0]
+            if (job.generation !== this.speakGeneration || this.speaker === null) {
+              this.jobs.shift()
+              continue
+            }
+            this.startJob(job)
+            this.update({ phase: 'speaking' })
+            let index = 0
+            try {
+              while (job.generation === this.speakGeneration && this.speaker !== null) {
+                if (index < job.chunks.length) {
+                  const chunk = job.chunks[index]
+                  index += 1
+                  this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
+                  // The echo canceller needs a moment to converge after our own
+                  // audio starts; frames inside this window never barge in.
+                  if (index === 1) this.playbackGuardUntil = Date.now() + 150
+                  if (job.kind === 'answer') this.markFirstAudio()
+                  this.scheduleSettle()
+                  continue
+                }
+                if (job.done) break
+                await this.nextChunk(job, index)
+              }
+            } finally {
+              // A barge-in clears the queue; only remove this job when the queue
+              // still starts with it, or a fresh turn would lose its first job.
+              if (this.jobs[0] === job) this.jobs.shift()
+              if (!job.done) {
+                try { job.controller.abort() } catch { /* already gone */ }
+              }
+              job.resolve?.()
+            }
+            this.pumpSpeech()
+          }
+        } finally {
+          this.playerRunning = false
+          if (!this.awaiting && !this.speaker?.playing) this.update({ phase: 'listening' })
         }
       }
 
@@ -1637,6 +2119,13 @@ window.__ModuleLoader__.load({
 
       let sheetOpen = false
       let built = ''
+      /**
+       * Last painted values. The channel publishes on every audio level frame
+       * and on a 200 ms wait clock; rebuilding the dock DOM each time is pure
+       * main-thread jank during the exact window that must stay smooth. Only
+       * the parts that actually changed are touched.
+       */
+      const paint = { label: '', hint: '', timer: '', tone: '', transcript: '', sheet: '', level: -1, active: null }
 
       const ICON_UP = 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z'
       /** @returns {SVGElement} the handset glyph. */
@@ -1732,6 +2221,14 @@ window.__ModuleLoader__.load({
             card.appendChild(sheet)
             mount.appendChild(card)
             mount.__ui = { label, timer, bars, hint, transcript, sheet, dot }
+            paint.label = ''
+            paint.hint = ''
+            paint.timer = ''
+            paint.tone = ''
+            paint.transcript = ''
+            paint.sheet = ''
+            paint.level = -1
+            paint.active = null
           }
         }
 
@@ -1739,63 +2236,106 @@ window.__ModuleLoader__.load({
         const ui = mount.__ui
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
-        ui.label.textContent = state.stage === 'transcribing'
+        const label = state.stage === 'transcribing'
           ? t('识别中', 'Transcribing')
           : state.stage === 'sent' ? t('等待回答', 'Waiting') : statusLabel(state)
+        if (paint.label !== label) {
+          ui.label.textContent = label
+          paint.label = label
+        }
         const tone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
-        ui.dot.style.background = tone
-        ui.dot.style.boxShadow = `0 0 0 4px ${tone}26`
-        ui.timer.textContent = clock(state.duration)
+        if (paint.tone !== tone) {
+          ui.dot.style.background = tone
+          ui.dot.style.boxShadow = `0 0 0 4px ${tone}26`
+          paint.tone = tone
+        }
+        const timer = clock(state.duration)
+        if (paint.timer !== timer) {
+          ui.timer.textContent = timer
+          paint.timer = timer
+        }
         const level = state.recording || listening || speaking ? Math.min(1, state.level || 0) : 0
-        for (const bar of ui.bars) {
-          const scale = Number(bar.dataset.scale)
-          bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 1.35)) * 26)}px`
-          bar.style.opacity = state.recording || speaking ? '1' : '0.4'
+        const active = state.recording || speaking
+        if (paint.level !== level || paint.active !== active) {
+          for (const bar of ui.bars) {
+            const scale = Number(bar.dataset.scale)
+            bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 1.35)) * 26)}px`
+            bar.style.opacity = active ? '1' : '0.4'
+          }
+          paint.level = level
+          paint.active = active
         }
         const waited = Math.max(0, Math.round((state.waitedMs || 0) / 100) / 10)
-        ui.hint.textContent = state.recording
+        // The last turn's time-to-first-audio is the one number the user can act
+        // on: it says whether to tune the endpoint or the spoken-sentence budget.
+        const lastAudio = Number(state.firstResponseMs || 0)
+        const latencySuffix = lastAudio > 0
+          ? t(` · 首响 ${(lastAudio / 1000).toFixed(1)}s`, ` · first audio ${(lastAudio / 1000).toFixed(1)}s`)
+          : ''
+        const hint = state.recording
           ? t('说完停一下就会发送', 'Pause when done and it sends')
           : speaking ? t('开口说话可以打断', 'Speak to interrupt')
-            : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it')
+            : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') + latencySuffix
               : state.stage === 'transcribing'
                 ? t(`正在识别你的话… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
                 : state.stage === 'sent'
                   ? t(`已发送，等它回答 ${waited.toFixed(1)}s`, `Sent, waiting for the answer ${waited.toFixed(1)}s`)
                   : t('处理中…', 'Working…')
-        ui.transcript.replaceChildren()
-        if (state.userText) {
-          const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
-          row.appendChild(mk('span', 'opacity:.5;min-width:20px', t('你', 'You')))
-          row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.userText))
-          ui.transcript.appendChild(row)
+        if (paint.hint !== hint) {
+          ui.hint.textContent = hint
+          paint.hint = hint
         }
-        if (state.assistantText) {
-          const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
-          row.appendChild(mk('span', 'opacity:.5;min-width:20px', 'AI'))
-          row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.assistantText.slice(0, 400)))
-          ui.transcript.appendChild(row)
+        const transcriptSig = [state.userText, state.assistantText, state.truncated, state.error].join('\u0000')
+        if (paint.transcript !== transcriptSig) {
+          paint.transcript = transcriptSig
+          ui.transcript.replaceChildren()
+          if (state.userText) {
+            const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
+            row.appendChild(mk('span', 'opacity:.5;min-width:20px', t('你', 'You')))
+            row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.userText))
+            ui.transcript.appendChild(row)
+          }
+          if (state.assistantText) {
+            const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
+            row.appendChild(mk('span', 'opacity:.5;min-width:20px', 'AI'))
+            row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.assistantText.slice(0, 400)))
+            ui.transcript.appendChild(row)
+          }
+          if (state.truncated) ui.transcript.appendChild(mk('div', 'opacity:.6', t('后面还有内容，展开看文字', 'More text than spoken')))
+          if (state.error) ui.transcript.appendChild(mk('div', 'color:#c0392b;word-break:break-word', state.error))
         }
-        if (state.truncated) ui.transcript.appendChild(mk('div', 'opacity:.6', t('后面还有内容，展开看文字', 'More text than spoken')))
-        if (state.error) ui.transcript.appendChild(mk('div', 'color:#c0392b;word-break:break-word', state.error))
-        ui.sheet.replaceChildren()
+        const latency = state.latency
+        const sheetSig = [sheetOpen, state.phase === 'error', latency?.total ?? '', latency?.asr ?? '', latency?.model ?? '', latency?.tts ?? ''].join('|')
         ui.sheet.style.display = sheetOpen ? 'grid' : 'none'
-        if (sheetOpen) {
-          const row = mk('div', 'display:flex;align-items:center;gap:8px')
-          row.appendChild(mk('span', 'opacity:.6;min-width:28px', t('音量', 'Volume')))
-          const slider = mk('input', 'flex:1')
-          slider.type = 'range'
-          slider.min = '0'
-          slider.max = '1'
-          slider.step = '0.05'
-          slider.value = String(loadSettings().volume ?? 1)
-          slider.addEventListener('input', event => channel.setVolume(Number(event.target.value)))
-          row.appendChild(slider)
-          ui.sheet.appendChild(row)
-          if (state.phase === 'error') {
-            const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
-            retry.type = 'button'
-            retry.addEventListener('click', () => void channel.start())
-            ui.sheet.appendChild(retry)
+        if (paint.sheet !== sheetSig) {
+          paint.sheet = sheetSig
+          ui.sheet.replaceChildren()
+          if (sheetOpen) {
+            const row = mk('div', 'display:flex;align-items:center;gap:8px')
+            row.appendChild(mk('span', 'opacity:.6;min-width:28px', t('音量', 'Volume')))
+            const slider = mk('input', 'flex:1')
+            slider.type = 'range'
+            slider.min = '0'
+            slider.max = '1'
+            slider.step = '0.05'
+            slider.value = String(loadSettings().volume ?? 1)
+            slider.addEventListener('input', event => channel.setVolume(Number(event.target.value)))
+            row.appendChild(slider)
+            ui.sheet.appendChild(row)
+            if (latency && Number.isFinite(latency.total)) {
+              const parts = []
+              if (Number.isFinite(latency.asr)) parts.push(t(`识别 ${(latency.asr / 1000).toFixed(1)}`, `asr ${(latency.asr / 1000).toFixed(1)}`))
+              if (Number.isFinite(latency.model)) parts.push(t(`模型 ${(latency.model / 1000).toFixed(1)}`, `model ${(latency.model / 1000).toFixed(1)}`))
+              if (Number.isFinite(latency.tts)) parts.push(t(`合成 ${(latency.tts / 1000).toFixed(1)}`, `tts ${(latency.tts / 1000).toFixed(1)}`))
+              ui.sheet.appendChild(mk('div', 'opacity:.62;line-height:1.5;text-align:center',
+                t(`上一轮首响 ${(latency.total / 1000).toFixed(1)}s · ${parts.join(' / ')}`, `Last turn: ${(latency.total / 1000).toFixed(1)}s to first audio · ${parts.join(' / ')}`)))
+            }
+            if (state.phase === 'error') {
+              const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
+              retry.type = 'button'
+              retry.addEventListener('click', () => void channel.start())
+              ui.sheet.appendChild(retry)
+            }
           }
         }
       }
@@ -1906,6 +2446,8 @@ window.__ModuleLoader__.load({
           field(t('会话名', 'Session title'), 'sessionTitle', { type: 'text' }),
           field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
           field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
+          field(t('预识别静音（毫秒，0=关闭）', 'Speculative recognition after silence (ms, 0 = off)'), 'prefillSilenceMs', { type: 'number', min: 0, max: 1000, step: 50 }),
+          field(t('慢回复垫音（毫秒，0=关闭）', 'Filler after a slow reply (ms, 0 = off)'), 'fillerDelayMs', { type: 'number', min: 0, max: 5000, step: 100 }),
           field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
           field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
           field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
@@ -2027,6 +2569,24 @@ window.__ModuleLoader__.load({
           label: () => t('语音频道', 'Voice channel'),
         }, SettingsPage))
       },
+
+      // The browser bundle loader ignores unknown exports; the offline harness
+      // sets `globalThis.__VG_TEST__` before loading this module so the pipeline
+      // can be driven without a real microphone or speech provider.
+      ...(globalThis.__VG_TEST__ === true
+        ? {
+          __test__: {
+            VoiceChannel,
+            Speaker,
+            splitSentences,
+            speakable,
+            speakableSentence,
+            wavOfFrames,
+            audioCache,
+            audioRuntime,
+          },
+        }
+        : {}),
     }
   },
 })
