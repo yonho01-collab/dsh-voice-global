@@ -3093,6 +3093,206 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Independent speech-service settings.
+     *
+     * The bundle ships its own speech stack, so this page has to own what the
+     * official voice-call settings page used to own: ASR/TTS provider choice and
+     * the Doubao credentials. Preferences go through the speech plugin's
+     * ConfigForm; credentials go through the Host credential store and are never
+     * echoed back.
+     * @param {any} ctx - client plugin context.
+     * @returns {Function} React component.
+     */
+    function makeServiceSettingsPage(ctx) {
+      return function VoiceServiceSettings() {
+        const [catalog, setCatalog] = React.useState(null)
+        const [credentials, setCredentials] = React.useState(null)
+        const [formState, setFormState] = React.useState(null)
+        const [providers, setProviders] = React.useState({ asrProvider: '', ttsProvider: '' })
+        const [draft, setDraft] = React.useState({ apiKey: '', appId: '', accessToken: '' })
+        const [failure, setFailure] = React.useState('')
+        const [note, setNote] = React.useState('')
+        const [busy, setBusy] = React.useState(false)
+        const formRef = React.useRef(null)
+
+        const load = React.useCallback(async () => {
+          setFailure('')
+          const speech = speechHolder.service ?? remoteService(ctx, 'voiceSpeech')
+          if (!speech) {
+            setFailure(t('语音服务还没挂载：重启一次应用，或检查插件是否启用。',
+              'The speech service is not mounted: restart the app or check the plugin.'))
+            return
+          }
+          try {
+            const next = unwrap(await speech.catalog(new AbortController().signal))
+            setCatalog(next)
+            const defaults = {
+              asrProvider: next.asrProvider ?? 'deepseek',
+              ttsProvider: next.ttsProvider ?? 'deepseek',
+            }
+            const forms = ctx.get?.('configForms')
+            let saved = null
+            if (forms && next.settingsNamespace) {
+              const form = forms.get(next.settingsNamespace)
+              formRef.current = form
+              const snapshot = form.getSnapshot()
+              setFormState(snapshot)
+              if (snapshot.status === 'ready' && snapshot.value) {
+                saved = {
+                  asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
+                  ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
+                }
+              }
+            }
+            setProviders(saved ?? defaults)
+            const remote = ctx.remote
+            if (next.credentialRefs && remote?.credentials) {
+              const response = await remote.credentials.describe(Object.values(next.credentialRefs))
+              if (response?.ok) {
+                const infos = response.value
+                setCredentials({
+                  apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
+                  appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
+                  accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] },
+                })
+              }
+            }
+          } catch (error) {
+            setFailure(String(error?.message ?? error))
+          }
+        }, [])
+
+        React.useEffect(() => { void load() }, [load])
+
+        const save = async () => {
+          if (busy) return
+          setBusy(true)
+          setFailure('')
+          setNote('')
+          try {
+            const remote = ctx.remote
+            if (credentials && remote?.credentials) {
+              for (const key of ['apiKey', 'appId', 'accessToken']) {
+                const value = (draft[key] ?? '').trim()
+                const info = credentials[key]
+                if (!value || !info) continue
+                if (info.writable === false) throw new Error(t(`${key} 是只读凭据`, `${key} is read-only`))
+                const response = await remote.credentials.set(info.ref, value)
+                if (!response?.ok) throw response?.error ?? new Error(t('凭据保存失败', 'Credential save failed'))
+              }
+            }
+            const form = formRef.current
+            if (form) {
+              const snapshot = form.getSnapshot()
+              if (snapshot.status === 'ready') {
+                const current = snapshot.value ?? {}
+                const ops = []
+                if (providers.asrProvider && providers.asrProvider !== current.asrProvider) {
+                  ops.push({ op: 'set', path: ['asrProvider'], value: providers.asrProvider })
+                }
+                if (providers.ttsProvider && providers.ttsProvider !== current.ttsProvider) {
+                  ops.push({ op: 'set', path: ['ttsProvider'], value: providers.ttsProvider })
+                }
+                if (ops.length > 0) {
+                  const accepted = await form.mutate(ops, snapshot.revision)
+                  if (!accepted) throw new Error(t('语音服务拒绝了这组设置', 'The speech service refused these settings'))
+                }
+              }
+            }
+            setDraft({ apiKey: '', appId: '', accessToken: '' })
+            setNote(t('已保存，重新开始通话后生效', 'Saved; restart the call to apply'))
+            await load()
+          } catch (error) {
+            setFailure(String(error?.message ?? error))
+          } finally {
+            setBusy(false)
+          }
+        }
+
+        const credentialField = (key, label) => {
+          const info = credentials?.[key]
+          return h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, label),
+            h('input', {
+              type: 'password',
+              value: draft[key],
+              placeholder: info
+                ? (info.configured ? t('已配置（留空保留）', 'Configured (leave empty to keep)') : t('未配置', 'Not configured'))
+                : t('读取中…', 'Loading…'),
+              onChange: event => setDraft({ ...draft, [key]: event.target.value }),
+              style: styles.input,
+              autoComplete: 'off',
+            }),
+          )
+        }
+
+        return h('div', { style: styles.page },
+          h('h3', { style: styles.h3 }, t('语音服务（独立）', 'Speech service (standalone)')),
+          h('p', { style: styles.hint },
+            t('这个插件自带语音服务，不依赖 Voice call 插件。豆包凭据保存在宿主凭据库，不会回显；DeepSeek 复用 Harness 的 API Key。',
+              'This plugin ships its own speech stack and does not need the Voice call plugin. Doubao credentials are stored in the Host credential store and never echoed; DeepSeek reuses the Harness API key.')),
+
+          h('div', { style: styles.statusBox },
+            h('div', { style: styles.statusLine },
+              h('span', { style: styles.fieldLabel }, t('状态', 'Status')),
+              h('span', { style: styles.text }, catalog
+                ? t('可用', 'Available')
+                : failure ? t('不可用', 'Unavailable') : t('检查中…', 'Checking…')),
+            ),
+            catalog ? h('div', { style: styles.statusLine },
+              h('span', { style: styles.fieldLabel }, t('识别 / 合成', 'ASR / TTS')),
+              h('span', { style: styles.text }, `${providers.asrProvider || catalog.asrProvider || '—'} / ${providers.ttsProvider || catalog.ttsProvider || '—'}`),
+            ) : null,
+            failure ? h('div', { style: styles.error }, failure) : null,
+          ),
+
+          h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('语音识别服务', 'Speech recognition')),
+            h('select', {
+              value: providers.asrProvider,
+              onChange: event => setProviders({ ...providers, asrProvider: event.target.value }),
+              style: styles.input,
+            },
+            h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
+            h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
+            ),
+          ),
+          h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('语音合成服务', 'Speech synthesis')),
+            h('select', {
+              value: providers.ttsProvider,
+              onChange: event => setProviders({ ...providers, ttsProvider: event.target.value }),
+              style: styles.input,
+            },
+            h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
+            h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
+            ),
+          ),
+
+          credentialField('apiKey', t('豆包 API Key', 'Doubao API key')),
+          credentialField('appId', t('App ID（旧控制台）', 'App ID (legacy console)')),
+          credentialField('accessToken', t('Access Token（旧控制台）', 'Access token (legacy console)')),
+          h('p', { style: styles.hint },
+            t('API Key 优先；也可以填旧控制台的 App ID + Access Token。填写后点应用，保存到宿主凭据库；恢复默认不会删除凭据。',
+              'The API key takes priority; alternatively use the legacy App ID + Access token. Apply stores them in the Host credential store; restoring defaults does not remove credentials.')),
+
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+            h('button', {
+              type: 'button',
+              disabled: busy,
+              onClick: () => void save(),
+              style: {
+                height: 32, padding: '0 14px', borderRadius: 8, border: 0,
+                background: '#2f6fed', color: '#fff', font: 'inherit', cursor: busy ? 'default' : 'pointer',
+              },
+            }, busy ? t('保存中…', 'Saving…') : t('应用', 'Apply')),
+            note ? h('span', { style: styles.text }, note) : null,
+          ),
+        )
+      }
+    }
+
+    /**
      * Settings page for the call preferences this plugin owns.
      * @param {any} ctx - client plugin context.
      * @returns {Function} React component.
@@ -3147,8 +3347,8 @@ window.__ModuleLoader__.load({
         return h('div', { style: styles.page },
           h('h3', { style: styles.h3 }, t('语音频道', 'Voice channel')),
           h('p', { style: styles.hint },
-            t('这些是通话侧参数，保存在本机浏览器里；厂商、音色和凭据属于语音服务，仍在「设置 → 语音通话」里改。',
-              'Call-side preferences stored in this browser. Provider, voice and credentials belong to the speech plugin under Settings → Voice call.')),
+            t('这些是通话侧参数，保存在本机浏览器里；厂商和豆包凭据在「设置 → 语音服务（独立）」里改。',
+              'Call-side preferences stored in this browser. Provider and credentials live under Settings → Speech service (standalone).')),
 
           h('div', { style: styles.statusBox },
             h('div', { style: styles.statusLine },
@@ -3341,6 +3541,13 @@ window.__ModuleLoader__.load({
           order: 30,
           label: () => t('语音频道', 'Voice channel'),
         }, SettingsPage))
+        const ServicePage = makeServiceSettingsPage(ctx)
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'voice-global-service',
+          order: 29,
+          label: () => t('语音服务（独立）', 'Speech service (standalone)'),
+        }, ServicePage))
       },
 
       // The browser bundle loader ignores unknown exports; the offline harness

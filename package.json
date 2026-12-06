@@ -1,7 +1,7 @@
 {
   "name": "dsh-voice-global",
-  "version": "0.2.0",
-  "description": "Global phone-style voice channel for DeepSeek Harness: one tap under New session, a draggable call window, and timestamped call history in a dedicated folder",
+  "version": "0.3.0",
+  "description": "Global phone-style voice channel for DeepSeek Harness with its own bundled speech stack: one tap under New session, a draggable call window, and timestamped call history in a dedicated folder",
   "type": "module",
   "private": true,
   "exports": {
@@ -18,7 +18,9 @@
     "docs",
     "icon.svg",
     "test",
-    "design"
+    "design",
+    "vendor",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
     "bundle": {
@@ -46,5 +48,10 @@
   "scripts": {
     "test": "node test/harness.mjs && node test/pipeline.mjs && node test/host.mjs",
     "test:ui": "node test/ui-smoke.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-voice-speech-doubao": "file:vendor/dsh-voice-speech-doubao",
+    "@deepseek-ai/dsh-personal-agent": "file:vendor/dsh-personal-agent",
+    "@deepseek-ai/dsh-client-ui-voice-conversation": "file:vendor/dsh-client-ui-voice-conversation"
   }
 }

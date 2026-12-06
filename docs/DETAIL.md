@@ -16,6 +16,12 @@
 
 ## 配置
 
+**设置 → 语音服务（独立）**：
+
+- 识别/合成厂商（DeepSeek / 豆包）
+- 豆包凭据（API Key 优先，或旧控制台 App ID + Access Token），保存到宿主凭据库
+- 语音服务状态与当前厂商
+
 **设置 → 语音频道**：
 
 - 上半只读：语音服务是否可用、识别/合成厂商、音色、合成采样率
@@ -48,4 +54,4 @@
 
 ## 依赖
 
-需要 profile 里已有语音服务（`voiceSpeech`），例如 `voice-call` 自带的豆包 / DeepSeek 语音。插件本身不含凭据。
+本 bundle 自带语音服务（随包携带 MIT 许可的 `@deepseek-ai/dsh-voice-speech-doubao`、`@deepseek-ai/dsh-personal-agent` 和官方通话客户端），不要求单独安装 `voice-call`。插件本身不含任何凭据。

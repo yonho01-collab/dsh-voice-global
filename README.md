@@ -18,13 +18,15 @@
 
 ## 依赖
 
-- DSH 桌面端（Web 客户端形态）
-- profile 里已启用的语音服务插件，提供 `voiceSpeech`：
-  例如 `voice-call`（自带 `@deepseek-ai/dsh-voice-speech-doubao`）。
-  没装的话浮层会提示「没有找到语音服务插件」。
+- DSH 桌面端（Web 客户端形态，0.2.x）
 - 麦克风权限
+- 语音服务凭据（二选一）：
+  - **DeepSeek**：复用 Harness 已保存的 `DEEPSEEK_API_KEY`
+  - **豆包 / 火山引擎**：填写自己的 API Key，或旧控制台 App ID + Access Token
 
-本插件**不自带** ASR/TTS 凭据，也不含任何共享密钥。
+这个 bundle **自带语音服务**（随包携带 MIT 许可的 `@deepseek-ai/dsh-voice-speech-doubao`、
+`@deepseek-ai/dsh-personal-agent` 和官方通话客户端），不再要求单独安装 `voice-call`。
+本插件**不自带任何 ASR/TTS 凭据或共享密钥**，费用由你自己的服务商账号承担。
 
 ## 安装
 
@@ -44,7 +46,8 @@ Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文
 
 装好后打开 **设置 → 语音频道**，页面分两块：
 
-**上半是语音服务状态（只读）**：是否可用、识别/合成厂商、当前音色、合成采样率。这几项属于语音服务插件，改在 **设置 → 语音通话**。
+**语音服务（独立）**：新加的页面，用来选识别/合成厂商并填写豆包凭据（API Key 或旧控制台 App ID + Access Token），点「应用」保存到宿主凭据库。DeepSeek 复用 Harness 的 API Key，不用重复输入。
+**语音频道**：通话侧参数（下面这张表）；上半仍然只读显示语音服务状态。
 
 **下半是通话参数（可改，存在本机浏览器）**：
 
@@ -91,21 +94,22 @@ Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文
 | 现象 | 先看 |
 | --- | --- |
 | 圆钮没出现 | 插件是否启用；是否刷新过页面 |
-| 「没有找到语音服务插件」 | profile 里是否有语音服务（如 `voice-call`）并已启用 |
+| 「没有找到语音服务插件」 | 本 bundle 的语音服务行是否挂载；重启应用后看「设置 → 语音服务（独立）」是否显示可用 |
 | 能识别但没声音 | TTS 凭据、音量滑块、输出设备 |
 | 有声音但识别失败 | ASR 凭据与服务开通、网络 |
 | 环境噪声频繁打断 | 用耳机；在设置 → 语音频道里调高「收音阈值」或「最短说话」 |
 | 说完没反应 | 看状态是否停在「思考中」：识别可能没返回文本（合成音、太吵）；`microphone` 前缀表示设备权限 |
 | 卡片一直停在「回答中」 | 已内置回收：最后一段音频播完立刻回到「在听」，另有轮询兜底；两分钟无响应会报超时并释放音频 |
-| 每试一次多一个会话 | 已修：插件固定复用同一个语音会话身份 |
+| 每通电话多一个会话 | 正常：每次通话在「语音频道」文件夹里新建带时间的会话 |
 
 ## 实现
 
 | 文件 | 职责 |
 | --- | --- |
 | `index.js` | Host 半边：创建并注册「语音频道」工作区文件夹（`workspaceRegistry`） |
-| `client.js` | 侧栏入口、手机通话窗口、麦克风采集与 VAD、WAV 编码、预识别、按类时间会话提交、并行合成、按序播放 |
-| `cordis.patch.yml` | 把插件行插进 profile |
+| `client.js` | 侧栏入口、手机通话窗口、独立语音服务设置页、麦克风采集与 VAD、WAV 编码、预识别、按时间会话提交、并行合成、按序播放 |
+| `cordis.patch.yml` | 插入语音服务三行（与 `voice-call` 同 id，避免重复挂载）+ 本插件行 |
+| `vendor/` | 随包携带的 MIT 许可语音服务包（豆包 ASR/TTS、personal-agent、官方通话客户端），见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
 
 浏览器侧只用 Client 模块表里的 React，不额外打包依赖。侧栏入口走 `sidebar.session.action`
 HOC 槽位；通话窗口是 `document.body` 上的 fixed 层（`shell.overlay` 会被会话列盖住）。
@@ -330,22 +334,21 @@ VG_URL=... VG_COOKIE=... node test/e2e-hotkey.mjs
 | 有通话通道 | 能听到你说话，很清楚。需要我帮你做什么？ |
 | 之前没有通道 | 我这边收到的是文字，你说话的内容如果被转成了文字…… |
 
-## 必看：与「语音输入」插件抢同一个插槽
+## 必看：输入框电话按钮与「语音输入」插槽
 
-`voice-call` 的客户端和实验性「语音输入」插件（`@deepseek-ai/dsh-experimental-client-ui-voice-input`）**抢同一个单值插槽** `conversation.input.activity`。两个都注册时后到的会抛错，并中止那一侧客户端的整个挂载：
+官方 Voice call 客户端的电话按钮和实验性「语音输入」插件（`@deepseek-ai/dsh-experimental-client-ui-voice-input`）**抢同一个单值插槽** `conversation.input.activity`。两个都注册时后到的会抛错，并中止那一侧客户端的整个挂载：
 
 ```
 Error: single slot "conversation.input.activity" already has a registration at priority 0
 ```
 
-被中止的如果是 `voice-call`，连带 `voiceSpeech` 也不会出现，通话就报「没有找到语音服务插件」，而且重启时好时坏。之前的做法是停用语音输入，代价是输入框上的麦克风听写按钮消失。
-
-**现在的做法**：让 `voice-call` 让出这个槽位。`voice-call` 的客户端里那段 `ctx.slots.inject('conversation.input.activity', …)` 被改成不注册（保留注释说明原因），于是：
+现在的选择是**保留 Voice call 输入框电话按钮，停用语音输入麦克风**：
 
 | 能力 | 归属 |
 | --- | --- |
-| 输入框麦克风听写 | 语音输入插件（`ui-voice-input`，已重新启用）|
-| 语音服务 `voiceSpeech`、通话通道 | `voice-call`（UI 不挂，服务照旧）|
-| 开始/挂断通话 | 本插件的全局浮层（`⌥V`）|
+| 输入框电话按钮（Voice call） | `@deepseek-ai/dsh-client-ui-voice-conversation`（voice-call 客户端已恢复原版，本 bundle 也随包携带）|
+| 输入框麦克风听写 | 已停用（`ui-voice-input` disabled）|
+| 语音服务 `voiceSpeech`、通话通道 | 本 bundle 自带（与 voice-call 同 id 的 row，不会重复挂载）|
+| 开始/挂断通话 | 侧栏电话图标 + 手机窗口（`⌥V` 仍然可用）|
 
-补丁落在 profile 的 `node_modules/voice-call/node_modules/@deepseek-ai/dsh-client-ui-voice-conversation/lib/client.js`，升级或重装 `voice-call` 会被覆盖，重装后照这个思路再改一次即可（原始文件备份在 `/tmp/voice-conversation-client.bak.js`）。
+如果以后想换回麦克风听写，停用 Voice call 客户端并启用 `ui-voice-input` 即可；两者只能留一个。

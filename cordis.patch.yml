@@ -1,4 +1,13 @@
-# Host half is a no-op: everything lives in the client module.
+# The speech stack (ASR/TTS service, call-presence channel and their remote
+# mounts) ships with this bundle so the profile does not need the separate
+# voice-call bundle. Row ids match voice-call's, so when both bundles are
+# installed the loader reuses one entry instead of mounting the services twice.
 - insert:
+    - id: voice-speech-doubao
+      name: '@deepseek-ai/dsh-voice-speech-doubao'
+    - id: personal-agent
+      name: '@deepseek-ai/dsh-personal-agent'
+    - id: client-ui-voice-conversation
+      name: '@deepseek-ai/dsh-client-ui-voice-conversation'
     - id: voice-global
       name: 'dsh-voice-global'

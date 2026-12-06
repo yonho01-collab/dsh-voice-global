@@ -42,6 +42,8 @@ const React = {
   createElement: (type, props, ...children) => ({ type, props, children }),
   useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   useEffect: () => {},
+  useRef: value => ({ current: value }),
+  useCallback: callback => callback,
 }
 
 const plugin = captured.spec.factory(name => {
@@ -70,7 +72,7 @@ await plugin.apply(context)
 assert(injected.includes('settings.section'), 'contributes to settings.section')
 assert(injected.includes('sidebar.session.action'), 'contributes the sidebar entry')
 assert(!injected.includes('shell.overlay'), 'the call dock no longer rides the overlay slot')
-assert(registered.length === 2, 'registers the settings section and the sidebar entry')
+assert(registered.length === 3, 'registers the two settings sections and the sidebar entry')
 // A leftover duplicate mount used to pass ctx without the channel and crash
 // the whole client apply in a real browser (the harness has no DOM).
 assert(!/attachDock\(ctx\)(?!,)/.test(source), 'mounts the call window with the shared channel exactly once')
@@ -81,8 +83,11 @@ for (const entry of registered) {
   assert(tree !== undefined && tree !== null, `renders ${entry.name}`)
 }
 
-const settings = registered.find(entry => entry.name === 'settings.section')
-assert(typeof settings?.label === 'function' && settings.label().length > 0, 'settings section has a label')
+const settingsSections = registered.filter(entry => entry.name === 'settings.section')
+assert(settingsSections.length === 2, 'registers the call settings and the standalone speech-service settings')
+for (const section of settingsSections) {
+  assert(typeof section.label === 'function' && section.label().length > 0, 'equals a labelled settings section')
+}
 
 const sidebar = registered.find(entry => entry.name === 'sidebar.session.action')
 let sidebarTree
