@@ -4,6 +4,16 @@
       "original": {
         "kind": "app",
         "size": "390x844"
+      },
+      "current": {
+        "kind": "dshplugin",
+        "size": "1280x800"
+      }
+    },
+    "simple.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
       }
     }
   },
