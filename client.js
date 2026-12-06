@@ -143,6 +143,14 @@ window.__ModuleLoader__.load({
     /** How much audio before the detected onset is kept, in milliseconds. */
     const PREROLL_MS = 320
     /**
+     * How long after the microphone opens the room is measured before speech
+     * may start a turn. Without it a room whose noise sits above the configured
+     * threshold would open a turn on nothing and never close it.
+     */
+    const CALIBRATION_MS = 250
+    /** Slow adaptation of the learned room level while nobody is talking. */
+    const NOISE_TRACK_ALPHA = 0.02
+    /**
      * Short synthesized phrases remembered across calls (fillers, greetings).
      *
      * A phone call repeats the same handful of placeholder lines; synthesizing
@@ -546,6 +554,10 @@ window.__ModuleLoader__.load({
         this.silentMs = 0
         this.voicedMs = 0
         this.elapsedMs = 0
+        /** Room level learned while idle, so a loud room still endpoints. */
+        this.noiseFloor = Infinity
+        /** Wall-clock end of the post-microphone calibration window. */
+        this.calibrateUntil = 0
         this.watchdog = null
         this.deviceRate = 48000
         /** Event-window entries already folded into the current reply. */
@@ -919,6 +931,10 @@ window.__ModuleLoader__.load({
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
         this.settings = loadSettings()
+        // Every call starts by measuring the room again: the laptop may have
+        // moved from a quiet desk to a café since the last one.
+        this.noiseFloor = Infinity
+        this.calibrateUntil = 0
         this.speaker = new Speaker(Number(this.settings.volume) || 1)
         this.speaker.onIdle = () => this.settlePlayback()
         this.update({
@@ -950,6 +966,10 @@ window.__ModuleLoader__.load({
           await this.stop(true, this.binding !== null)
           return
         }
+        // Start measuring the room only now: before the stream is live the
+        // analyser sees nothing, and a speech detector with no baseline is
+        // exactly what opened junk turns in a noisy room.
+        this.calibrateUntil = Date.now() + CALIBRATION_MS
         this.startCallClock()
         this.update({ phase: 'listening' })
 
@@ -1158,6 +1178,55 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * Learn the room level while nobody is talking.
+       *
+       * The first frames after the microphone opens are the only chance to
+       * measure a room before a voice covers it, so they keep the minimum.
+       * Afterwards the estimate follows the room slowly and drops at once when
+       * it gets quieter, which keeps a fan or an air conditioner from holding
+       * an utterance open forever.
+       * @param {number} level - frame RMS.
+       * @param {number} threshold - configured sensitivity.
+       */
+      trackNoise(level, threshold) {
+        if (this.recording) return
+        if (Date.now() < this.calibrateUntil) {
+          this.noiseFloor = Math.min(this.noiseFloor, level)
+          return
+        }
+        if (!Number.isFinite(this.noiseFloor)) {
+          // No calibration window (a harness, or a stream that opened late):
+          // only learn from a frame that already looks quiet.
+          if (level <= threshold) this.noiseFloor = level
+          return
+        }
+        this.noiseFloor += (level - this.noiseFloor) * NOISE_TRACK_ALPHA
+      }
+
+      /**
+       * Level that starts a turn: above the room, above the configured
+       * sensitivity, and capped so a loud room cannot make the call deaf.
+       * @param {number} threshold - configured sensitivity.
+       * @returns {number} onset threshold.
+       */
+      onsetThreshold(threshold) {
+        const floor = Number.isFinite(this.noiseFloor) ? this.noiseFloor : 0
+        return Math.min(threshold * 6, Math.max(threshold, floor * 2.5))
+      }
+
+      /**
+       * Level that keeps a turn alive. Lower than the onset threshold on
+       * purpose: a word tail that dips must read as speech, not as a pause.
+       * @param {number} threshold - configured sensitivity.
+       * @param {number} onset - the onset threshold.
+       * @returns {number} release threshold.
+       */
+      releaseThreshold(threshold, onset) {
+        const floor = Number.isFinite(this.noiseFloor) ? this.noiseFloor : 0
+        return Math.min(onset * 0.8, Math.max(threshold * 0.6, floor * 1.6))
+      }
+
+      /**
        * Classify one analysis frame and drive recording or barge-in.
        * @param {Float32Array} frame - time-domain samples.
        * @param {number} rate - context sample rate in Hz.
@@ -1176,18 +1245,25 @@ window.__ModuleLoader__.load({
         const minSpeechMs = Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0)
         const frameMs = (frame.length / rate) * 1000
         const level = loudness(frame)
-        const loud = level > threshold
+        this.trackNoise(level, threshold)
+        const onset = this.onsetThreshold(threshold)
+        const release = this.releaseThreshold(threshold, onset)
+        // Starting a turn has to clear the higher bar, but a turn already in
+        // flight only has to clear the lower one: a quiet word tail is still
+        // speech, and cutting there is what makes the endpoint feel jumpy.
+        const loud = level > onset
+        const voiced = this.recording ? level > release : loud
 
         if (!this.recording && level > 0.002) this.update({ level: Math.min(1, level * 14) })
 
         if (this.recording) {
           this.utterance.push(new Float32Array(frame))
           this.elapsedMs += frameMs
-          if (loud) {
+          if (voiced) {
             this.silentMs = 0
             // Speech resumed after a provisional request: the transcript it is
             // working on ends mid-sentence and must never be submitted.
-            if (level > threshold * 0.5) this.dropSpeculation('resumed')
+            this.dropSpeculation('resumed')
           } else {
             this.silentMs += frameMs
             // While the endpoint timer still runs, recognition can already work
@@ -1206,6 +1282,11 @@ window.__ModuleLoader__.load({
         this.preroll.push(new Float32Array(frame))
         const keep = Math.ceil(PREROLL_MS / frameMs)
         if (this.preroll.length > keep) this.preroll.shift()
+
+        // The first frames after the microphone opens measure the room. A turn
+        // must not start on that measurement, but the audio is still kept in
+        // the pre-roll so nothing the user said is lost.
+        if (Date.now() < this.calibrateUntil) return
 
         if (loud) {
           this.voicedMs += frameMs

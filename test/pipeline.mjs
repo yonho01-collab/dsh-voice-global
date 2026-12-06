@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const source = readFileSync(join(here, '..', 'client.js'), 'utf8')
+// A saved copy can be compared against the live pipeline:
+//   VG_CLIENT=/tmp/client.before.js node test/pipeline.mjs
+const source = readFileSync(process.env.VG_CLIENT ?? join(here, '..', 'client.js'), 'utf8')
 
 // ------------------------------------------------------------ browser stubs
 
@@ -115,6 +117,8 @@ let failures = 0
 let startListeningMs = 0
 let firstAudioDelayMs = 0
 let fillerDelayObserved = 0
+let noisyCloseDelay = null
+let noisyFalseTurn = null
 /**
  * Assert one condition.
  * @param {boolean} condition - whether it held.
@@ -552,6 +556,50 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   later.dispose()
 }
 
+
+// --------------------------------------------------------------- scenario 7
+// A room whose noise floor sits above the configured threshold must still
+// open and close turns: the fixed threshold used to start a turn on the room
+// itself and then never see enough silence to end it.
+
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 40 })
+  applySettings({
+    threshold: 0.02,
+    silenceMs: 300,
+    prefillSilenceMs: 0,
+    minSpeechMs: 60,
+    maxUtteranceMs: 6000,
+    fillerDelayMs: 0,
+    firstChunkChars: 0,
+  })
+  const { channel } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  // RMS 0.0297, above the configured 0.02 threshold.
+  const AMBIENT = Float32Array.from({ length: FRAME }, (_, i) => Math.sin((2 * Math.PI * 110 * i) / RATE) * 0.042)
+
+  await feed(channel, AMBIENT, 600)
+  const falseTurn = channel.recording
+  await feed(channel, LOUD, 400)
+  const speechEndedAt = Date.now()
+  // Keep feeding the room until the channel closes the turn: the endpoint only
+  // advances when frames arrive, and the old code needs the 5.5 s cap.
+  const deadline = Date.now() + 6500
+  while (!channel.turnMarks?.endAt && Date.now() < deadline) await feed(channel, AMBIENT, 200)
+  const closedAt = channel.turnMarks?.endAt ?? 0
+  noisyCloseDelay = closedAt === 0 ? null : closedAt - speechEndedAt
+  noisyFalseTurn = falseTurn
+
+  check(falseTurn === false, 'scenario 7: room noise alone does not open a turn', { recording: falseTurn })
+  check(noisyCloseDelay !== null && noisyCloseDelay < 450, 'scenario 7: a pause closes the turn in a noisy room', { closeDelay: noisyCloseDelay })
+  check(speech.calls.transcribe.length === 1, 'scenario 7: one recognition request for the real speech', speech.calls.transcribe.length)
+  await delay(150)
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')
@@ -559,5 +607,6 @@ console.log(`  listening after click        ${startListeningMs} ms (session dela
 console.log(`  end-of-speech -> prompt      baseline ${baselinePromptDelay} ms   optimized ${speculativePromptDelay} ms`)
 console.log(`  end-of-speech -> first audio ${firstAudioDelayMs} ms (model 150 ms + TTS first chunk 120 ms)`)
 console.log(`  slow-model filler            ${fillerDelayObserved} ms after prompt (target 200 ms, cached)`)
+console.log(`  noisy-room close             ${noisyCloseDelay ?? 'never'} ms after speech (silence target 300, noise above threshold)`)
 console.log(failures === 0 ? '\nall pipeline checks passed' : `\n${failures} pipeline check(s) failed`)
 process.exit(failures === 0 ? 0 : 1)
