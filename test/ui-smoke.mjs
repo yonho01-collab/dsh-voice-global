@@ -173,8 +173,8 @@ const settled = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
   return { width: rect.width, height: rect.height }
 })
-check(Math.round(settled.width) === 250 && Math.round(settled.height) === 450,
-  'the window is the compact 250x450 card', settled)
+check(Math.round(settled.width) === 275 && Math.round(settled.height) === 495,
+  'the window is the 275x495 card', settled)
 const box = await page.locator('.vg-grip').boundingBox()
 const beforeDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()

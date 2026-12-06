@@ -2403,7 +2403,7 @@ window.__ModuleLoader__.load({
     const CALL_CSS = `
       .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
       .vg-call {
-        position: absolute; width: min(250px, calc(100vw - 16px)); height: 450px; max-height: calc(100vh - 24px); pointer-events: auto;
+        position: absolute; width: min(275px, calc(100vw - 16px)); height: 495px; max-height: calc(100vh - 24px); pointer-events: auto;
         border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
         background:
           radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
@@ -2414,60 +2414,60 @@ window.__ModuleLoader__.load({
       }
       @keyframes vgIn { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
       .vg-call[hidden], .vg-pill[hidden] { display: none; }
-      .vg-grip { height: 22px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
+      .vg-grip { height: 24px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
       .vg-grip:active { cursor: grabbing; }
       .vg-grip i { width: 32px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
-      .vg-call-top { display: flex; align-items: center; gap: 6px; padding: 2px 12px 0; font-size: 10px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
+      .vg-call-top { display: flex; align-items: center; gap: 7px; padding: 2px 13px 0; font-size: 11px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
       .vg-call-top:active { cursor: grabbing; }
       .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
       .vg-call-top .vg-live-dot { width: 5px; height: 5px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 6px rgba(82,227,165,.8); }
       .vg-timer-row { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
-      .vg-timer-label { font-size: 9px; color: rgba(233,238,255,.45); }
-      .vg-timer { font-size: 18px; font-weight: 300; letter-spacing: .06em; font-variant-numeric: tabular-nums; color: rgba(244,247,255,.94); }
-      .vg-min { width: 22px; height: 22px; border-radius: 11px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; flex: none; }
+      .vg-timer-label { font-size: 10px; color: rgba(233,238,255,.45); }
+      .vg-timer { font-size: 20px; font-weight: 300; letter-spacing: .06em; font-variant-numeric: tabular-nums; color: rgba(244,247,255,.94); }
+      .vg-min { width: 24px; height: 24px; border-radius: 12px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; flex: none; }
       .vg-min:hover { background: rgba(255,255,255,.14); }
-      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 6px 12px 0; overflow: hidden; }
-      .vg-wave-wrap { position: relative; flex: none; width: 100%; height: 72px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
-      .vg-wave-wrap::before { content: ''; position: absolute; width: 96px; height: 96px; border-radius: 50%; background: radial-gradient(circle, rgba(79,109,255,.30), rgba(79,109,255,0) 68%); }
-      .vg-wave { position: relative; height: 54px; display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; overflow: hidden; }
+      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 7px 13px 0; overflow: hidden; }
+      .vg-wave-wrap { position: relative; flex: none; width: 100%; height: 80px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+      .vg-wave-wrap::before { content: ''; position: absolute; width: 106px; height: 106px; border-radius: 50%; background: radial-gradient(circle, rgba(79,109,255,.30), rgba(79,109,255,0) 68%); }
+      .vg-wave { position: relative; height: 60px; display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; overflow: hidden; }
       .vg-wave i { width: 2px; border-radius: 2px; background: rgba(224,232,255,.82); height: 7px; animation: vgBar .95s ease-in-out infinite; }
       .vg-wave i:nth-child(3n) { animation-delay: .12s; }
       .vg-wave i:nth-child(3n+1) { animation-delay: .26s; }
       .vg-wave i:nth-child(4n) { animation-delay: .4s; }
       .vg-wave i:nth-child(5n) { animation-delay: .55s; }
-      @keyframes vgBar { 0%, 100% { height: 6px; opacity: .5; } 50% { height: 27px; opacity: 1; } }
+      @keyframes vgBar { 0%, 100% { height: 7px; opacity: .5; } 50% { height: 30px; opacity: 1; } }
       .vg-call[data-mode="recording"] .vg-wave i { background: #ffc46b; }
       .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
       .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.5s; opacity: .55; }
-      .vg-name { margin-top: 2px; font-size: 13px; font-weight: 600; letter-spacing: .01em; }
-      .vg-status { margin-top: 2px; min-height: 14px; font-size: 10px; color: rgba(233,238,255,.6); }
+      .vg-name { margin-top: 2px; font-size: 14px; font-weight: 600; letter-spacing: .01em; }
+      .vg-status { margin-top: 2px; min-height: 15px; font-size: 11px; color: rgba(233,238,255,.6); }
       .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
-      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 6px; border-radius: 12px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 7px 9px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
-      .vg-scene .vg-row { display: none; gap: 6px; font-size: 11px; line-height: 1.5; color: rgba(233,238,255,.82); }
+      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; border-radius: 13px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 10px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
+      .vg-scene .vg-row { display: none; gap: 6px; font-size: 12px; line-height: 1.5; color: rgba(233,238,255,.82); }
       .vg-scene .vg-row.has-text { display: flex; }
       .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.42); }
       .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.85); }
       .vg-scene .vg-text { min-width: 0; word-break: break-word; white-space: pre-wrap; }
-      .vg-bottom { flex: none; padding: 8px 14px 12px; display: flex; flex-direction: column; align-items: center; gap: 7px; }
+      .vg-bottom { flex: none; padding: 10px 16px 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
       .vg-controls { display: flex; align-items: center; justify-content: center; gap: 26px; }
-      .vg-ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 9px; cursor: pointer; }
-      .vg-ctl .vg-bubble { width: 40px; height: 40px; border-radius: 20px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
+      .vg-ctl { display: grid; justify-items: center; gap: 4px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 10px; cursor: pointer; }
+      .vg-ctl .vg-bubble { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
       .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
-      .vg-ctl .vg-bubble svg { width: 17px; height: 17px; color: rgba(240,244,255,.92); }
+      .vg-ctl .vg-bubble svg { width: 19px; height: 19px; color: rgba(240,244,255,.92); }
       .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
       .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 46px; height: 46px; border-radius: 23px; border: 0; display: grid; place-items: center; cursor: pointer;
+      .vg-hang { width: 50px; height: 50px; border-radius: 25px; border: 0; display: grid; place-items: center; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 10px 22px rgba(229,52,63,.4); }
-      .vg-hang svg { width: 20px; height: 20px; }
-      .vg-hang-label { font-size: 9px; color: rgba(233,238,255,.58); margin-top: -2px; }
-      .vg-pill { position: absolute; width: 140px; height: 40px; border-radius: 20px; pointer-events: auto; color: #f4f6ff;
+      .vg-hang svg { width: 22px; height: 22px; }
+      .vg-hang-label { font-size: 10px; color: rgba(233,238,255,.58); margin-top: -2px; }
+      .vg-pill { position: absolute; width: 150px; height: 44px; border-radius: 22px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
         box-shadow: 0 14px 34px rgba(7,10,24,.45); display: flex; align-items: center; gap: 7px; padding: 0 6px 0 11px;
         font-family: inherit; animation: vgIn .18s ease-out; }
       .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 7px rgba(82,227,165,.8); }
-      .vg-pill .vg-pill-time { font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
-      .vg-pill .vg-pill-name { font-size: 9px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38px; }
-      .vg-pill .vg-pill-hang { width: 28px; height: 28px; border-radius: 14px; border: 0; flex: none; cursor: pointer;
+      .vg-pill .vg-pill-time { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+      .vg-pill .vg-pill-name { font-size: 10px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38px; }
+      .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
       .vg-pill .vg-pill-hang svg { width: 14px; height: 14px; }
       .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
@@ -2890,8 +2890,8 @@ window.__ModuleLoader__.load({
       const stored = readWindowState()
       let minimized = stored.minimized === true
       let position = {
-        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 250 - 24),
-        y: Number.isFinite(stored.y) ? stored.y : 48,
+        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 275 - 26),
+        y: Number.isFinite(stored.y) ? stored.y : 52,
       }
 
       /**
@@ -2914,12 +2914,12 @@ window.__ModuleLoader__.load({
 
       /** Apply the remembered position to both the window and the pill. */
       const applyPosition = () => {
-        const callWidth = Math.min(250, window.innerWidth - 16)
-        const callHeight = Math.min(450, window.innerHeight - 24)
+        const callWidth = Math.min(275, window.innerWidth - 16)
+        const callHeight = Math.min(495, window.innerHeight - 24)
         position = clampRect(position.x, position.y, callWidth, callHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
-        const pillPosition = clampRect(position.x, position.y, 140, 40)
+        const pillPosition = clampRect(position.x, position.y, 150, 44)
         pill.style.left = `${pillPosition.x}px`
         pill.style.top = `${pillPosition.y}px`
       }
@@ -3138,7 +3138,6 @@ window.__ModuleLoader__.load({
         const [credentials, setCredentials] = React.useState(null)
         const [formState, setFormState] = React.useState(null)
         const [providers, setProviders] = React.useState({ asrProvider: '', ttsProvider: '' })
-        const [voice, setVoice] = React.useState('')
         const [draft, setDraft] = React.useState({ apiKey: '', appId: '', accessToken: '' })
         const [failure, setFailure] = React.useState('')
         const [note, setNote] = React.useState('')
@@ -3177,7 +3176,6 @@ window.__ModuleLoader__.load({
               }
             }
             setProviders(saved ?? defaults)
-            setVoice(snapshot?.value?.speaker ?? next.voice?.speaker ?? '')
             const remote = ctx.remote
             if (next.credentialRefs && remote?.credentials) {
               try {
@@ -3232,9 +3230,6 @@ window.__ModuleLoader__.load({
                 }
                 if (providers.ttsProvider && providers.ttsProvider !== current.ttsProvider) {
                   ops.push({ op: 'set', path: ['ttsProvider'], value: providers.ttsProvider })
-                }
-                if (voice && voice !== current.speaker) {
-                  ops.push({ op: 'set', path: ['speaker'], value: voice })
                 }
                 if (ops.length > 0) {
                   const accepted = await form.mutate(ops, snapshot.revision)
@@ -3309,20 +3304,6 @@ window.__ModuleLoader__.load({
             },
             h('option', { value: 'deepseek' }, t('DeepSeek（复用 Harness API Key）', 'DeepSeek (Harness API key)')),
             h('option', { value: 'doubao' }, t('豆包 / 火山引擎', 'Doubao / Volcengine')),
-            ),
-          ),
-          h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
-            h('select', {
-              value: voice,
-              onChange: event => setVoice(event.target.value),
-              style: styles.input,
-            },
-            h('option', { value: '' }, t('跟随语音服务当前设置', 'Use the saved speech setting')),
-            (catalog?.voices ?? []).map(option => h('option', {
-              key: option.speaker,
-              value: option.speaker,
-            }, `${option.name || option.speaker} · ${option.speaker}`)),
             ),
           ),
 
