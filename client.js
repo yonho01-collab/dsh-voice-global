@@ -3746,21 +3746,10 @@ window.__ModuleLoader__.load({
         if (snapshot.phase === 'error') minimized = false
         previousPhase = snapshot.phase
 
-        // The composer panel is a full call surface while a call runs; showing
-        // the floating window on top of it duplicates every control. It stays
-        // for the states the composer cannot show: a minimised call and the
-        // case where no conversation is open.
-        const composerOwns = document.querySelector('[data-testid="voice-global-composer-panel"]') !== null
-        call.hidden = !active || minimized || composerOwns
-        // The panel is React-owned and appears after this update runs, so watch
-        // the seat for add/remove and re-evaluate the floating window. Dispose
-        // with the dock.
-        if (typeof MutationObserver === 'function') {
-          seatObserver = new MutationObserver(() => syncFloatingWindow())
-          for (const seat of document.querySelectorAll('[data-slot="conversation.input.activity"]')) {
-            seatObserver.observe(seat, { childList: true, subtree: true })
-          }
-        }
+        // The floating window is the call's home: it stays visible for the
+        // whole call, in every conversation and on every panel, and the
+        // composer panel is a second, in-place view of the same call.
+        call.hidden = !active || minimized
         pill.hidden = !active || !minimized
         fallback.hidden = active || !fallbackEnabled
         if (!active) return
