@@ -2611,6 +2611,7 @@ window.__ModuleLoader__.load({
      */
     function attachDock(ctx, channel) {
       if (typeof document === 'undefined' || document.body === undefined) return () => {}
+      if (!channel || typeof channel.getSnapshot !== 'function') return () => {}
 
       const SVG_NS = 'http://www.w3.org/2000/svg'
       /** Handset glyph, also used filled for the avatar and hang-up control. */
@@ -3288,7 +3289,6 @@ window.__ModuleLoader__.load({
           }
         }
         const SettingsPage = makeSettingsPage(ctx)
-        ctx.effect(() => attachDock(ctx), 'voice-global: dock')
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'voice-global',

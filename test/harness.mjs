@@ -71,6 +71,10 @@ assert(injected.includes('settings.section'), 'contributes to settings.section')
 assert(injected.includes('sidebar.session.action'), 'contributes the sidebar entry')
 assert(!injected.includes('shell.overlay'), 'the call dock no longer rides the overlay slot')
 assert(registered.length === 2, 'registers the settings section and the sidebar entry')
+// A leftover duplicate mount used to pass ctx without the channel and crash
+// the whole client apply in a real browser (the harness has no DOM).
+assert(!/attachDock\(ctx\)(?!,)/.test(source), 'mounts the call window with the shared channel exactly once')
+assert((source.match(/attachDock\(ctx, channel\)/g) ?? []).length === 2, 'one call-window mount is registered per apply')
 for (const entry of registered) {
   let tree
   try { tree = entry.component() } catch (error) { console.error('THREW', entry.name, String(error)) }
