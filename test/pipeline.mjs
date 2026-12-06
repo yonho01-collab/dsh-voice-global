@@ -745,6 +745,8 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
 // -------------------------------------------------------------- scenario 11
 // Two utterances recognized while the previous turn is still open must claim
 // turns one at a time: one prompt per settled answer, in order, never two.
+// This queueing path only exists with auto-mute off: with it on, speech while
+// the agent thinks is dropped instead (scenario 19).
 {
   const speech = makeSpeech({
     asrMs: 40,
@@ -752,7 +754,7 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
     ttsChunkMs: 10,
     transcripts: ['第一个问题', '第二个问题', '第三个问题'],
   })
-  applySettings({ silenceMs: 130, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0, firstChunkChars: 0 })
+  applySettings({ silenceMs: 130, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0, firstChunkChars: 0, autoMuteWhileThinking: false })
   const { channel, binding } = makeChannel({ speech })
   await channel.start()
   const speaker = makeSpeaker()
@@ -1073,11 +1075,18 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
 // question or at the end of the turn; a manual open wins for that turn.
 {
   applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, autoMuteWhileThinking: true })
-  const { channel } = makeChannel({ speech: makeSpeech({ asrMs: 40, ttsFirstMs: 20, ttsChunkMs: 5 }) })
+  const speech = makeSpeech({ asrMs: 40, ttsFirstMs: 20, ttsChunkMs: 5 })
+  const { channel, binding } = makeChannel({ speech })
   check(channel.micIsMuted() === false, 'scenario 19: a fresh call starts with the mic open')
   channel.touchAgent()
   check(channel.autoMuted === true && channel.micIsMuted() === true,
     'scenario 19: starting a turn auto-mutes the microphone')
+  // The flag and the label are not enough: speech during the turn must be
+  // dropped before the recognizer, or a side conversation still reaches the model.
+  await feed(channel, LOUD, 600)
+  await feed(channel, QUIET, 300)
+  check(channel.recording === false && speech.calls.transcribe.length === 0 && binding.prompts.length === 0,
+    'scenario 19: speech during auto-mute is dropped before recognition')
 
   channel.seenAgentEvents.clear()
   channel.trackAgentEvents([{ event: { type: 'tool/call', seq: 9001, data: { name: 'ask_user_question', arguments: '{}' } } }])
@@ -1097,6 +1106,10 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   channel.endAgentWork()
   check(channel.autoMuted === false && channel.micIsMuted() === false,
     'scenario 19: finishing the turn reopens the microphone')
+  await feed(channel, LOUD, 300)
+  check(channel.recording === true, 'scenario 19: speech after the turn reaches the recognizer again')
+  channel.recording = false
+  channel.utterance = []
 
   channel.settings = { ...channel.settings, autoMuteWhileThinking: false }
   channel.touchAgent()

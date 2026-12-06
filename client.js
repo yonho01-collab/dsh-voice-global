@@ -1556,7 +1556,9 @@ window.__ModuleLoader__.load({
        * @param {number} rate - context sample rate in Hz.
        */
       onFrame(frame, rate) {
-        if (this.micMuted) {
+        // Auto-mute has to drop frames here, not only flip the label: otherwise
+        // speech during a turn still reaches the recognizer and the model.
+        if (this.micIsMuted()) {
           if (this.state.level !== 0) this.update({ level: 0 })
           return
         }
@@ -1757,6 +1759,15 @@ window.__ModuleLoader__.load({
             this.settleTimer = null
           }
         }, 400)
+      }
+
+      /**
+       * The assistant's own voice starts. Auto-mute steps aside for the whole
+       * playback so the user can barge in; a turn/step/tool event arms it again.
+       */
+      enterSpeaking() {
+        if (this.autoMuted) this.setAutoMuted(false)
+        this.update({ phase: 'speaking' })
       }
 
       /**
@@ -2160,7 +2171,7 @@ window.__ModuleLoader__.load({
             this.update({ activity: '' })
           }
         }
-        if (settled && this.speaker?.playing) this.update({ phase: 'speaking' })
+        if (settled && this.speaker?.playing) this.enterSpeaking()
       }
 
       /**
@@ -2363,7 +2374,7 @@ window.__ModuleLoader__.load({
               continue
             }
             this.startJob(job)
-            this.update({ phase: 'speaking' })
+            this.enterSpeaking()
             let index = 0
             try {
               while (
@@ -2477,7 +2488,10 @@ window.__ModuleLoader__.load({
        * @param {boolean} muted - desired automatic state.
        */
       setAutoMuted(muted) {
-        const next = Boolean(muted) && this.autoMuteOverride !== true && this.settings?.autoMuteWhileThinking !== false
+        const wanted = Boolean(muted) && this.autoMuteOverride !== true && this.settings?.autoMuteWhileThinking !== false
+        // While the assistant's own voice plays the microphone stays open so
+        // the user can barge in; the next turn/step/tool event arms it again.
+        const next = wanted && this.state.phase !== 'speaking'
         if (next === this.autoMuted) return
         this.autoMuted = next
         if (next) {
