@@ -83,6 +83,8 @@ window.__ModuleLoader__.load({
       // a side conversation cannot interrupt the turn. The mic reopens when the
       // turn ends or when the agent explicitly asks the user something.
       autoMuteWhileThinking: true,
+      // night | paper | auto (follow the Host theme when it exposes one).
+      skin: 'night',
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -1907,6 +1909,10 @@ window.__ModuleLoader__.load({
             trace(`prompt:${mode}`)
             this.update({ stage: 'sent', sentAt: Date.now() })
             this.turnIndex += 1
+            // Mute before the prompt goes out, not only when the turn/start
+            // event arrives: the event feed can lag on a cold session.
+            this.autoMuteOverride = false
+            this.setAutoMuted(true)
             this.armFiller()
             await this.binding.session.prompt([{ type: 'text', text }], mode)
             this.armWatchdog()
@@ -2147,6 +2153,7 @@ window.__ModuleLoader__.load({
             this.closeTurn()
             this.stopWaitClock()
             if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
+            this.setAutoMuted(false)
             this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening', activity: '' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
             this.flushReply()
@@ -2636,8 +2643,9 @@ window.__ModuleLoader__.load({
       .vg-ctl .vg-bubble svg { width: 19px; height: 19px; color: rgba(240,244,255,.92); }
       .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
       .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 44px; height: 44px; border-radius: 22px; border: 0; display: grid; place-items: center; cursor: pointer;
-        background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 10px 22px rgba(229,52,63,.4); }
+      .vg-hang { width: 44px; height: 44px; border-radius: 22px; border: 1px solid rgba(255,114,120,.5); display: grid; place-items: center; cursor: pointer;
+        background: rgba(255,114,120,.06); color: #ff8a90; box-shadow: none; }
+      .vg-hang:hover { background: rgba(255,114,120,.12); }
       .vg-hang svg { width: 19px; height: 19px; }
       .vg-pill { position: absolute; width: 150px; height: 44px; border-radius: 22px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
@@ -2649,6 +2657,42 @@ window.__ModuleLoader__.load({
       .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
       .vg-pill .vg-pill-hang svg { width: 14px; height: 14px; }
+      .vg-skin { width: 26px; height: 26px; border-radius: 13px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); margin-left: auto; margin-right: 4px; display: grid; place-items: center; cursor: pointer; }
+      .vg-skin:hover { background: rgba(255,255,255,.14); }
+      .vg-skin svg { width: 12px; height: 12px; }
+
+      /* Paper skin: the same layout, light paper surface. */
+      .vg-call[data-skin="paper"] {
+        color: #1f2329;
+        background: linear-gradient(180deg, #fcfaf5, #f4f0e8);
+        border: 1px solid rgba(31,35,41,.12);
+        box-shadow: 0 2px 6px rgba(31,35,41,.07), 0 24px 52px -18px rgba(31,35,41,.26);
+      }
+      .vg-call[data-skin="paper"] .vg-grip i { background: rgba(31,35,41,.16); }
+      .vg-call[data-skin="paper"] .vg-call-top { color: #666d78; }
+      .vg-call[data-skin="paper"] .vg-live-dot { background: #1f7a58; box-shadow: 0 0 6px rgba(31,122,88,.5); }
+      .vg-call[data-skin="paper"] .vg-min,
+      .vg-call[data-skin="paper"] .vg-skin { background: rgba(31,35,41,.05); color: #666d78; }
+      .vg-call[data-skin="paper"] .vg-wave-wrap::before { background: radial-gradient(circle, rgba(47,95,224,.12), rgba(47,95,224,0) 68%); }
+      .vg-call[data-skin="paper"] .vg-wave i { background: #2f5fe0; }
+      .vg-call[data-skin="paper"] .vg-name { color: #1f2329; }
+      .vg-call[data-skin="paper"] .vg-status { color: #2f5fe0; }
+      .vg-call[data-skin="paper"] .vg-detail { color: #7a7f88; }
+      .vg-call[data-skin="paper"] .vg-timer-label { color: #8a9099; }
+      .vg-call[data-skin="paper"] .vg-timer { color: #1f2329; }
+      .vg-call[data-skin="paper"] .vg-scene { border-color: rgba(31,35,41,.1); background: rgba(255,255,255,.55); }
+      .vg-call[data-skin="paper"] .vg-scene .vg-row { color: #1f2329; }
+      .vg-call[data-skin="paper"] .vg-scene .vg-who { color: #666d78; }
+      .vg-call[data-skin="paper"] .vg-scene .vg-row.ai .vg-who { color: #1f7a58; }
+      .vg-call[data-skin="paper"] .vg-ctl { color: #666d78; }
+      .vg-call[data-skin="paper"] .vg-ctl .vg-bubble { background: rgba(31,35,41,.045); border-color: rgba(31,35,41,.1); }
+      .vg-call[data-skin="paper"] .vg-ctl .vg-bubble svg { color: #1f2329; }
+      .vg-call[data-skin="paper"] .vg-hang { border-color: rgba(201,59,66,.5); color: #c93b42; background: rgba(201,59,66,.04); }
+      .vg-pill[data-skin="paper"] { color: #1f2329; background: #fcfaf5; border-color: rgba(31,35,41,.12); box-shadow: 0 14px 34px rgba(31,35,41,.18); }
+      .vg-pill[data-skin="paper"] .vg-pill-time { color: #1f2329; }
+      .vg-pill[data-skin="paper"] .vg-pill-name { color: #666d78; }
+      .vg-pill[data-skin="paper"] .vg-pill-dot { background: #1f7a58; box-shadow: 0 0 7px rgba(31,122,88,.4); }
+
       .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
         height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
         font-size: 13px; font-weight: 500; cursor: pointer; box-shadow: 0 10px 24px rgba(47,111,237,.35); }
@@ -2945,7 +2989,12 @@ window.__ModuleLoader__.load({
       const minButton = el('button', 'vg-min', '−')
       minButton.type = 'button'
       minButton.title = t('收起为小窗', 'Collapse')
+      const skinButton = el('button', 'vg-skin')
+      skinButton.type = 'button'
+      skinButton.title = t('切换皮肤', 'Switch skin')
+      skinButton.appendChild(icon(['M12 3v2', 'M12 19v2', 'M3 12h2', 'M19 12h2', 'M5.6 5.6l1.4 1.4', 'M17 17l1.4 1.4', 'M18.4 5.6L17 7', 'M7 17l-1.4 1.4', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z']))
       top.appendChild(enc)
+      top.appendChild(skinButton)
       top.appendChild(minButton)
 
       const stage = el('div', 'vg-stage')
@@ -3107,6 +3156,29 @@ window.__ModuleLoader__.load({
       }
 
       // ------------------------------------------------------------- paint
+      /**
+       * Store setting, resolving `auto` against the Host theme when possible.
+       * @returns {'night' | 'paper'} skin id.
+       */
+      const resolveSkin = () => {
+        const chosen = loadSettings().skin || 'night'
+        if (chosen === 'night' || chosen === 'paper') return chosen
+        const theme = document.documentElement?.dataset?.theme
+        if (theme === 'dark') return 'night'
+        if (theme === 'light') return 'paper'
+        return window.matchMedia?.('(prefers-color-scheme: dark)').matches === true ? 'night' : 'paper'
+      }
+
+      /** Apply the skin to both the window and the collapsed pill. */
+      const applySkin = () => {
+        const skin = resolveSkin()
+        call.dataset.skin = skin
+        pill.dataset.skin = skin
+        skinButton.title = skin === 'paper'
+          ? t('切换皮肤（当前：纸白）', 'Switch skin (paper)')
+          : t('切换皮肤（当前：墨夜）', 'Switch skin (night)')
+      }
+
       let snapshot = channel.getSnapshot()
       let previousPhase = snapshot.phase
 
@@ -3166,6 +3238,7 @@ window.__ModuleLoader__.load({
         fallback.hidden = active || !fallbackEnabled
         if (!active) return
         applyPosition()
+        applySkin()
 
         const mode = snapshot.phase === 'error'
           ? 'error'
@@ -3294,8 +3367,16 @@ window.__ModuleLoader__.load({
         update()
       }
       const onResize = () => { applyPosition() }
+      const onSkinChanged = () => { applySkin() }
       window.addEventListener('voice-global:show-window', onShowWindow)
+      window.addEventListener('voice-global:skin-changed', onSkinChanged)
       window.addEventListener('resize', onResize)
+
+      skinButton.addEventListener('click', () => {
+        const next = resolveSkin() === 'paper' ? 'night' : 'paper'
+        saveSettings({ ...loadSettings(), skin: next })
+        applySkin()
+      })
 
       // Existing global shortcut: starting and ending a call stays available.
       const onKey = event => {
@@ -3313,6 +3394,7 @@ window.__ModuleLoader__.load({
         window.removeEventListener('keydown', onKey)
         window.removeEventListener('resize', onResize)
         window.removeEventListener('voice-global:show-window', onShowWindow)
+        window.removeEventListener('voice-global:skin-changed', onSkinChanged)
         window.removeEventListener('voice-global:entry-failed', onEntryFailed)
         layer.remove()
         void channel.stop()
@@ -3576,43 +3658,49 @@ window.__ModuleLoader__.load({
 
         const save = () => {
           setDraft(saveSettings(draft))
+          window.dispatchEvent(new Event('voice-global:skin-changed'))
           setNote(t('已保存', 'Saved'))
           setTimeout(() => setNote(''), 1600)
         }
 
+        const section = label => h('h4', {
+          style: { margin: '10px 0 0', fontSize: 13, fontWeight: 600 },
+        }, label)
+
         return h('div', { style: styles.page },
           h('h3', { style: styles.h3 }, 'dsh-voice-global'),
           h('p', { style: styles.hint },
-            t('语音服务、豆包凭据和通话参数都在这一页；通话参数保存在本机浏览器里。',
-              'Speech service, Doubao credentials and call preferences all live on this page; call preferences are stored in this browser.')),
+            t('常用设置放在上面，调参放高级设置；通话参数保存在本机浏览器里。',
+              'Common settings first; tuning lives under Advanced. Call preferences are stored in this browser.')),
+
+          section(t('语音服务', 'Speech service')),
           h(ServiceSettings, { key: 'service' }),
-          h('h4', { style: { ...styles.h3, marginTop: 10 } }, t('通话参数', 'Call preferences')),
 
-          field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
-          field(t('会话名前缀', 'Session title prefix'), 'sessionTitle', { type: 'text' }),
-          field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
-          field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
-          field(t('预识别静音（毫秒，0=关闭）', 'Speculative recognition after silence (ms, 0 = off)'), 'prefillSilenceMs', { type: 'number', min: 0, max: 1000, step: 50 }),
-          field(t('慢回复垫音（毫秒，0=关闭）', 'Filler after a slow reply (ms, 0 = off)'), 'fillerDelayMs', { type: 'number', min: 0, max: 5000, step: 100 }),
-          field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
-          field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
-          field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
-          field(t('最多念几句（其余只显示）', 'Spoken sentences per reply'), 'maxSpokenSentences', { type: 'number', min: 1, max: 10, step: 1 }),
-          field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
-          field(t('第一句开口字符（0=等句号）', 'First-chunk characters (0 = wait for a full stop)'), 'firstChunkChars', { type: 'number', min: 0, max: 80, step: 2 }),
-          field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
-
+          section(t('通用设置', 'General')),
           h('label', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('AI 工作时自动静音麦克风', 'Auto-mute microphone while the agent works')),
+            h('span', { style: styles.fieldLabel }, t('外观皮肤', 'Skin')),
+            h('select', {
+              value: draft.skin || 'night',
+              onChange: event => setDraft({ ...draft, skin: event.target.value }),
+              style: styles.input,
+            },
+            h('option', { value: 'auto' }, t('跟随系统', 'Follow system')),
+            h('option', { value: 'night' }, t('墨夜', 'Night')),
+            h('option', { value: 'paper' }, t('纸白', 'Paper')),
+            ),
+          ),
+          h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('AI 工作时自动静音麦克风', 'Auto-mute while the agent works')),
             h('input', {
               type: 'checkbox',
               checked: draft.autoMuteWhileThinking !== false,
               onChange: event => setDraft({ ...draft, autoMuteWhileThinking: event.target.checked }),
             }),
-            h('span', { style: styles.hint }, t('思考、跑工具时自动关麦；回答结束或需要你回答时自动打开。点窗口里的「自动静音」可临时开麦。',
+            h('span', { style: styles.hint }, t('思考、跑工具时自动关麦；轮次结束或需要你回答时自动打开。点窗口里的「自动静音」可临时开麦。',
               'Muted while thinking or running tools; reopens when the turn ends or the agent asks you. Tap Auto-muted in the window to open early.')),
           ),
-
+          field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
+          field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
           h('div', { style: styles.field },
             h('span', { style: styles.fieldLabel }, t('麦克风', 'Microphone')),
             h('select', {
@@ -3625,7 +3713,6 @@ window.__ModuleLoader__.load({
               device.label || t('未命名设备', 'Unnamed device'))),
             ),
           ),
-
           h('div', { style: styles.field },
             h('span', { style: styles.fieldLabel }, t('音色', 'Voice')),
             h('select', {
@@ -3639,27 +3726,42 @@ window.__ModuleLoader__.load({
             ),
           ),
 
-          h('div', { style: styles.field },
-            h('span', { style: styles.fieldLabel }, t('语气', 'Style')),
-            h('select', {
-              value: draft.style || 'natural',
-              onChange: event => setDraft({ ...draft, style: event.target.value }),
-              style: styles.input,
-            },
-            ['natural', 'gentle', 'lively'].map(style => h('option', { key: style, value: style }, style)),
+          h('details', { style: { marginTop: 4 } },
+            h('summary', {
+              style: { cursor: 'pointer', fontSize: 13, fontWeight: 600, padding: '8px 0' },
+            }, t('高级设置', 'Advanced')),
+            h('div', { style: { display: 'grid', gap: 10, paddingTop: 4 } },
+              field(t('会话名前缀', 'Session title prefix'), 'sessionTitle', { type: 'text' }),
+              field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
+              field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
+              field(t('预识别静音（毫秒，0=关闭）', 'Speculative recognition after silence (ms, 0 = off)'), 'prefillSilenceMs', { type: 'number', min: 0, max: 1000, step: 50 }),
+              field(t('慢回复垫音（毫秒，0=关闭）', 'Filler after a slow reply (ms, 0 = off)'), 'fillerDelayMs', { type: 'number', min: 0, max: 5000, step: 100 }),
+              field(t('收音阈值', 'Microphone threshold'), 'threshold', { type: 'number', min: 0.002, max: 0.2, step: 0.002 }),
+              field(t('最短说话（毫秒）', 'Minimum speech (ms)'), 'minSpeechMs', { type: 'number', min: 0, max: 2000, step: 50 }),
+              field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
+              field(t('最多念几句（其余只显示）', 'Spoken sentences per reply'), 'maxSpokenSentences', { type: 'number', min: 1, max: 10, step: 1 }),
+              field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
+              field(t('第一句开口字符（0=等句号）', 'First-chunk characters (0 = wait for a full stop)'), 'firstChunkChars', { type: 'number', min: 0, max: 80, step: 2 }),
+              h('div', { style: styles.field },
+                h('span', { style: styles.fieldLabel }, t('语气', 'Style')),
+                h('select', {
+                  value: draft.style || 'natural',
+                  onChange: event => setDraft({ ...draft, style: event.target.value }),
+                  style: styles.input,
+                },
+                ['natural', 'gentle', 'lively'].map(style => h('option', { key: style, value: style }, style)),
+                ),
+              ),
+              field(t('语速（-50~100）', 'Speech rate (-50 to 100)'), 'speechRate', { type: 'number', min: -50, max: 100, step: 5 }),
+              field(t('音调（-12~12）', 'Pitch (-12 to 12)'), 'pitch', { type: 'number', min: -12, max: 12, step: 1 }),
             ),
           ),
-
-          field(t('语速（-50~100）', 'Speech rate (-50 to 100)'), 'speechRate', { type: 'number', min: -50, max: 100, step: 5 }),
-          field(t('音调（-12~12）', 'Pitch (-12 to 12)'), 'pitch', { type: 'number', min: -12, max: 12, step: 1 }),
 
           h('div', { style: styles.actions },
             h('button', { type: 'button', onClick: save, style: styles.primary }, t('保存', 'Save')),
             h('button', {
               type: 'button',
               onClick: () => {
-                // Clear overrides and reset the draft; the page never persists
-                // on its own, saving stays an explicit action.
                 localStorage.removeItem(SETTINGS_KEY)
                 setDraft({ ...DEFAULT_SETTINGS })
                 setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))

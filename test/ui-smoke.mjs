@@ -124,6 +124,15 @@ const result = await page.evaluate(() => {
     return wrap !== null && [...stage.children].indexOf(wrap) === 0
   })()
 
+  // Skin button flips the surface and persists it.
+  out.skinInitial = call.dataset.skin
+  call.querySelector('.vg-skin').click()
+  out.skinAfter = call.dataset.skin
+  out.skinStored = (() => {
+    try { return JSON.parse(localStorage.getItem('dsh.voice-global.settings') ?? '{}').skin } catch { return null }
+  })()
+  call.querySelector('.vg-skin').click()
+
   // Collapse to the pill and come back.
   call.querySelector('.vg-min').click()
   out.collapsed = !visible(call) && visible(pill)
@@ -172,6 +181,8 @@ check(result.status === '在听 · 直接说话', 'the status mirrors the channe
 check(result.timerVisible, 'the call timer stays visible in the window')
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
+check(result.skinInitial === 'night' && result.skinAfter === 'paper' && result.skinStored === 'paper',
+  'the skin button switches and remembers the paper skin', { initial: result.skinInitial, after: result.skinAfter, stored: result.skinStored })
 check(result.waveWherePhoneWas, 'the waveform takes the old phone-icon slot')
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
