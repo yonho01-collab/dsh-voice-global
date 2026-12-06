@@ -1068,6 +1068,42 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
+// -------------------------------------------------------------- scenario 19
+// While the agent works the microphone is auto-muted, then reopened for a
+// question or at the end of the turn; a manual open wins for that turn.
+{
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, autoMuteWhileThinking: true })
+  const { channel } = makeChannel({ speech: makeSpeech({ asrMs: 40, ttsFirstMs: 20, ttsChunkMs: 5 }) })
+  check(channel.micIsMuted() === false, 'scenario 19: a fresh call starts with the mic open')
+  channel.touchAgent()
+  check(channel.autoMuted === true && channel.micIsMuted() === true,
+    'scenario 19: starting a turn auto-mutes the microphone')
+
+  channel.seenAgentEvents.clear()
+  channel.trackAgentEvents([{ event: { type: 'tool/call', seq: 9001, data: { name: 'ask_user_question', arguments: '{}' } } }])
+  check(channel.autoMuted === false && channel.micIsMuted() === false,
+    'scenario 19: asking the user reopens the microphone')
+
+  channel.trackAgentEvents([{ event: { type: 'step/start', seq: 9002, data: {} } }])
+  check(channel.autoMuted === true, 'scenario 19: the next step mutes again')
+
+  channel.toggleMicMute()
+  check(channel.autoMuted === false && channel.micIsMuted() === false && channel.autoMuteOverride === true,
+    'scenario 19: opening the mic manually overrides auto-mute for this turn')
+
+  channel.endAgentWork()
+  channel.touchAgent()
+  check(channel.autoMuted === true, 'scenario 19: the next turn arms auto-mute again')
+  channel.endAgentWork()
+  check(channel.autoMuted === false && channel.micIsMuted() === false,
+    'scenario 19: finishing the turn reopens the microphone')
+
+  channel.settings = { ...channel.settings, autoMuteWhileThinking: false }
+  channel.touchAgent()
+  check(channel.autoMuted === false, 'scenario 19: the setting can disable auto-mute')
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')

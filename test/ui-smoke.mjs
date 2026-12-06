@@ -155,6 +155,12 @@ const result = await page.evaluate(() => {
   // While a tool runs, the status line shows elapsed time and what it is doing.
   channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json', agentActive: false, agentMs: 0 })
   out.workingStatus = call.querySelector('.vg-status').textContent
+
+  // Auto-mute shows its own label and status while the mic stays off.
+  channel.update({ phase: 'listening', micMuted: false, autoMuted: true })
+  out.autoMuteLabel = controls[0].querySelector('.vg-ctl-label').textContent
+  out.autoMuteStatus = call.querySelector('.vg-status').textContent
+  channel.update({ phase: 'speaking', micMuted: false, autoMuted: false })
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
   window.__vgSmoke = { channel, call, pill, controls, scene, dispose, disposeStyles }
   return out
@@ -179,6 +185,8 @@ check(result.analyzingStatus === '正在分析请求' && result.workingDetail.in
   'the window mirrors the main-chat working status', { status: result.analyzingStatus, detail: result.workingDetail })
 check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
   'the status shows elapsed time and current tool work', result.workingStatus)
+check(result.autoMuteLabel === '自动静音' && result.autoMuteStatus.includes('自动静音'),
+  'auto-mute is visible on the mic control and status', { label: result.autoMuteLabel, status: result.autoMuteStatus })
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
 
 // Drag with a real pointer: the head is the window handle. Wait out the

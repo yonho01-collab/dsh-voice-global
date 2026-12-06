@@ -79,6 +79,10 @@ window.__ModuleLoader__.load({
       // delay to first sound. It is deliberately rarer than the old 1.5 s:
       // hearing the same acknowledgement every turn felt mechanical. 0 disables.
       fillerDelayMs: 2800,
+      // While the agent is thinking or running tools, drop microphone frames so
+      // a side conversation cannot interrupt the turn. The mic reopens when the
+      // turn ends or when the agent explicitly asks the user something.
+      autoMuteWhileThinking: true,
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -562,6 +566,7 @@ window.__ModuleLoader__.load({
           stage: '',
           waitedMs: 0,
           activity: '',
+          autoMuted: false,
           agentActive: false,
           agentMs: 0,
           micMuted: false,
@@ -628,6 +633,10 @@ window.__ModuleLoader__.load({
         this.firstResponseMs = 0
         /** Local microphone mute; muted frames are never captured or sent. */
         this.micMuted = false
+        /** Temporary mute while the agent works; clears on turn end/user input. */
+        this.autoMuted = false
+        /** Set when the user explicitly opens the mic during auto-mute. */
+        this.autoMuteOverride = false
         /** Playback mute; keeps the remembered volume for unmuting. */
         this.speakerMuted = false
         /** Volume restored when speaker mute is switched off. */
@@ -1070,6 +1079,8 @@ window.__ModuleLoader__.load({
         this.noiseFloor = Infinity
         this.calibrateUntil = 0
         this.micMuted = false
+        this.autoMuted = false
+        this.autoMuteOverride = false
         this.speakerMuted = false
         this.unmutedVolume = Number(this.settings.volume) || 1
         this.speaker = new Speaker(this.unmutedVolume)
@@ -1082,7 +1093,7 @@ window.__ModuleLoader__.load({
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
           stage: '', waitedMs: 0, activity: '', agentActive: false, agentMs: 0, firstResponseMs: 0, latency: null,
-          micMuted: false, speakerMuted: false,
+          micMuted: false, autoMuted: false, speakerMuted: false,
         })
         // Microphone first: permission can take a second on its own.
         try {
@@ -2031,6 +2042,7 @@ window.__ModuleLoader__.load({
           this.update({ agentMs: Date.now() - this.agentSince })
         }, 500)
         this.update({ agentActive: true, agentMs: 0 })
+        this.setAutoMuted(true)
       }
 
       /** Stop the agent-working indicator and its clock. */
@@ -2038,6 +2050,8 @@ window.__ModuleLoader__.load({
         if (this.agentClock !== null) { clearInterval(this.agentClock); this.agentClock = null }
         if (!this.agentActive) return
         this.agentActive = false
+        this.autoMuteOverride = false
+        this.setAutoMuted(false)
         this.update({ agentActive: false, agentMs: 0 })
       }
 
@@ -2057,9 +2071,18 @@ window.__ModuleLoader__.load({
           this.seenAgentEvents.add(key)
           if (event.type === 'turn/start' || event.type === 'step/start') {
             this.touchAgent()
+            // A step that follows an answered question must mute again; the
+            // agent is already active, so touchAgent() alone would not.
+            this.setAutoMuted(true)
           } else if (event.type === 'tool/call') {
             this.touchAgent()
-            this.update({ activity: this.activityFromTool(String(event.data?.name ?? ''), event.data?.arguments) })
+            const toolName = String(event.data?.name ?? '')
+            if (toolName === 'ask_user_question') {
+              this.setAutoMuted(false)
+              this.update({ activity: t('正在等你回答', 'Waiting for your answer') })
+            } else {
+              this.update({ activity: this.activityFromTool(toolName, event.data?.arguments) })
+            }
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
             this.endAgentWork()
             this.update({ activity: '' })
@@ -2434,6 +2457,53 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Whether microphone frames are currently discarded for any reason. */
+      micIsMuted() {
+        return this.micMuted === true || this.autoMuted === true
+      }
+
+      /**
+       * Temporary auto-mute while the agent works.
+       *
+       * A user who explicitly opens the mic during auto-mute wins for the rest
+       * of that turn; the next turn arms auto-mute again.
+       * @param {boolean} muted - desired automatic state.
+       */
+      setAutoMuted(muted) {
+        const next = Boolean(muted) && this.autoMuteOverride !== true && this.settings?.autoMuteWhileThinking !== false
+        if (next === this.autoMuted) return
+        this.autoMuted = next
+        if (next) {
+          this.dropSpeculation('auto-muted')
+          this.recording = false
+          this.utterance = []
+          this.preroll = []
+          this.silentMs = 0
+          this.voicedMs = 0
+          this.elapsedMs = 0
+          this.update({ autoMuted: true, recording: false, level: 0 })
+        } else {
+          this.update({ autoMuted: false })
+        }
+      }
+
+      /**
+       * One-click toggle used by the mic control: opening during auto-mute also
+       * overrides auto-mute for this turn.
+       */
+      toggleMicMute() {
+        if (this.micIsMuted()) {
+          this.autoMuteOverride = true
+          this.micMuted = false
+          this.autoMuted = false
+          this.dropSpeculation('mic-unmuted')
+          this.update({ micMuted: false, autoMuted: false })
+          return
+        }
+        this.autoMuteOverride = false
+        this.setMicMuted(true)
+      }
+
       /**
        * Mute the assistant's playback without losing the saved volume.
        * @param {boolean} muted - whether playback should be silent.
@@ -2552,7 +2622,7 @@ window.__ModuleLoader__.load({
       .vg-call[data-mode="thinking"] .vg-status { color: rgba(240,244,255,.86); }
       .vg-detail { min-height: 0; margin-top: 1px; font-size: 10px; line-height: 1.3; color: rgba(233,238,255,.45); font-variant-numeric: tabular-nums; }
       .vg-detail[hidden] { display: none; }
-      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; border-radius: 13px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 10px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
+      .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; padding: 0 2px 4px; display: grid; align-content: start; gap: 6px; overflow: auto; scrollbar-width: thin; }
       .vg-scene .vg-row { display: none; gap: 6px; font-size: 12px; line-height: 1.5; color: rgba(233,238,255,.82); }
       .vg-scene .vg-row.has-text { display: flex; }
       .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.42); }
@@ -3048,8 +3118,10 @@ window.__ModuleLoader__.load({
       const statusFor = state => {
         if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
         if (state.phase === 'starting') return t('连接中…', 'Connecting…')
-        if (state.micMuted === true && (state.phase === 'listening' || state.recording)) {
-          return t('麦克风已静音', 'Microphone muted')
+        if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
+          return state.autoMuted === true && state.micMuted !== true
+            ? t('AI 工作中 · 麦克风已自动静音', 'Agent is working · microphone auto-muted')
+            : t('麦克风已静音', 'Microphone muted')
         }
         if (state.recording) return t('正在听你说…', 'Listening to you…')
         if (state.agentActive === true) {
@@ -3145,9 +3217,14 @@ window.__ModuleLoader__.load({
         scene.scrollTop = scene.scrollHeight
 
         // Controls
-        micControl.button.classList.toggle('on', snapshot.micMuted === true)
-        micControl.button.title = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
-        micControl.label.textContent = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
+        const micMuted = snapshot.micMuted === true || snapshot.autoMuted === true
+        micControl.button.classList.toggle('on', micMuted)
+        micControl.button.title = snapshot.autoMuted === true && snapshot.micMuted !== true
+          ? t('AI 思考中已自动静音，点一下开麦', 'Auto-muted while the agent works; tap to open')
+          : snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
+        micControl.label.textContent = snapshot.micMuted === true
+          ? t('取消静音', 'Unmute')
+          : snapshot.autoMuted === true ? t('自动静音', 'Auto-muted') : t('静音', 'Mute')
         pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
@@ -3170,7 +3247,7 @@ window.__ModuleLoader__.load({
         update()
       })
       micControl.button.addEventListener('click', () => {
-        channel.setMicMuted(!(channel.getSnapshot().micMuted === true))
+        channel.toggleMicMute()
       })
       hang.addEventListener('click', () => void channel.stop())
       pillHang.addEventListener('click', () => void channel.stop())
@@ -3524,6 +3601,17 @@ window.__ModuleLoader__.load({
           field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
           field(t('第一句开口字符（0=等句号）', 'First-chunk characters (0 = wait for a full stop)'), 'firstChunkChars', { type: 'number', min: 0, max: 80, step: 2 }),
           field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
+
+          h('label', { style: styles.field },
+            h('span', { style: styles.fieldLabel }, t('AI 工作时自动静音麦克风', 'Auto-mute microphone while the agent works')),
+            h('input', {
+              type: 'checkbox',
+              checked: draft.autoMuteWhileThinking !== false,
+              onChange: event => setDraft({ ...draft, autoMuteWhileThinking: event.target.checked }),
+            }),
+            h('span', { style: styles.hint }, t('思考、跑工具时自动关麦；回答结束或需要你回答时自动打开。点窗口里的「自动静音」可临时开麦。',
+              'Muted while thinking or running tools; reopens when the turn ends or the agent asks you. Tap Auto-muted in the window to open early.')),
+          ),
 
           h('div', { style: styles.field },
             h('span', { style: styles.fieldLabel }, t('麦克风', 'Microphone')),
