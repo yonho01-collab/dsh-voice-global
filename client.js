@@ -64,6 +64,11 @@ window.__ModuleLoader__.load({
       minSpeechMs: 200,
       maxUtteranceMs: 14000,
       maxChars: 600,
+      // A voice reply can start on its first clause instead of its first full
+      // stop. The comma cut usually sends the first synthesis request a second
+      // earlier, which is most of the delay a listener notices. 0 waits for the
+      // punctuation, the old behaviour.
+      firstChunkChars: 14,
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -254,6 +259,8 @@ window.__ModuleLoader__.load({
      * @param {string} buffer - accumulated text.
      * @param {boolean} flush - whether to emit trailing text without a terminator.
      * @param {number} maxChars - longest single synthesis request.
+     * @param {number} [eager] - cut the first piece at the first clause break
+     *   once it is at least this long; 0 waits for a full stop.
      * @returns {{ sentences: string[], rest: string }} split result.
      */
     /**
@@ -288,10 +295,14 @@ window.__ModuleLoader__.load({
         .replace(/\n/g, '，')
     }
 
-    function splitSentences(buffer, flush, maxChars) {
+    function splitSentences(buffer, flush, maxChars, eager = 0) {
       const sentences = []
       let rest = buffer
       const terminator = /[。！？!?；;\n]/
+      const clause = /[，,、：:]/
+      // Only the reply's first piece is cut eagerly: once it is spoken the rest
+      // can wait for natural sentence boundaries.
+      let eagerLeft = Math.max(0, Number(eager) || 0)
       for (;;) {
         const text = rest
         if (text.trim().length === 0) {
@@ -300,8 +311,18 @@ window.__ModuleLoader__.load({
           return { sentences, rest }
         }
         let cut = -1
+        let soft = -1
         for (let i = 0; i < text.length; i += 1) {
-          if (terminator.test(text[i])) { cut = i + 1; break }
+          const ch = text[i]
+          if (terminator.test(ch)) { cut = i + 1; break }
+          if (clause.test(ch)) soft = i + 1
+          if (eagerLeft > 0) {
+            // Speaking starts on the first clause long enough to sound natural,
+            // instead of waiting for the full stop several tokens away.
+            if (soft >= eagerLeft) { cut = soft; break }
+            // A clause-less opening still must not run to maxChars.
+            if (i + 1 >= eagerLeft * 2) { cut = i + 1; break }
+          }
           if (i + 1 >= maxChars) { cut = i + 1; break }
         }
         if (cut < 0) {
@@ -311,7 +332,10 @@ window.__ModuleLoader__.load({
           return { sentences, rest: '' }
         }
         const piece = text.slice(0, cut).trim()
-        if (piece) sentences.push(piece)
+        if (piece) {
+          sentences.push(piece)
+          eagerLeft = 0
+        }
         rest = text.slice(cut)
         if (rest.trim().length === 0 && !flush) return { sentences, rest }
       }
@@ -584,10 +608,10 @@ window.__ModuleLoader__.load({
         const startedAt = Date.now()
         this.fillerTimer = setTimeout(() => {
           this.fillerTimer = null
-          if (!this.awaiting || this.replyText !== '' || Date.now() - startedAt < 3000) return
+          if (!this.awaiting || this.replyText !== '' || Date.now() - startedAt < 1500) return
           trace('filler:sent')
           void this.speak(t('嗯，我看一下。', 'Mm, let me look.'))
-        }, 4000)
+        }, 2200)
       }
 
       /** Cancel the pending filler; the real answer arrived first. */
@@ -1189,7 +1213,10 @@ window.__ModuleLoader__.load({
       flushSentences(flush) {
         const settings = this.settings ?? loadSettings()
         const maxChars = Number(settings.maxChars ?? this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT)
-        const { sentences, rest } = splitSentences(this.pending, flush, maxChars)
+        // The reply's first piece may start on a clause so speech begins sooner;
+        // every later piece still waits for a full stop.
+        const eager = this.spokenSentences === 0 ? Number(settings.firstChunkChars ?? 0) : 0
+        const { sentences, rest } = splitSentences(this.pending, flush, maxChars, eager)
         this.pending = rest
         const budget = Number(settings.maxSpokenSentences ?? 3)
         for (const sentence of sentences) {
@@ -1884,6 +1911,7 @@ window.__ModuleLoader__.load({
           field(t('最长一句（毫秒）', 'Max utterance (ms)'), 'maxUtteranceMs', { type: 'number', min: 1000, max: 15000, step: 500 }),
           field(t('最多念几句（其余只显示）', 'Spoken sentences per reply'), 'maxSpokenSentences', { type: 'number', min: 1, max: 10, step: 1 }),
           field(t('单句最长字符', 'Max characters per sentence'), 'maxChars', { type: 'number', min: 60, max: 2000, step: 20 }),
+          field(t('第一句开口字符（0=等句号）', 'First-chunk characters (0 = wait for a full stop)'), 'firstChunkChars', { type: 'number', min: 0, max: 80, step: 2 }),
           field(t('播放音量', 'Playback volume'), 'volume', { type: 'number', min: 0, max: 1, step: 0.05 }),
 
           h('div', { style: styles.field },

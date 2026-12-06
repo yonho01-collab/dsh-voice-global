@@ -92,6 +92,17 @@ if (splitSource) {
   assert(flushed.sentences[0] === '后面还有', 'flush emits the trailing text')
   const long = splitSentences('长'.repeat(700), false, 600)
   assert(long.sentences[0].length === 600, 'caps an unterminated sentence at maxChars')
+
+  // Eager first piece: speech starts on a clause instead of the full stop.
+  const eager = splitSentences('我这边先确认一下，然后告诉你结果', false, 600, 8)
+  assert(eager.sentences[0]?.replace(/[，,]$/, '') === '我这边先确认一下', 'cuts the first piece at a clause')
+  assert(eager.rest === '然后告诉你结果', 'keeps the text after the clause')
+  const clauseLess = splitSentences('长'.repeat(40), false, 600, 14)
+  assert(clauseLess.sentences[0]?.length === 28, 'a clause-less opening stops at twice the target')
+  const eagerOff = splitSentences('我这边先确认一下，然后告诉你结果', false, 600, 0)
+  assert(eagerOff.sentences.length === 0, 'zero keeps the full-stop behaviour')
+  const mixed = splitSentences('我这边先确认一下，然后告诉你结果。接着再说别的。', false, 600, 8)
+  assert(mixed.sentences[1] === '然后告诉你结果。', 'later pieces still wait for a full stop')
 }
 
 // Hotkey matching.
