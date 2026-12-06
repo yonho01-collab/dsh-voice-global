@@ -31,6 +31,22 @@
 
 ## 安装
 
+**从 GitHub（推荐）**
+
+在 DSH 里：**插件 → 添加插件**，输入：
+
+```
+github:yonho01-collab/dsh-voice-global
+```
+
+也可以用发布包里附带的预构建 tarball（版本号以当前 Release 为准）：
+
+```sh
+dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/download/v0.4.2/dsh-voice-global-0.4.2.tgz
+```
+
+**从本地目录（开发）**
+
 在 DSH 里：**插件 → 添加插件 → 本地目录**，选这个仓库的目录。
 
 或者用 `plugin_manager`：
@@ -39,7 +55,7 @@
 { "action": "install_bundle", "target": "/绝对路径/dsh-voice-global" }
 ```
 
-装好后**重启一次应用**（Host 半边要创建「语音频道」工作区文件夹），之后刷新页面即可在左侧栏「＋ 新对话」下方看到电话图标。
+装好后**重启一次应用**（Host 半边要创建「语音频道」工作区文件夹），之后刷新页面即可在左侧栏「＋ 新对话」下方看到电话图标。插件市场收录后，也可以直接在 **DSH 市场** 搜索安装。
 
 Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文件夹；如果该目录不可写，会依次回落到 `~/Documents/DeepSeek Harness/语音频道`、`~/.dsh/voice-global/语音频道`。都失败时通话仍可用，只是历史会话留在默认工作区。
 
