@@ -16,6 +16,27 @@ window.__ModuleLoader__.load({
     const speechHolder = { service: null }
 
     /**
+     * Look a remote namespace up directly on the connection.
+     *
+     * The declared-inject path can stay pending when the owning client mounts
+     * late, which left the dock saying "no speech plugin" on a healthy Host.
+     * The mounted namespace table is always current, so prefer reading it.
+     * @param {any} ctx - client plugin context.
+     * @param {string} name - namespace name, e.g. voiceSpeech.
+     * @returns {any} the service, or null.
+     */
+    function remoteService(ctx, name) {
+      try {
+        const namespaces = ctx?.remote?.namespaces
+        if (!namespaces) return null
+        const entry = namespaces instanceof Map ? namespaces.get(name) : namespaces[name]
+        return entry?.service ?? null
+      } catch {
+        return null
+      }
+    }
+
+    /**
      * The personal-agent call channel. Opening its stream makes the Host treat
      * this session as a live voice call and inject its own call prompt, which is
      * how the official voice UI gets its spoken-language behaviour.
@@ -468,7 +489,7 @@ window.__ModuleLoader__.load({
         // Filled by the optional `remote.voiceSpeech` stage in apply(); reading
         // the namespace off `ctx.remote` here would be gated by the runner and
         // throw, because it is deliberately not part of this plugin's inject.
-        let service = speechHolder.service
+        let service = speechHolder.service ?? remoteService(this.ctx, 'voiceSpeech')
         if (service === null) {
           let remote = null
           try {
@@ -511,7 +532,7 @@ window.__ModuleLoader__.load({
 
       /** Tell the Host this session is on a call, so it injects the call prompt. */
       openPresence(sessionId) {
-        const service = personalHolder.service
+        const service = personalHolder.service ?? remoteService(this.ctx, 'personalAgent')
         if (!service || typeof service.call !== 'function' || !sessionId) return
         this.closePresence()
         const abort = new AbortController()
