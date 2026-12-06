@@ -114,7 +114,8 @@ const result = await page.evaluate(() => {
   channel.update({ phase: 'listening', duration: 83, micMuted: false, speakerMuted: false })
   out.listeningVisible = visible(call)
   out.status = call.querySelector('.vg-status').textContent
-  out.timer = call.querySelector('.vg-top-timer').textContent
+  out.timer = call.querySelector('.vg-timer').textContent
+  out.timerVisible = call.querySelector('.vg-timer-row') !== null && call.querySelector('.vg-timer').getBoundingClientRect().height > 8
   out.animationMode = call.dataset.mode
   out.rect = call.getBoundingClientRect().toJSON()
   out.waveWherePhoneWas = (() => {
@@ -142,7 +143,7 @@ const result = await page.evaluate(() => {
 
   // Timer follows the channel clock.
   channel.update({ duration: 125 })
-  out.timerUpdated = call.querySelector('.vg-top-timer').textContent === '02:05'
+  out.timerUpdated = call.querySelector('.vg-timer').textContent === '02:05'
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
   window.__vgSmoke = { channel, call, pill, controls, scene, dispose, disposeStyles }
   return out
@@ -151,6 +152,7 @@ const result = await page.evaluate(() => {
 check(result.idleHidden, 'idle leaves the call window and pill hidden')
 check(result.listeningVisible, 'starting a call shows the window')
 check(result.status === '在听 · 直接说话', 'the status mirrors the channel', result.status)
+check(result.timerVisible, 'the call timer stays visible in the window')
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
 check(result.waveWherePhoneWas, 'the waveform takes the old phone-icon slot')

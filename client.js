@@ -2421,7 +2421,9 @@ window.__ModuleLoader__.load({
       .vg-call-top:active { cursor: grabbing; }
       .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
       .vg-call-top .vg-live-dot { width: 5px; height: 5px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 6px rgba(82,227,165,.8); }
-      .vg-top-timer { margin-left: auto; font-size: 11px; letter-spacing: .04em; font-variant-numeric: tabular-nums; color: rgba(240,244,255,.82); }
+      .vg-timer-row { display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
+      .vg-timer-label { font-size: 9px; color: rgba(233,238,255,.45); }
+      .vg-timer { font-size: 18px; font-weight: 300; letter-spacing: .06em; font-variant-numeric: tabular-nums; color: rgba(244,247,255,.94); }
       .vg-min { width: 22px; height: 22px; border-radius: 11px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 12px; line-height: 1; cursor: pointer; display: grid; place-items: center; flex: none; }
       .vg-min:hover { background: rgba(255,255,255,.14); }
       .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 6px 12px 0; overflow: hidden; }
@@ -2765,9 +2767,7 @@ window.__ModuleLoader__.load({
       const minButton = el('button', 'vg-min', '−')
       minButton.type = 'button'
       minButton.title = t('收起为小窗', 'Collapse')
-      const timer = el('div', 'vg-top-timer', '00:00')
       top.appendChild(enc)
-      top.appendChild(timer)
       top.appendChild(minButton)
 
       const stage = el('div', 'vg-stage')
@@ -2777,6 +2777,10 @@ window.__ModuleLoader__.load({
       waveWrap.appendChild(wave)
       const name = el('div', 'vg-name', t('语音频道', 'Voice channel'))
       const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
+      const timerRow = el('div', 'vg-timer-row')
+      timerRow.appendChild(el('span', 'vg-timer-label', t('通话时长', 'Duration')))
+      const timer = el('div', 'vg-timer', '00:00')
+      timerRow.appendChild(timer)
 
       const scene = el('div', 'vg-scene')
       const userRow = el('div', 'vg-row')
@@ -2793,6 +2797,7 @@ window.__ModuleLoader__.load({
       stage.appendChild(waveWrap)
       stage.appendChild(name)
       stage.appendChild(status)
+      stage.appendChild(timerRow)
       stage.appendChild(scene)
 
       const bottom = el('div', 'vg-bottom')
