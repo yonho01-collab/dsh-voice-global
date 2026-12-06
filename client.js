@@ -1186,7 +1186,12 @@ window.__ModuleLoader__.load({
         if (this.voiceWorkspaceId !== null) return this.voiceWorkspaceId
         let list = null
         try {
-          list = this.ctx.workspaces?.list ?? null
+          // Optional service: read it at call time instead of making it a hard
+          // activation dependency, so a profile without the Workspace UI still
+          // gets the call feature (sessions then fall back to the default
+          // Workspace). `get` also covers contexts that expose services lazily.
+          const workspaces = this.ctx.get?.('workspaces') ?? this.ctx.workspaces ?? null
+          list = workspaces?.list ?? null
         } catch {
           list = null
         }
@@ -3217,7 +3222,7 @@ window.__ModuleLoader__.load({
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote', 'workspaces'],
+      inject: ['slots', 'sessions', 'remote'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
