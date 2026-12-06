@@ -121,6 +121,7 @@ const result = await page.evaluate(() => {
   call.querySelector('.vg-min').click()
   out.collapsed = !visible(call) && visible(pill)
   out.pillTimer = pill.querySelector('.vg-pill-time').textContent
+  out.pillStatus = pill.querySelector('.vg-pill-name').textContent
   pill.click()
   out.expandedAgain = visible(call) && !visible(pill)
 
@@ -149,6 +150,7 @@ check(result.timer === '01:23', 'the timer formats the call duration', result.ti
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
+check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
 check(result.expandedAgain, 'clicking the pill restores the window')
 check(result.micMuted, 'the microphone control mutes the channel')
 check(result.speakerMuted, 'the speaker control mutes playback')

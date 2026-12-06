@@ -1173,22 +1173,6 @@ window.__ModuleLoader__.load({
         this.update({ phase: 'idle', level: 0, error: null })
       }
 
-      /**
-       * Hang up and dial again on a brand-new session.
-       *
-       * One remembered session is right for a running conversation, but a
-       * transcript that has been growing for hours makes every reply slower and
-       * gives the model a backlog it has to read past. Clearing the remembered
-       * id makes `openSession` mint a fresh one.
-       * @returns {Promise<void>} resolves when the new call is up.
-       */
-      async startFresh() {
-        if (this.state.phase !== 'idle') await this.stop(false, false)
-        localStorage.removeItem(SESSION_KEY)
-        localStorage.removeItem(PRESET_KEY)
-        await this.start()
-      }
-
       /** Create or reopen the dedicated voice session and watch its replies. */
       /**
        * Resolve the dedicated Workspace the Host prepared for call history.
@@ -2895,7 +2879,23 @@ window.__ModuleLoader__.load({
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
         pillTime.textContent = clock
-        pillName.textContent = minimized ? (snapshot.recording ? t('你在说…', 'You are speaking') : t('通话中', 'In call')) : t('通话中', 'In call')
+        // The pill is what remains while the window is collapsed: it has to say
+        // whose turn it is, not just that a call exists.
+        pillName.textContent = snapshot.phase === 'error'
+          ? t('出错', 'Error')
+          : snapshot.recording
+            ? t('在听你说…', 'Listening')
+            : snapshot.phase === 'thinking'
+              ? snapshot.stage === 'queued'
+                ? t('等上一轮', 'Queued')
+                : snapshot.stage === 'transcribing'
+                  ? t('识别中', 'Transcribing')
+                  : t('思考中', 'Thinking')
+              : snapshot.phase === 'speaking'
+                ? t('AI 说话中', 'AI speaking')
+                : snapshot.phase === 'starting'
+                  ? t('连接中', 'Connecting')
+                  : t('通话中', 'In call')
         call.setAttribute('aria-label', `${label} · ${status.textContent}`)
 
         // Transcript card
