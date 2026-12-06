@@ -959,6 +959,80 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
+// -------------------------------------------------------------- scenario 15
+// Calls live in the dedicated voice Workspace, one timestamped Session each,
+// and the mute controls drop or silence audio locally.
+{
+  const channel = new VoiceChannel({ sessions: {}, remote: {}, effect() {}, slots: {} })
+  channel.settings = { agentPreset: '', sessionTitle: '语音频道' }
+  const created = []
+  const renamed = []
+  let counter = 0
+  const binding = {
+    eventSource: { subscribe: () => () => {}, getSnapshot: () => ({ change: null }) },
+    session: { rename: async title => { renamed.push(title) } },
+  }
+  channel.ctx = {
+    sessions: {
+      async create(options) {
+        created.push(options)
+        counter += 1
+        return `voice-session-${counter}`
+      },
+      retain(id) {
+        return {
+          ready: Promise.resolve(),
+          binding,
+          release() {},
+          sessionId: id,
+        }
+      },
+    },
+    remote: {},
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          items: [{
+            workspaceId: 'ws-voice',
+            title: '语音频道',
+            path: '/tmp/Documents/deepseek-harness/语音频道',
+          }],
+        }),
+      },
+    },
+  }
+  const workspaceId = await channel.resolveVoiceWorkspace()
+  check(workspaceId === 'ws-voice', 'scenario 15: the voice Workspace is discovered by title', workspaceId)
+  check(/^语音频道 · \d{2}-\d{2} \d{2}:\d{2}$/u.test(channel.sessionTitleForNow()),
+    'scenario 15: session titles carry the call time', channel.sessionTitleForNow())
+  await channel.openSession(0)
+  await channel.openSession(0)
+  check(created.length === 2, 'scenario 15: every call creates its own session', created.length)
+  check(created.every(options => options.workspaceId === 'ws-voice'), 'scenario 15: sessions are created inside the voice Workspace', created)
+  check(renamed.length === 2, 'scenario 15: each call session is titled', renamed.length)
+
+  // Mute controls are local and reversible.
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  channel.setMicMuted(true)
+  check(channel.getSnapshot().micMuted === true && channel.recording === false,
+    'scenario 15: muting the microphone drops the live capture')
+  channel.setMicMuted(false)
+  check(channel.getSnapshot().micMuted === false, 'scenario 15: the microphone unmutes')
+  channel.setSpeakerMuted(true)
+  check(channel.getSnapshot().speakerMuted === true && speaker.volume === 0,
+    'scenario 15: muting the speaker silences playback')
+  channel.setSpeakerMuted(false)
+  check(channel.getSnapshot().speakerMuted === false && speaker.volume > 0,
+    'scenario 15: unmuting restores the saved volume')
+
+  // Without the Host-prepared Workspace the call still works, in the default one.
+  const fallback = new VoiceChannel({ sessions: {}, remote: {} })
+  fallback.ctx.workspaces = { list: { getSnapshot: () => ({ phase: 'ready', items: [] }) } }
+  check(await fallback.resolveVoiceWorkspace() === null, 'scenario 15: a missing voice Workspace falls back to no workspace')
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')

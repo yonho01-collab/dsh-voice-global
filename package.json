@@ -1,7 +1,7 @@
 {
   "name": "dsh-voice-global",
-  "version": "0.1.0",
-  "description": "Global floating voice channel for DeepSeek Harness: talk to a dedicated voice session from anywhere, using the installed speech provider for ASR and TTS",
+  "version": "0.2.0",
+  "description": "Global phone-style voice channel for DeepSeek Harness: one tap under New session, a draggable call window, and timestamped call history in a dedicated folder",
   "type": "module",
   "private": true,
   "exports": {
@@ -17,7 +17,8 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "test"
+    "test",
+    "design"
   ],
   "dsh": {
     "bundle": {
@@ -29,7 +30,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-api-remotes",
-        "@deepseek-ai/dsh-api-session-controller"
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller"
       ]
     }
   },
@@ -42,6 +44,7 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "node test/harness.mjs && node test/pipeline.mjs"
+    "test": "node test/harness.mjs && node test/pipeline.mjs",
+    "test:ui": "node test/ui-smoke.mjs"
   }
 }

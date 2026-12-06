@@ -68,8 +68,9 @@ const context = {
 await plugin.apply(context)
 
 assert(injected.includes('settings.section'), 'contributes to settings.section')
+assert(injected.includes('sidebar.session.action'), 'contributes the sidebar entry')
 assert(!injected.includes('shell.overlay'), 'the call dock no longer rides the overlay slot')
-assert(registered.length === 1, 'registers exactly one slot (settings)')
+assert(registered.length === 2, 'registers the settings section and the sidebar entry')
 for (const entry of registered) {
   let tree
   try { tree = entry.component() } catch (error) { console.error('THREW', entry.name, String(error)) }
@@ -78,6 +79,15 @@ for (const entry of registered) {
 
 const settings = registered.find(entry => entry.name === 'settings.section')
 assert(typeof settings?.label === 'function' && settings.label().length > 0, 'settings section has a label')
+
+const sidebar = registered.find(entry => entry.name === 'sidebar.session.action')
+let sidebarTree
+try {
+  sidebarTree = sidebar.component({ children: React.createElement('span', null, 'new session'), wide: true })
+} catch (error) {
+  console.error('THREW sidebar', String(error))
+}
+assert(sidebarTree !== undefined && sidebarTree !== null, 'renders the sidebar entry with the host content')
 
 // Split helpers are internal; exercise them through a tiny re-open of the
 // module scope by evaluating the helper bodies with the same source.

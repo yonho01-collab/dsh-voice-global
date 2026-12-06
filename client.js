@@ -43,10 +43,10 @@ window.__ModuleLoader__.load({
      */
     const personalHolder = { service: null }
 
-    /** Where the reusable voice-session id is remembered between page loads. */
-    const SESSION_KEY = 'dsh.voice-global.session'
-    /** Which Agent preset that remembered session was created with. */
-    const PRESET_KEY = 'dsh.voice-global.session-preset'
+    /** Workspace that groups the voice conversations in the sidebar. */
+    const VOICE_WORKSPACE_TITLE = '语音频道'
+    /** Window position/minimized state, remembered between page loads. */
+    const WINDOW_KEY = 'dsh.voice-global.window'
     /** Where the call preferences are remembered between page loads. */
     const SETTINGS_KEY = 'dsh.voice-global.settings'
     /**
@@ -557,6 +557,8 @@ window.__ModuleLoader__.load({
           recording: false,
           stage: '',
           waitedMs: 0,
+          micMuted: false,
+          speakerMuted: false,
         }
         this.listeners = new Set()
         this.reference = null
@@ -617,6 +619,16 @@ window.__ModuleLoader__.load({
         this.turnMarks = null
         /** First-audio delay of the last turn in milliseconds. */
         this.firstResponseMs = 0
+        /** Local microphone mute; muted frames are never captured or sent. */
+        this.micMuted = false
+        /** Playback mute; keeps the remembered volume for unmuting. */
+        this.speakerMuted = false
+        /** Volume restored when speaker mute is switched off. */
+        this.unmutedVolume = Number(DEFAULT_SETTINGS.volume)
+        /** Workspace id that owns the calls, when the Host registered one. */
+        this.voiceWorkspaceId = null
+        /** Sidebar/phone-window title of the call currently running. */
+        this.voiceSessionTitle = ''
         /** Pending-answer counter and its interval. */
         this.waitTimer = null
         /** Fallback utterance for a slow model. */
@@ -1003,11 +1015,15 @@ window.__ModuleLoader__.load({
         // moved from a quiet desk to a café since the last one.
         this.noiseFloor = Infinity
         this.calibrateUntil = 0
-        this.speaker = new Speaker(Number(this.settings.volume) || 1)
+        this.micMuted = false
+        this.speakerMuted = false
+        this.unmutedVolume = Number(this.settings.volume) || 1
+        this.speaker = new Speaker(this.unmutedVolume)
         this.speaker.onIdle = () => this.settlePlayback()
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
           stage: '', waitedMs: 0, firstResponseMs: 0, latency: null,
+          micMuted: false, speakerMuted: false,
         })
         // Microphone first: permission can take a second on its own.
         try {
@@ -1174,6 +1190,70 @@ window.__ModuleLoader__.load({
       }
 
       /** Create or reopen the dedicated voice session and watch its replies. */
+      /**
+       * Resolve the dedicated Workspace the Host prepared for call history.
+       *
+       * The Host half creates and registers a `语音频道` workspace at startup.
+       * Its list can still be loading when the first call begins, so wait a
+       * moment before falling back to the active Workspace.
+       * @returns {Promise<string | null>} the Workspace id, or null when absent.
+       */
+      async resolveVoiceWorkspace() {
+        if (this.voiceWorkspaceId !== null) return this.voiceWorkspaceId
+        let list = null
+        try {
+          list = this.ctx.workspaces?.list ?? null
+        } catch {
+          list = null
+        }
+        if (list === null || typeof list.getSnapshot !== 'function') {
+          trace('workspace:unavailable')
+          return null
+        }
+        const deadline = Date.now() + 2500
+        for (;;) {
+          const snapshot = list.getSnapshot()
+          if (snapshot?.phase === 'ready') {
+            const items = Array.isArray(snapshot.items) ? snapshot.items : []
+            const found = items.find(item => item.title === VOICE_WORKSPACE_TITLE)
+              ?? items.find(item => String(item.path ?? '').endsWith(`/${VOICE_WORKSPACE_TITLE}`))
+            if (found) {
+              this.voiceWorkspaceId = found.workspaceId
+              trace('workspace:found')
+              return found.workspaceId
+            }
+            trace('workspace:missing')
+            return null
+          }
+          if (Date.now() >= deadline) {
+            trace('workspace:pending')
+            return null
+          }
+          await new Promise(resolve => setTimeout(resolve, 120))
+        }
+      }
+
+      /**
+       * Title for this call's Session: one chronological row per call.
+       * @returns {string} e.g. `语音频道 · 12-06 18:21`.
+       */
+      sessionTitleForNow() {
+        const now = new Date()
+        const pad = value => String(value).padStart(2, '0')
+        const stamp = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+        const base = this.settings?.sessionTitle || t('语音频道', 'Voice channel')
+        return `${base} · ${stamp}`
+      }
+
+      /**
+       * Create one timestamped Session for this call.
+       *
+       * Every call gets its own Session, so the sidebar's 语音频道 folder is a
+       * chronological history: open any row to read that call's transcript.
+       * The microphone is already live when this runs; the first utterance
+       * waits on `openSessionOnce`, not on the microphone.
+       * @param {number} generation - call identity captured at start.
+       */
       async openSession(generation = this.callGeneration) {
         const sessions = this.ctx.sessions
         // Everything below can await a host round trip. If the call was hung up
@@ -1181,23 +1261,24 @@ window.__ModuleLoader__.load({
         // binding, presence or subscription on the idle channel.
         const stale = () => generation !== this.callGeneration
         const preset = this.settings?.agentPreset || ''
-        const storedPreset = localStorage.getItem(PRESET_KEY) ?? ''
-        let stored = localStorage.getItem(SESSION_KEY)
-        // A session keeps the preset it was created with, so switching presets
-        // must start a fresh one instead of silently keeping the old persona.
-        if (stored !== null && storedPreset !== preset) {
-          trace(`session:preset-changed ${storedPreset || '(default)'} -> ${preset || '(default)'}`)
-          localStorage.removeItem(SESSION_KEY)
-          stored = null
+        const workspaceId = await this.resolveVoiceWorkspace()
+        if (stale()) return
+        const target = workspaceId === null ? {} : { workspaceId }
+        let id
+        if (preset) {
+          try {
+            id = await sessions.create({ ...target, agentPreset: preset })
+          } catch (error) {
+            // A profile without this preset must still be able to call; the
+            // voice session then runs whatever the default preset is.
+            trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
+            this.update({ presetMissing: true })
+            id = await sessions.create(target)
+          }
+        } else {
+          id = await sessions.create(target)
         }
-        // One stable identity for this browser: remembered across reloads, and
-        // reused by the Host whenever that Session is still blank, so retrying
-        // a failed call does not leave blank Sessions behind.
-        let id = stored || `voice-global-${crypto.randomUUID()}`
-        if (!stored) {
-          localStorage.setItem(SESSION_KEY, id)
-          localStorage.setItem(PRESET_KEY, preset)
-        }
+        if (stale()) return
         let reference = null
         try {
           reference = sessions.retain(id, { source: 'voice-global' })
@@ -1206,46 +1287,23 @@ window.__ModuleLoader__.load({
           trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
           reference = null
         }
-        // A retained Session without a live binding is not usable (the Host
-        // never materialized it); treat it as absent instead of reusing it.
-        if (reference !== null && !reference.binding) {
-          trace('session:no-binding')
-          try { reference.release() } catch { /* released */ }
-          reference = null
-        }
-        if (stale()) {
+        if (stale() || reference === null || !reference.binding) {
           if (reference !== null) { try { reference.release() } catch { /* released */ } }
-          return
-        }
-        if (reference === null) {
-          // Either the Session is gone or the Host reported a conflict; asking
-          // create with the same identity reuses it when it is reusable and
-          // mints a fresh one otherwise.
-          if (preset) {
-            try {
-              id = await sessions.create({ sessionId: id, agentPreset: preset })
-            } catch (error) {
-              // A profile without this preset must still be able to call; the
-              // voice session then runs whatever the default preset is.
-              trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
-              this.update({ presetMissing: true })
-              id = await sessions.create({ sessionId: id })
-            }
-          } else {
-            id = await sessions.create({ sessionId: id })
+          if (!stale()) {
+            trace('session:no-binding')
+            throw new Error(t('语音会话没有就绪，请点重试', 'The voice session did not become ready; retry'))
           }
-          reference = sessions.retain(id, { source: 'voice-global' })
-          await reference.ready
-          if (stale()) { try { reference.release() } catch { /* released */ } return }
-          localStorage.setItem(SESSION_KEY, id)
-          try { await reference.binding.session.rename(this.settings?.sessionTitle || t('语音频道', 'Voice channel')) } catch { /* title is optional */ }
-        }
-        if (stale()) {
-          if (reference !== null) { try { reference.release() } catch { /* released */ } }
           return
         }
+        this.voiceSessionTitle = this.sessionTitleForNow()
+        try {
+          await reference.binding.session.rename(this.voiceSessionTitle)
+        } catch {
+          // The title is a convenience for the history list, never a blocker.
+        }
+        if (stale()) { try { reference.release() } catch { /* released */ } return }
         this.reference = reference
-        this.binding = this.reference.binding
+        this.binding = reference.binding
         await this.openPresence(id)
         if (stale()) {
           this.closePresence()
@@ -1390,6 +1448,10 @@ window.__ModuleLoader__.load({
        * @param {number} rate - context sample rate in Hz.
        */
       onFrame(frame, rate) {
+        if (this.micMuted) {
+          if (this.state.level !== 0) this.update({ level: 0 })
+          return
+        }
         const catalog = this.catalog ?? {}
         const settings = this.settings ?? loadSettings()
         const threshold = Number(settings.threshold ?? catalog.threshold ?? 0.012)
@@ -2149,9 +2211,55 @@ window.__ModuleLoader__.load({
        */
       setVolume(volume) {
         const clamped = Math.max(0, Math.min(1, volume))
-        if (this.speaker !== null) this.speaker.volume = clamped
+        this.unmutedVolume = clamped
+        if (this.speaker !== null && !this.speakerMuted) this.speaker.volume = clamped
         this.settings = saveSettings({ volume: clamped })
         this.update({})
+      }
+
+      /**
+       * Mute or unmute the local microphone.
+       *
+       * Muting drops any partially captured utterance rather than submitting
+       * half of it later; frames arriving while muted are ignored entirely.
+       * @param {boolean} muted - whether input should be discarded.
+       */
+      setMicMuted(muted) {
+        const next = Boolean(muted)
+        if (next === this.micMuted) return
+        this.micMuted = next
+        if (next) {
+          this.dropSpeculation('mic-muted')
+          this.recording = false
+          this.utterance = []
+          this.preroll = []
+          this.silentMs = 0
+          this.voicedMs = 0
+          this.elapsedMs = 0
+          this.update({ micMuted: true, recording: false, level: 0 })
+        } else {
+          this.update({ micMuted: false })
+        }
+      }
+
+      /**
+       * Mute the assistant's playback without losing the saved volume.
+       * @param {boolean} muted - whether playback should be silent.
+       */
+      setSpeakerMuted(muted) {
+        const next = Boolean(muted)
+        if (next === this.speakerMuted) return
+        this.speakerMuted = next
+        if (this.speaker !== null) {
+          if (next) {
+            this.unmutedVolume = this.speaker.volume
+            this.speaker.volume = 0
+          } else {
+            this.speaker.volume = this.unmutedVolume || 1
+          }
+        }
+        if (next) this.speaker?.stop()
+        this.update({ speakerMuted: next })
       }
     }
 
@@ -2173,159 +2281,193 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------------- dock
 
     /**
-     * Bind the dock component to one channel and one context.
-     * @param {any} ctx - client plugin context.
-     * @returns {Function} React component.
+     * mm:ss for the call timer.
+     * @param {number} total - elapsed seconds.
+     * @returns {string} zero-padded clock text.
      */
-    function makeDock(ctx) {
-      const channel = new VoiceChannel(ctx)
-      // Diagnostic hook, opt-in so ordinary use keeps no globals: setting
-      // `dsh.voice-global.debug` to 1 exposes the channel on `__vgChannel`,
-      // which lets a maintainer drive one utterance past the microphone.
-      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
-        globalThis.__vgChannel = channel
+    function clockText(total) {
+      const seconds = Math.max(0, Math.floor(Number(total) || 0))
+      return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+    }
+
+    /** Stylesheet id shared by the sidebar entry and the call window. */
+    const STYLE_ID = 'dsh-voice-global/ui'
+
+    /** Sidebar entry styling: a quiet secondary row under New session. */
+    const SIDEBAR_CSS = `
+      .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
+      .vg-side-row { display: flex; width: 100%; min-width: 0; }
+      .vg-side-entry {
+        display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px;
+        padding: 0 9px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
+        color: var(--dsw-alias-label-secondary, #6a6a72); font: inherit; font-size: 13px; line-height: 1;
+        cursor: pointer; text-align: left; transition: background .12s ease, color .12s ease;
+      }
+      .vg-side-entry:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
+      .vg-side-entry:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
+      .vg-side-entry svg { flex: none; width: 16px; height: 16px; }
+      .vg-side-entry .vg-side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .vg-side-entry .vg-side-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--dsw-alias-label-tertiary, #9a9aa2); }
+      .vg-side-entry.rail { width: 36px; height: 36px; padding: 0; justify-content: center; }
+      .vg-side-entry.live { color: var(--dsw-alias-brand-primary, #2f6fed); }
+      .vg-side-entry.live .vg-side-time { color: var(--dsw-alias-brand-primary, #2f6fed); }
+      .vg-side-dot { width: 6px; height: 6px; border-radius: 3px; background: currentColor; box-shadow: 0 0 0 4px rgba(47,111,237,.12); flex: none; }
+    `
+
+    /** Phone-call window styling: a dark, self-contained call surface. */
+    const CALL_CSS = `
+      .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
+      .vg-call {
+        position: absolute; width: 360px; height: 640px; max-height: calc(100vh - 32px); pointer-events: auto;
+        border-radius: 30px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
+        background:
+          radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
+          radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%),
+          linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
+        box-shadow: 0 30px 80px rgba(7,10,24,.5), inset 0 1px 0 rgba(255,255,255,.08);
+        font-family: inherit; animation: vgIn .18s ease-out;
+      }
+      @keyframes vgIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+      .vg-call[hidden], .vg-pill[hidden] { display: none; }
+      .vg-grip { height: 30px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
+      .vg-grip:active { cursor: grabbing; }
+      .vg-grip i { width: 42px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
+      .vg-call-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 16px 0; font-size: 12px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
+      .vg-call-top:active { cursor: grabbing; }
+      .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 6px; }
+      .vg-call-top .vg-live-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
+      .vg-min { width: 28px; height: 28px; border-radius: 14px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 15px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+      .vg-min:hover { background: rgba(255,255,255,.14); }
+      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 16px 20px 0; overflow: hidden; }
+      .vg-avatar-wrap { position: relative; width: 108px; height: 108px; flex: none; display: grid; place-items: center; margin-top: 2px; }
+      .vg-ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.14); animation: vgRing 3s ease-out infinite; }
+      .vg-ring.r2 { animation-delay: 1s; }
+      .vg-ring.r3 { animation-delay: 2s; }
+      @keyframes vgRing { 0% { transform: scale(.72); opacity: .55; } 100% { transform: scale(1.42); opacity: 0; } }
+      .vg-avatar { position: relative; width: 84px; height: 84px; border-radius: 42px; display: grid; place-items: center; color: #eaf0ff;
+        background: linear-gradient(150deg, rgba(255,255,255,.18), rgba(255,255,255,.04)), linear-gradient(140deg, #4f6dff, #3148c9);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 18px 46px rgba(26,43,128,.55); }
+      .vg-avatar svg { width: 34px; height: 34px; }
+      .vg-name { margin-top: 14px; font-size: 18px; font-weight: 600; letter-spacing: .01em; }
+      .vg-status { margin-top: 4px; min-height: 18px; font-size: 13px; color: rgba(233,238,255,.58); }
+      .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
+      .vg-timer { margin-top: 6px; font-size: 32px; font-weight: 250; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+      .vg-wave { flex: none; height: 40px; display: flex; align-items: center; gap: 4px; margin-top: 12px; overflow: hidden; }
+      .vg-wave i { width: 3px; border-radius: 2px; background: rgba(224,232,255,.8); height: 10px; animation: vgBar 1s ease-in-out infinite; }
+      .vg-wave i:nth-child(3n) { animation-delay: .15s; }
+      .vg-wave i:nth-child(3n+1) { animation-delay: .3s; }
+      .vg-wave i:nth-child(4n) { animation-delay: .45s; }
+      .vg-wave i:nth-child(5n) { animation-delay: .6s; }
+      @keyframes vgBar { 0%, 100% { height: 8px; opacity: .5; } 50% { height: 30px; opacity: 1; } }
+      .vg-call[data-mode="recording"] .vg-wave i { background: #ffc46b; }
+      .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
+      .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.6s; opacity: .55; }
+      .vg-scene { width: 100%; margin-top: 10px; border-radius: 16px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 11px; display: none; gap: 5px; max-height: 60px; overflow: hidden; flex: none; }
+      .vg-scene.has-text { display: grid; }
+      .vg-scene.expanded { position: absolute; left: 20px; right: 20px; bottom: 8px; z-index: 2; max-height: 235px; overflow: auto; background: rgba(10, 14, 30, .94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 12px 30px rgba(0,0,0,.35); }
+      .vg-scene .vg-row { display: none; gap: 8px; font-size: 12px; line-height: 1.45; color: rgba(233,238,255,.78); }
+      .vg-scene .vg-row.has-text { display: flex; }
+      .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.4); }
+      .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.82); }
+      .vg-scene .vg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .vg-scene:not(.expanded) .vg-text { white-space: nowrap; }
+      .vg-bottom { flex: none; padding: 16px 22px 24px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 22px; }
+      .vg-ctl { display: grid; justify-items: center; gap: 7px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 11px; cursor: pointer; }
+      .vg-ctl .vg-bubble { width: 54px; height: 54px; border-radius: 27px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
+      .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
+      .vg-ctl .vg-bubble svg { width: 21px; height: 21px; color: rgba(240,244,255,.92); }
+      .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
+      .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
+      .vg-hang { width: 64px; height: 64px; border-radius: 32px; border: 0; display: grid; place-items: center; cursor: pointer;
+        background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 12px 28px rgba(229,52,63,.4); }
+      .vg-hang svg { width: 26px; height: 26px; }
+      .vg-hang-label { font-size: 11px; color: rgba(233,238,255,.58); margin-top: -2px; }
+      .vg-pill { position: absolute; width: 188px; height: 54px; border-radius: 27px; pointer-events: auto; color: #f4f6ff;
+        background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
+        box-shadow: 0 16px 40px rgba(7,10,24,.45); display: flex; align-items: center; gap: 9px; padding: 0 8px 0 14px;
+        font-family: inherit; animation: vgIn .18s ease-out; }
+      .vg-pill .vg-pill-dot { width: 7px; height: 7px; border-radius: 4px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
+      .vg-pill .vg-pill-time { font-size: 13px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+      .vg-pill .vg-pill-name { font-size: 10px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 58px; }
+      .vg-pill .vg-pill-hang { width: 34px; height: 34px; border-radius: 17px; border: 0; flex: none; cursor: pointer;
+        background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
+      .vg-pill .vg-pill-hang svg { width: 17px; height: 17px; }
+    `
+
+    /**
+     * Install the shared stylesheet once.
+     * @returns {() => void} disposer that removes the stylesheet.
+     */
+    function installStyles() {
+      if (typeof document === 'undefined' || !document.head) return () => {}
+      if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return () => {}
+      const style = document.createElement('style')
+      style.dataset.plugin = 'dsh-voice-global'
+      style.dataset.pluginCss = STYLE_ID
+      style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}`
+      document.head.appendChild(style)
+      return () => style.remove()
+    }
+
+    /**
+     * Build the React component that fills the sidebar's New-session HOC slot.
+     *
+     * It returns the host's own New-session content untouched, followed by one
+     * quiet row: idle, that row starts a call; during a call it shows the live
+     * timer and brings the dragged-away window back.
+     * @param {VoiceChannel} channel - shared call channel.
+     * @returns {Function} HOC component for `sidebar.session.action`.
+     */
+    function makeSidebarEntry(channel) {
+      /** 16px line-style phone glyph, matching DSH sidebar icons. */
+      function SidebarPhoneIcon() {
+        return h('svg', {
+          viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }, h('path', {
+          d: 'M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z',
+        }))
       }
 
-      /** @param {number} total - elapsed seconds. @returns {string} mm:ss. */
-      function clockText(total) {
-        const seconds = Math.max(0, Math.floor(Number(total) || 0))
-        const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
-        const ss = String(seconds % 60).padStart(2, '0')
-        return `${mm}:${ss}`
-      }
-
-      /** Five bars whose heights follow the microphone level. */
-      function Waveform({ level, active }) {
-        const bars = [0.45, 0.8, 1, 0.75, 0.5]
-        return h('div', { style: styles.wave, 'aria-hidden': true },
-          bars.map((scale, index) => {
-            const amplitude = Math.min(1, Math.max(0.08, (active ? level : 0.12) * scale * 2.2))
-            return h('span', {
-              key: index,
-              style: {
-                ...styles.waveBar,
-                height: `${Math.round(6 + amplitude * 26)}px`,
-                opacity: active ? 1 : 0.35,
-              },
-            })
-          }),
-        )
-      }
-
-      function VoiceDock() {
-        const [, force] = React.useState(0)
-        const [menuOpen, setMenuOpen] = React.useState(false)
-        const state = channel.getSnapshot()
-
+      /**
+       * Sidebar row under New session.
+       * @param {{children?: any, wide?: boolean}} props - host slot props.
+       * @returns {object} React element.
+       */
+      return function VoiceSidebarEntry({ children = null, wide = true } = {}) {
+        const [snapshot, setSnapshot] = React.useState(() => channel.getSnapshot())
         React.useEffect(() => {
-          const unsubscribe = channel.subscribe(() => force(value => value + 1))
-          const onKey = event => {
-            if (!matchesHotkey(event, loadSettings().hotkey)) return
-            if (channel.getSnapshot().phase === 'idle') void channel.start()
-            else void channel.stop()
-          }
-          window.addEventListener('keydown', onKey)
-          return () => { unsubscribe(); window.removeEventListener('keydown', onKey) }
+          const unsubscribe = channel.subscribe(() => setSnapshot(channel.getSnapshot()))
+          return unsubscribe
         }, [])
-
-        const active = state.phase !== 'idle'
-        const label = state.recording
-          ? t('你在说…', 'You are speaking…')
-          : {
-            starting: t('连接中', 'Connecting'),
-            listening: t('在听', 'Listening'),
-            thinking: t('思考中', 'Thinking'),
-            speaking: t('AI 说话中', 'AI speaking'),
-            error: t('出错', 'Error'),
-            idle: t('语音', 'Voice'),
-          }[state.phase] ?? ''
-        const speaking = state.phase === 'speaking'
-        const listening = state.phase === 'listening'
-
-        if (!active) {
-          return h('div', { style: styles.layer, 'data-testid': 'voice-global-layer' },
-            h('div', { style: styles.root, 'data-testid': 'voice-global-idle' },
-              h('button', {
-                type: 'button',
-                title: t('开始语音通话（⌥V）', 'Start a voice call (⌥V)'),
-                onClick: () => void channel.start(),
-                style: styles.startButton,
-              },
-              h('span', { style: styles.startIcon }, phoneIcon(false)),
-              h('span', null, t('语音通话', 'Voice call')),
-              ),
-            ),
-          )
-        }
-
-        return h('div', { style: styles.layer, 'data-testid': 'voice-global-active' },
-          h('div', { style: styles.callCard },
-            h('div', { style: styles.callHeader },
-              h('span', { style: styles.callStatusDot(speaking, state.phase) }),
-              h('span', { style: styles.callStatusText }, label),
-              h('span', { style: styles.callTimer, 'data-testid': 'voice-global-timer' }, clockText(state.duration)),
-            ),
-
-            h('div', { style: styles.callBody },
-              h(Waveform, { level: state.level, active: listening || speaking }),
-              h('div', { style: styles.callHint },
-                state.recording
-                  ? t('说完停一下就会发送', 'Pause when done and it sends')
-                  : speaking ? t('开口说话可以打断', 'Speak to interrupt')
-                    : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it')
-                      : t('处理中…', 'Working…'),
-              ),
-              state.presetMissing ? h('div', { style: styles.callHint }, t('口语预设未生效，重启应用后会自动用上', 'Spoken preset inactive — restart the app to apply it')) : null,
-              state.truncated ? h('div', { style: styles.callHint }, t('这段话后面还有内容，展开看文字', 'More was written than spoken — expand to read')) : null,
-              state.error ? h('div', { style: styles.callError }, state.error) : null,
-              (state.userText || state.assistantText) ? h('div', { style: styles.transcript },
-                state.userText ? h('div', { style: styles.transcriptRow },
-                  h('span', { style: styles.transcriptRole }, t('你', 'You')),
-                  h('span', { style: styles.transcriptText }, state.userText),
-                ) : null,
-                state.assistantText ? h('div', { style: styles.transcriptRow },
-                  h('span', { style: styles.transcriptRole }, 'AI'),
-                  h('span', { style: styles.transcriptText }, state.assistantText),
-                ) : null,
-              ) : null,
-            ),
-
-            h('div', { style: styles.callActions },
-              h('button', {
-                type: 'button',
-                title: menuOpen ? t('收起', 'Collapse') : t('更多', 'More'),
-                onClick: () => setMenuOpen(value => !value),
-                style: styles.circleButton,
-              }, menuOpen ? '⌄' : '⋯'),
-              h('button', {
-                type: 'button',
-                title: t('挂断（⌥V）', 'Hang up (⌥V)'),
-                onClick: () => void channel.stop(),
-                style: styles.hangupButton,
-              }, phoneIcon(true)),
-            ),
-
-            menuOpen ? h('div', { style: styles.sheet },
-              state.phase === 'error' ? h('button', {
-                type: 'button',
-                onClick: () => void channel.start(),
-                style: styles.sheetButton,
-              }, t('重试', 'Retry')) : null,
-              h('label', { style: styles.sheetRow },
-                h('span', { style: styles.sheetLabel }, t('音量', 'Volume')),
-                h('input', {
-                  type: 'range', min: 0, max: 1, step: 0.05,
-                  defaultValue: String(loadSettings().volume ?? 1),
-                  onChange: event => channel.setVolume(Number(event.target.value)),
-                  style: styles.sheetSlider,
-                }),
-              ),
-            ) : null,
+        const active = snapshot.phase !== 'idle'
+        const seconds = Math.max(0, Math.floor(Number(snapshot.duration) || 0))
+        const title = active
+          ? t('打开语音通话窗口', 'Open the call window')
+          : t('开始语音通话', 'Start a voice call')
+        const label = active ? `${clockText(seconds)} · ${t('通话中', 'In call')}` : t('语音通话', 'Voice call')
+        const classes = ['vg-side-entry', wide ? '' : 'rail', active ? 'live' : ''].filter(Boolean).join(' ')
+        return h('div', { style: { display: 'grid', gap: 4, width: '100%', minWidth: 0 } },
+          h('div', { style: { display: 'flex', width: '100%', minWidth: 0 } }, children),
+          h('button', {
+            type: 'button',
+            className: classes,
+            title,
+            'aria-label': title,
+            'data-testid': 'voice-global-sidebar-entry',
+            onClick: () => {
+              if (!active) void channel.start()
+              else window.dispatchEvent(new Event('voice-global:show-window'))
+            },
+          },
+          h(SidebarPhoneIcon),
+          wide ? h('span', { className: 'vg-side-label' }, t('语音通话', 'Voice call')) : null,
+          wide && active ? h('span', { className: 'vg-side-time' }, clockText(seconds)) : null,
+          active ? h('span', { className: 'vg-side-dot' }) : null,
           ),
         )
       }
-
-      return VoiceDock
     }
 
     /**
@@ -2462,322 +2604,415 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Mount the call dock as plain DOM on document.body.
+     * Mount the phone-style call window on document.body.
      *
-     * The slot system renders inside the frame's overlay layer, which the
-     * conversation column paints over: the control was present, visible to the
-     * DOM but not to the user and not clickable. A body-level fixed layer with
-     * the maximum z-index sidesteps that stacking context entirely.
+     * The window is a body-level fixed layer: the slot overlay is painted over
+     * by the conversation column, so a dock registered there is invisible to
+     * the user. It is draggable by its head, remembers its position, collapses
+     * to a small pill and mirrors the channel state with a phone-call layout.
      * @param {any} ctx - client plugin context.
+     * @param {VoiceChannel} channel - shared call channel.
      * @returns {() => void} disposer.
      */
-    function attachDock(ctx) {
-      // Host-side or test runs have no DOM; the call UI simply does not exist there.
-      if (typeof document === 'undefined' || typeof document.body === 'undefined') return () => {}
-      const channel = new VoiceChannel(ctx)
-      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
-        globalThis.__vgChannel = channel
-      }
+    function attachDock(ctx, channel) {
+      if (typeof document === 'undefined' || document.body === undefined) return () => {}
 
-      /** @returns {HTMLElement} a styled element. */
-      const mk = (tag, css, text) => {
+      const SVG_NS = 'http://www.w3.org/2000/svg'
+      /** Handset glyph, also used filled for the avatar and hang-up control. */
+      const PHONE_PATH = 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z'
+
+      /**
+       * Create one element with an optional class and text.
+       * @param {string} tag - element name.
+       * @param {string} [className] - class attribute.
+       * @param {string} [text] - text content.
+       * @returns {HTMLElement} the element.
+       */
+      const el = (tag, className, text) => {
         const node = document.createElement(tag)
-        if (css) node.style.cssText = css
+        if (className) node.className = className
         if (text !== undefined) node.textContent = text
         return node
       }
 
-      const host = mk('div', 'position:fixed;inset:0;pointer-events:none;z-index:2147483647')
-      host.setAttribute('data-testid', 'voice-global-layer')
-      const mount = mk('div', 'position:absolute;right:24px;bottom:110px;pointer-events:auto;font:inherit')
-      host.appendChild(mount)
-      // A window-level strip that says whose turn it is. The card is 236 px wide
-      // and usually collapsed, so "is it me or is it the AI" was a guess.
-      const strip = mk('div', 'position:fixed;left:50%;bottom:104px;transform:translateX(-50%);display:none;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:14px;background:rgba(24,24,27,.86);color:#fff;font:inherit;font-size:12px;font-weight:500;letter-spacing:.2px;white-space:nowrap;pointer-events:none')
-      strip.setAttribute('data-testid', 'voice-global-strip')
-      const stripDot = mk('span', 'width:7px;height:7px;border-radius:4px;background:#3b82f6;flex:none')
-      const stripText = mk('span', '')
-      strip.appendChild(stripDot)
-      strip.appendChild(stripText)
-      host.appendChild(strip)
-      document.body.appendChild(host)
-
-      let sheetOpen = false
-      let built = ''
       /**
-       * Last painted values. The channel publishes on every audio level frame
-       * and on a 200 ms wait clock; rebuilding the dock DOM each time is pure
-       * main-thread jank during the exact window that must stay smooth. Only
-       * the parts that actually changed are touched.
+       * Build a small inline SVG icon.
+       * @param {string|string[]} d - one or more path data strings.
+       * @param {object} [options] - filled vs stroked, plus an optional transform.
+       * @returns {SVGElement} the icon.
        */
-      const paint = { label: '', hint: '', timer: '', tone: '', transcript: '', sheet: '', level: -1, active: null }
-
-      const ICON_UP = 'M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z'
-      /** @returns {SVGElement} the handset glyph. */
-      const phone = down => {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      const icon = (d, options = {}) => {
+        const svg = document.createElementNS(SVG_NS, 'svg')
         svg.setAttribute('viewBox', '0 0 24 24')
-        svg.setAttribute('width', '16')
-        svg.setAttribute('height', '16')
-        svg.style.cssText = `display:block;transform:${down ? 'rotate(135deg)' : 'none'}`
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-        path.setAttribute('d', ICON_UP)
-        path.setAttribute('fill', 'currentColor')
-        svg.appendChild(path)
+        svg.setAttribute('aria-hidden', 'true')
+        if (options.stroke === false) {
+          svg.setAttribute('fill', 'currentColor')
+        } else {
+          svg.setAttribute('fill', 'none')
+          svg.setAttribute('stroke', 'currentColor')
+          svg.setAttribute('stroke-width', '1.7')
+          svg.setAttribute('stroke-linecap', 'round')
+          svg.setAttribute('stroke-linejoin', 'round')
+        }
+        for (const part of Array.isArray(d) ? d : [d]) {
+          const path = document.createElementNS(SVG_NS, 'path')
+          path.setAttribute('d', part)
+          if (options.transform) path.setAttribute('transform', options.transform)
+          svg.appendChild(path)
+        }
         return svg
       }
 
-      /** mm:ss for the call clock. @param {number} total - seconds. */
-      const clock = total => {
-        const seconds = Math.max(0, Math.floor(Number(total) || 0))
-        return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+      const MIC_ICON = ['M9 3.5h6v10a3 3 0 0 1-6 0z', 'M5.5 11.5a6.5 6.5 0 0 0 13 0', 'M12 18v3']
+      const SPEAKER_ICON = ['M4 10v4h4l5 4V6l-5 4H4z', 'M16.5 8.5a5 5 0 0 1 0 7', 'M19 6a8.5 8.5 0 0 1 0 12']
+      const CAPTIONS_ICON = ['M4 5.5h16v12H4z', 'M7 10h4', 'M14 10h3', 'M7 13.5h7']
+
+      // ------------------------------------------------------------- window
+      const layer = el('div', 'vg-call-layer')
+      const call = el('div', 'vg-call')
+      call.hidden = true
+      call.setAttribute('role', 'dialog')
+      call.setAttribute('aria-label', t('语音通话', 'Voice call'))
+
+      const grip = el('div', 'vg-grip')
+      grip.appendChild(el('i'))
+
+      const top = el('div', 'vg-call-top')
+      const enc = el('span', 'vg-enc')
+      enc.appendChild(el('span', 'vg-live-dot'))
+      enc.appendChild(document.createTextNode(t('已连接 · 加密通话', 'Connected · encrypted')))
+      const minButton = el('button', 'vg-min', '−')
+      minButton.type = 'button'
+      minButton.title = t('收起为小窗', 'Collapse')
+      top.appendChild(enc)
+      top.appendChild(minButton)
+
+      const stage = el('div', 'vg-stage')
+      const avatarWrap = el('div', 'vg-avatar-wrap')
+      avatarWrap.appendChild(el('span', 'vg-ring'))
+      avatarWrap.appendChild(el('span', 'vg-ring r2'))
+      avatarWrap.appendChild(el('span', 'vg-ring r3'))
+      const avatar = el('div', 'vg-avatar')
+      avatar.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(-8 12 12)' }))
+      avatarWrap.appendChild(avatar)
+      const name = el('div', 'vg-name', t('语音频道', 'Voice channel'))
+      const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
+      const timer = el('div', 'vg-timer', '00:00')
+      const wave = el('div', 'vg-wave')
+      for (let index = 0; index < 28; index += 1) wave.appendChild(el('i'))
+
+      const scene = el('div', 'vg-scene')
+      const userRow = el('div', 'vg-row')
+      userRow.appendChild(el('span', 'vg-who', t('你', 'You')))
+      const userText = el('span', 'vg-text')
+      userRow.appendChild(userText)
+      const aiRow = el('div', 'vg-row ai')
+      aiRow.appendChild(el('span', 'vg-who', 'AI'))
+      const aiText = el('span', 'vg-text')
+      aiRow.appendChild(aiText)
+      scene.appendChild(userRow)
+      scene.appendChild(aiRow)
+
+      stage.appendChild(avatarWrap)
+      stage.appendChild(name)
+      stage.appendChild(status)
+      stage.appendChild(timer)
+      stage.appendChild(wave)
+      stage.appendChild(scene)
+
+      const bottom = el('div', 'vg-bottom')
+      const controls = el('div', 'vg-controls')
+
+      /**
+       * Build one circular call control.
+       * @param {string|string[]} paths - icon paths.
+       * @param {string} label - visible label.
+       * @returns {{button: HTMLButtonElement, bubble: HTMLElement}} the control.
+       */
+      const control = (paths, label) => {
+        const button = el('button', 'vg-ctl')
+        button.type = 'button'
+        const bubble = el('span', 'vg-bubble')
+        bubble.appendChild(icon(paths))
+        button.appendChild(bubble)
+        const labelNode = el('span', 'vg-ctl-label', label)
+        button.appendChild(labelNode)
+        controls.appendChild(button)
+        return { button, bubble, label: labelNode }
+      }
+      const micControl = control(MIC_ICON, t('静音', 'Mute'))
+      const speakerControl = control(SPEAKER_ICON, t('免提', 'Speaker'))
+      const captionsControl = control(CAPTIONS_ICON, t('字幕', 'Captions'))
+
+      const hang = el('button', 'vg-hang')
+      hang.type = 'button'
+      hang.title = t('挂断', 'Hang up')
+      hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
+      bottom.appendChild(controls)
+      bottom.appendChild(hang)
+      bottom.appendChild(el('div', 'vg-hang-label', t('挂断', 'Hang up')))
+
+      call.appendChild(grip)
+      call.appendChild(top)
+      call.appendChild(stage)
+      call.appendChild(bottom)
+      layer.appendChild(call)
+
+      // Collapsed pill
+      const pill = el('div', 'vg-pill')
+      pill.hidden = true
+      pill.setAttribute('role', 'button')
+      pill.tabIndex = 0
+      pill.appendChild(el('span', 'vg-pill-dot'))
+      const pillTime = el('span', 'vg-pill-time', '00:00')
+      pill.appendChild(pillTime)
+      const pillName = el('span', 'vg-pill-name', t('通话中', 'In call'))
+      pill.appendChild(pillName)
+      const pillHang = el('button', 'vg-pill-hang')
+      pillHang.type = 'button'
+      pillHang.title = t('挂断', 'Hang up')
+      pillHang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
+      pill.appendChild(pillHang)
+      layer.appendChild(pill)
+      document.body.appendChild(layer)
+
+      // ------------------------------------------------------- window state
+      /** Read the remembered window geometry. */
+      const readWindowState = () => {
+        try {
+          const raw = JSON.parse(localStorage.getItem(WINDOW_KEY) ?? '{}')
+          return raw !== null && typeof raw === 'object' ? raw : {}
+        } catch {
+          return {}
+        }
+      }
+      /** Persist a partial window geometry patch. */
+      const writeWindowState = patch => {
+        try { localStorage.setItem(WINDOW_KEY, JSON.stringify({ ...readWindowState(), ...patch })) } catch { /* storage is optional */ }
+      }
+      const stored = readWindowState()
+      let minimized = stored.minimized === true
+      let captionsExpanded = false
+      let position = {
+        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 360 - 32),
+        y: Number.isFinite(stored.y) ? stored.y : 64,
       }
 
-      const statusLabel = state => state.recording
-        ? t('你在说…', 'You are speaking…')
-        : ({
-          starting: t('连接中', 'Connecting'),
-          listening: t('在听', 'Listening'),
-          thinking: t('思考中', 'Thinking'),
-          speaking: t('AI 说话中', 'AI speaking'),
-          error: t('出错', 'Error'),
-          idle: t('语音', 'Voice'),
-        }[state.phase] ?? '')
-
-      /** Build the idle button or the live call card for the current snapshot. */
-      function render() {
-        const state = channel.getSnapshot()
-        const key = state.phase === 'idle' ? 'idle' : 'call'
-        if (built !== key) {
-          mount.replaceChildren()
-          built = key
-          if (key === 'idle') {
-            const button = mk('button', 'display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px 0 12px;border-radius:20px;border:1px solid rgba(47,111,237,.55);background:#2f6fed;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(47,111,237,.35)')
-            button.type = 'button'
-            button.title = t('开始语音通话（⌥V）', 'Start a voice call (⌥V)')
-            button.setAttribute('data-testid', 'voice-global-idle')
-            button.appendChild(phone(false))
-            button.appendChild(mk('span', '', t('语音通话', 'Voice call')))
-            button.addEventListener('click', () => void channel.start())
-            mount.appendChild(button)
-          } else {
-            const card = mk('div', 'width:236px;border-radius:18px;padding:12px 14px 10px;background:#fff;color:#111;border:1px solid rgba(0,0,0,.1);box-shadow:0 12px 36px rgba(0,0,0,.18);font:inherit')
-            card.setAttribute('data-testid', 'voice-global-active')
-            const header = mk('div', 'display:flex;align-items:center;gap:8px')
-            const dot = mk('span', 'width:8px;height:8px;border-radius:4px;background:#3b82f6')
-            header.appendChild(dot)
-            const label = mk('span', 'flex:1;font-size:13px;font-weight:600')
-            header.appendChild(label)
-            const timer = mk('span', 'font-size:13px;opacity:.6;font-variant-numeric:tabular-nums;letter-spacing:.3px')
-            timer.setAttribute('data-testid', 'voice-global-timer')
-            header.appendChild(timer)
-            card.appendChild(header)
-            const body = mk('div', 'display:grid;gap:8px;justify-items:center;padding:10px 0 6px')
-            const wave = mk('div', 'display:flex;align-items:center;gap:4px;height:34px')
-            const bars = []
-            for (const scale of [0.45, 0.8, 1, 0.75, 0.5]) {
-              const bar = mk('span', 'display:block;width:4px;border-radius:2px;background:#2f6fed;height:10px;transition:height .12s ease-out')
-              bar.dataset.scale = String(scale)
-              bars.push(bar)
-              wave.appendChild(bar)
-            }
-            body.appendChild(wave)
-            const hint = mk('div', 'font-size:11.5px;opacity:.62;text-align:center')
-            body.appendChild(hint)
-            const transcript = mk('div', 'width:100%;display:grid;gap:4px;max-height:92px;overflow:auto;padding:6px 8px;border-radius:10px;background:rgba(127,127,127,.08);font-size:11.5px')
-            body.appendChild(transcript)
-            card.appendChild(body)
-            const actions = mk('div', 'display:flex;align-items:center;justify-content:center;gap:14px;padding-top:4px')
-            const more = mk('button', 'width:34px;height:34px;border-radius:17px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:15px;cursor:pointer;opacity:.7', '⋯')
-            more.type = 'button'
-            more.title = t('更多', 'More')
-            more.addEventListener('click', () => { sheetOpen = !sheetOpen; render() })
-            const hang = mk('button', 'width:46px;height:34px;border-radius:17px;border:none;background:#e5484d;color:#fff;cursor:pointer;display:grid;place-items:center')
-            hang.type = 'button'
-            hang.title = t('挂断（⌥V）', 'Hang up (⌥V)')
-            hang.appendChild(phone(true))
-            hang.addEventListener('click', () => void channel.stop())
-            actions.appendChild(more)
-            actions.appendChild(hang)
-            card.appendChild(actions)
-            // Collapsed by default: an empty bordered strip below the buttons
-            // reads as an unfinished card.
-            const sheet = mk('div', 'display:none;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.08);font-size:11.5px')
-            card.appendChild(sheet)
-            mount.appendChild(card)
-            mount.__ui = { label, timer, bars, hint, transcript, sheet, dot }
-            paint.label = ''
-            paint.hint = ''
-            paint.timer = ''
-            paint.tone = ''
-            paint.transcript = ''
-            paint.sheet = ''
-            paint.level = -1
-            paint.active = null
-          }
+      /**
+       * Keep a rectangle on screen.
+       * @param {number} x - desired left.
+       * @param {number} y - desired top.
+       * @param {number} width - rectangle width.
+       * @param {number} height - rectangle height.
+       * @returns {{x: number, y: number}} clamped coordinates.
+       */
+      const clampRect = (x, y, width, height) => {
+        const margin = 8
+        const maxX = Math.max(margin, window.innerWidth - width - margin)
+        const maxY = Math.max(margin, window.innerHeight - Math.min(height, window.innerHeight - 2 * margin) - margin)
+        return {
+          x: Math.min(Math.max(margin, x), maxX),
+          y: Math.min(Math.max(margin, y), maxY),
         }
+      }
 
-        if (built === 'idle') {
-          strip.style.display = 'none'
+      /** Apply the remembered position to both the window and the pill. */
+      const applyPosition = () => {
+        const callHeight = Math.min(640, window.innerHeight - 32)
+        position = clampRect(position.x, position.y, 360, callHeight)
+        call.style.left = `${position.x}px`
+        call.style.top = `${position.y}px`
+        const pillPosition = clampRect(position.x, position.y, 188, 54)
+        pill.style.left = `${pillPosition.x}px`
+        pill.style.top = `${pillPosition.y}px`
+      }
+
+      // ------------------------------------------------------------- paint
+      let snapshot = channel.getSnapshot()
+      let previousPhase = snapshot.phase
+
+      /**
+       * Human status for the phone window.
+       * @param {object} state - channel snapshot.
+       * @returns {string} status text.
+       */
+      const statusFor = state => {
+        if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
+        if (state.phase === 'starting') return t('连接中…', 'Connecting…')
+        if (state.micMuted === true && (state.phase === 'listening' || state.recording)) {
+          return t('麦克风已静音', 'Microphone muted')
+        }
+        if (state.recording) return t('正在听你说…', 'Listening to you…')
+        if (state.phase === 'thinking') {
+          if (state.stage === 'transcribing') return t('正在识别…', 'Transcribing…')
+          if (state.stage === 'queued') return t('等上一轮回答完', 'After the previous answer')
+          return t('思考中…', 'Thinking…')
+        }
+        if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
+        return t('在听 · 直接说话', 'Listening · just talk')
+      }
+
+      /**
+       * Shorten a transcript line for the compact scene card.
+       * @param {string} text - full text.
+       * @returns {string} display text.
+       */
+      const shortText = text => {
+        const value = String(text ?? '').replace(/\s+/g, ' ').trim()
+        return value.length > 180 ? `${value.slice(0, 180)}…` : value
+      }
+
+      /** Repaint every visible part from the channel snapshot. */
+      const update = () => {
+        snapshot = channel.getSnapshot()
+        const active = snapshot.phase !== 'idle'
+        if (snapshot.phase === 'starting' && previousPhase === 'idle') minimized = false
+        if (snapshot.phase === 'error') minimized = false
+        previousPhase = snapshot.phase
+
+        call.hidden = !active || minimized
+        pill.hidden = !active || !minimized
+        if (!active) {
+          if (!call.hidden) call.hidden = true
+          if (!pill.hidden) pill.hidden = true
           return
         }
-        const ui = mount.__ui
-        const speaking = state.phase === 'speaking'
-        const listening = state.phase === 'listening'
-        // While the user is talking, that is the truth: a leftover stage from
-        // the previous utterance must not label the card "transcribing".
-        const label = state.recording
-          ? statusLabel(state)
-          : state.stage === 'transcribing'
-            ? t('识别中', 'Transcribing')
-            : state.stage === 'queued'
-              ? t('等上一轮', 'After previous answer')
-              : state.stage === 'sent' ? t('等待回答', 'Waiting') : statusLabel(state)
-        if (paint.label !== label) {
-          ui.label.textContent = label
-          paint.label = label
-        }
-        const tone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
-        if (paint.tone !== tone) {
-          ui.dot.style.background = tone
-          ui.dot.style.boxShadow = `0 0 0 4px ${tone}26`
-          paint.tone = tone
-        }
-        const timer = clock(state.duration)
-        if (paint.timer !== timer) {
-          ui.timer.textContent = timer
-          paint.timer = timer
-        }
-        const level = state.recording || listening || speaking ? Math.min(1, state.level || 0) : 0
-        const active = state.recording || speaking
-        if (paint.level !== level || paint.active !== active) {
-          for (const bar of ui.bars) {
-            const scale = Number(bar.dataset.scale)
-            bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 1.35)) * 26)}px`
-            bar.style.opacity = active ? '1' : '0.4'
-          }
-          paint.level = level
-          paint.active = active
-        }
-        const waited = Math.max(0, Math.round((state.waitedMs || 0) / 100) / 10)
-        // The last turn's time-to-first-audio is the one number the user can act
-        // on: it says whether to tune the endpoint or the spoken-sentence budget.
-        const lastAudio = Number(state.firstResponseMs || 0)
-        const latencySuffix = lastAudio > 0
-          ? t(` · 首响 ${(lastAudio / 1000).toFixed(1)}s`, ` · first audio ${(lastAudio / 1000).toFixed(1)}s`)
-          : ''
-        const hint = state.recording
-          ? t('说完停一下就会发送', 'Pause when done and it sends')
-          : speaking ? t('开口说话可以打断', 'Speak to interrupt')
-            : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it') + latencySuffix
-              : state.stage === 'transcribing'
-                ? t(`正在识别你的话… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
-                : state.stage === 'queued'
-                  ? t('已听到，等上一轮回答完再发送', 'Heard you; sending after the previous answer')
-                  : state.stage === 'sent'
-                    ? t(`已发送，等它回答 ${waited.toFixed(1)}s`, `Sent, waiting for the answer ${waited.toFixed(1)}s`)
-                    : t('处理中…', 'Working…')
-        if (paint.hint !== hint) {
-          ui.hint.textContent = hint
-          paint.hint = hint
-        }
-        // Whose turn is it: the user speaking, the recogniser working, the model
-        // thinking, the assistant talking, or free again.
-        const turn = state.recording
-          ? t('在听你说…', 'Listening to you…')
-          : state.stage === 'transcribing'
-            ? t(`识别中… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
-            : state.stage === 'queued'
-              ? t('等上一轮答完', 'After the previous answer')
-              : state.stage === 'sent'
-                ? t(`正在准备回答… ${waited.toFixed(1)}s`, `Preparing the answer… ${waited.toFixed(1)}s`)
-                : speaking
-                  ? t('AI 在说，开口可打断', 'AI speaking — talk to interrupt')
-                  : listening ? t('该你说了', 'Your turn') : label
-        const turnTone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
-        if (paint.turn !== turn || paint.turnTone !== turnTone) {
-          stripText.textContent = turn
-          stripDot.style.background = turnTone
-          paint.turn = turn
-          paint.turnTone = turnTone
-        }
-        strip.style.display = 'flex'
-        const transcriptSig = [state.userText, state.assistantText, state.truncated, state.error].join('\u0000')
-        if (paint.transcript !== transcriptSig) {
-          paint.transcript = transcriptSig
-          ui.transcript.replaceChildren()
-          if (state.userText) {
-            const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
-            row.appendChild(mk('span', 'opacity:.5;min-width:20px', t('你', 'You')))
-            row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.userText))
-            ui.transcript.appendChild(row)
-          }
-          if (state.assistantText) {
-            const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
-            row.appendChild(mk('span', 'opacity:.5;min-width:20px', 'AI'))
-            row.appendChild(mk('span', 'flex:1;white-space:pre-wrap;word-break:break-word', state.assistantText.slice(0, 400)))
-            ui.transcript.appendChild(row)
-          }
-          if (state.truncated) ui.transcript.appendChild(mk('div', 'opacity:.6', t('后面还有内容，展开看文字', 'More text than spoken')))
-          if (state.error) ui.transcript.appendChild(mk('div', 'color:#c0392b;word-break:break-word', state.error))
-        }
-        const latency = state.latency
-        const sheetSig = [sheetOpen, state.phase === 'error', latency?.total ?? '', latency?.asr ?? '', latency?.model ?? '', latency?.tts ?? ''].join('|')
-        ui.sheet.style.display = sheetOpen ? 'grid' : 'none'
-        if (paint.sheet !== sheetSig) {
-          paint.sheet = sheetSig
-          ui.sheet.replaceChildren()
-          if (sheetOpen) {
-            const row = mk('div', 'display:flex;align-items:center;gap:8px')
-            row.appendChild(mk('span', 'opacity:.6;min-width:28px', t('音量', 'Volume')))
-            const slider = mk('input', 'flex:1')
-            slider.type = 'range'
-            slider.min = '0'
-            slider.max = '1'
-            slider.step = '0.05'
-            slider.value = String(loadSettings().volume ?? 1)
-            slider.addEventListener('input', event => channel.setVolume(Number(event.target.value)))
-            row.appendChild(slider)
-            ui.sheet.appendChild(row)
-            if (latency && Number.isFinite(latency.total)) {
-              // Two lines on purpose: the card is 236 px wide and the combined
-              // line used to run off the right edge instead of wrapping.
-              const parts = []
-              if (Number.isFinite(latency.asr)) parts.push(t(`识别 ${(latency.asr / 1000).toFixed(1)}`, `asr ${(latency.asr / 1000).toFixed(1)}`))
-              if (Number.isFinite(latency.model)) parts.push(t(`模型 ${(latency.model / 1000).toFixed(1)}`, `model ${(latency.model / 1000).toFixed(1)}`))
-              if (Number.isFinite(latency.tts)) parts.push(t(`合成 ${(latency.tts / 1000).toFixed(1)}`, `tts ${(latency.tts / 1000).toFixed(1)}`))
-              ui.sheet.appendChild(mk('div', 'opacity:.62;line-height:1.5;text-align:center;font-size:11px',
-                t(`上一轮首响 ${(latency.total / 1000).toFixed(1)}s`, `Last turn: ${(latency.total / 1000).toFixed(1)}s`)))
-              ui.sheet.appendChild(mk('div', 'opacity:.5;line-height:1.5;text-align:center;font-size:10.5px',
-                parts.join(' · ')))
-            }
-            const fresh = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('新开一条会话', 'New session'))
-            fresh.type = 'button'
-            fresh.addEventListener('click', () => void channel.startFresh())
-            ui.sheet.appendChild(fresh)
-            if (state.phase === 'error') {
-              const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
-              retry.type = 'button'
-              retry.addEventListener('click', () => void channel.start())
-              ui.sheet.appendChild(retry)
-            }
-          }
-        }
+        applyPosition()
+
+        const mode = snapshot.phase === 'error'
+          ? 'error'
+          : snapshot.recording
+            ? 'recording'
+            : snapshot.phase === 'speaking'
+              ? 'speaking'
+              : snapshot.phase === 'thinking'
+                ? 'thinking'
+                : 'listening'
+        call.dataset.mode = mode
+        const label = t('语音频道', 'Voice channel')
+        name.textContent = label
+        status.textContent = statusFor(snapshot)
+        const clock = clockText(snapshot.duration)
+        timer.textContent = clock
+        pillTime.textContent = clock
+        pillName.textContent = minimized ? (snapshot.recording ? t('你在说…', 'You are speaking') : t('通话中', 'In call')) : t('通话中', 'In call')
+        call.setAttribute('aria-label', `${label} · ${status.textContent}`)
+
+        // Transcript card
+        const user = shortText(snapshot.userText)
+        const ai = shortText(snapshot.assistantText)
+        userText.textContent = user
+        aiText.textContent = ai
+        userRow.classList.toggle('has-text', user !== '')
+        aiRow.classList.toggle('has-text', ai !== '')
+        scene.classList.toggle('has-text', user !== '' || ai !== '')
+        scene.classList.toggle('expanded', captionsExpanded)
+        if (captionsExpanded) scene.scrollTop = scene.scrollHeight
+
+        // Controls
+        micControl.button.classList.toggle('on', snapshot.micMuted === true)
+        micControl.button.title = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
+        micControl.label.textContent = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
+        speakerControl.button.classList.toggle('on', snapshot.speakerMuted === true)
+        speakerControl.button.title = snapshot.speakerMuted ? t('取消免提静音', 'Unmute speaker') : t('免提', 'Speaker')
+        speakerControl.label.textContent = snapshot.speakerMuted ? t('取消免提', 'Unmute') : t('免提', 'Speaker')
+        captionsControl.button.classList.toggle('on', captionsExpanded)
+        pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
+      // ---------------------------------------------------------- behavior
+      minButton.addEventListener('click', () => {
+        minimized = true
+        writeWindowState({ minimized: true, x: position.x, y: position.y })
+        update()
+      })
+      pill.addEventListener('click', event => {
+        if (event.target.closest('button')) return
+        minimized = false
+        writeWindowState({ minimized: false })
+        update()
+      })
+      pill.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        minimized = false
+        writeWindowState({ minimized: false })
+        update()
+      })
+      micControl.button.addEventListener('click', () => {
+        channel.setMicMuted(!(channel.getSnapshot().micMuted === true))
+      })
+      speakerControl.button.addEventListener('click', () => {
+        channel.setSpeakerMuted(!(channel.getSnapshot().speakerMuted === true))
+      })
+      captionsControl.button.addEventListener('click', () => {
+        captionsExpanded = !captionsExpanded
+        update()
+      })
+      hang.addEventListener('click', () => void channel.stop())
+      pillHang.addEventListener('click', () => void channel.stop())
+
+      // Drag by the head: grip and top strip are the handle except for buttons.
+      let drag = null
+      /**
+       * Start dragging the window.
+       * @param {PointerEvent} event - pointer down on the head.
+       */
+      const startDrag = event => {
+        if (event.button !== undefined && event.button !== 0) return
+        if (event.target.closest('button')) return
+        const rect = call.getBoundingClientRect()
+        drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, pointerId: event.pointerId }
+        call.style.transition = 'none'
+        document.body.style.userSelect = 'none'
+        try { call.setPointerCapture(event.pointerId) } catch { /* capture is best effort */ }
+        event.preventDefault()
+      }
+      /** Move the window while dragging. */
+      const moveDrag = event => {
+        if (drag === null || event.pointerId !== drag.pointerId) return
+        position = { x: event.clientX - drag.dx, y: event.clientY - drag.dy }
+        applyPosition()
+      }
+      /** Finish dragging and remember the final position. */
+      const endDrag = event => {
+        if (drag === null || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return
+        drag = null
+        call.style.transition = ''
+        document.body.style.userSelect = ''
+        writeWindowState({ x: position.x, y: position.y })
+      }
+      grip.addEventListener('pointerdown', startDrag)
+      top.addEventListener('pointerdown', startDrag)
+      call.addEventListener('pointermove', moveDrag)
+      call.addEventListener('pointerup', endDrag)
+      call.addEventListener('pointercancel', endDrag)
+
+      const onShowWindow = () => {
+        minimized = false
+        writeWindowState({ minimized: false })
+        update()
+      }
+      const onResize = () => { applyPosition() }
+      window.addEventListener('voice-global:show-window', onShowWindow)
+      window.addEventListener('resize', onResize)
+
+      // Existing global shortcut: starting and ending a call stays available.
       const onKey = event => {
         if (!matchesHotkey(event, loadSettings().hotkey)) return
         if (channel.getSnapshot().phase === 'idle') void channel.start()
         else void channel.stop()
       }
       window.addEventListener('keydown', onKey)
-      const unsubscribe = channel.subscribe(render)
-      render()
+
+      const unsubscribe = channel.subscribe(update)
+      update()
 
       return () => {
         unsubscribe()
         window.removeEventListener('keydown', onKey)
-        host.remove()
+        window.removeEventListener('resize', onResize)
+        window.removeEventListener('voice-global:show-window', onShowWindow)
+        layer.remove()
         void channel.stop()
       }
     }
@@ -2868,7 +3103,7 @@ window.__ModuleLoader__.load({
           ),
 
           field(t('快捷键', 'Shortcut'), 'hotkey', { type: 'text', placeholder: 'Alt+V' }),
-          field(t('会话名', 'Session title'), 'sessionTitle', { type: 'text' }),
+          field(t('会话名前缀', 'Session title prefix'), 'sessionTitle', { type: 'text' }),
           field(t('会话预设（空=默认）', 'Agent preset (blank = default)'), 'agentPreset', { type: 'text', placeholder: 'voice or blank' }),
           field(t('断句静音（毫秒）', 'End-of-speech silence (ms)'), 'silenceMs', { type: 'number', min: 300, max: 4000, step: 50 }),
           field(t('预识别静音（毫秒，0=关闭）', 'Speculative recognition after silence (ms, 0 = off)'), 'prefillSilenceMs', { type: 'number', min: 0, max: 1000, step: 50 }),
@@ -2960,13 +3195,31 @@ window.__ModuleLoader__.load({
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote'],
+      inject: ['slots', 'sessions', 'remote', 'workspaces'],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
        */
       apply(ctx) {
         trace('apply:start')
+        // One channel instance is shared by the sidebar entry and the call
+        // window: either entry point controls the same call.
+        const channel = new VoiceChannel(ctx)
+        if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+          globalThis.__vgChannel = channel
+        }
+        ctx.effect(() => installStyles(), 'voice-global: styles')
+        ctx.effect(() => attachDock(ctx, channel), 'voice-global: call window')
+        const SidebarEntry = makeSidebarEntry(channel)
+        try {
+          ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+            name: 'sidebar.session.action',
+            id: 'voice-global',
+            order: 120,
+          }, SidebarEntry))
+        } catch (error) {
+          trace(`sidebar:pending ${String(error?.message ?? error).slice(0, 80)}`)
+        }
         // Speech is awaited separately: making it a hard dependency meant the
         // whole plugin (and its dock) disappeared whenever the namespace had
         // not been mounted yet, which is a cold-start race.
@@ -3003,6 +3256,9 @@ window.__ModuleLoader__.load({
           __test__: {
             VoiceChannel,
             Speaker,
+            attachDock,
+            installStyles,
+            makeSidebarEntry,
             splitSentences,
             speakable,
             speakableSentence,

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Global voice channel",
-    "description": "A voice channel you can open from any screen: the call runs in a dedicated session and never interrupts the work you are doing.",
+    "description": "One tap under New session opens a phone-style call window; every call lands as a timestamped, reviewable session in the 语音频道 folder.",
     "detail": "docs/DETAIL.md"
   }
 }

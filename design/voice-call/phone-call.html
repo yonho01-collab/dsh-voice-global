@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语音通话 · 界面预览</title>
+<style>
+  :root {
+    --shell-bg: #ffffff;
+    --side-bg: #f6f6f7;
+    --side-line: rgba(0, 0, 0, .07);
+    --fg: #1d1d20;
+    --muted: #8b8b93;
+    --hover: rgba(0, 0, 0, .055);
+    --accent: #2f6fed;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --call-bg: #0b1020;
+    --call-fg: #f4f6ff;
+    --call-muted: rgba(233, 238, 255, .58);
+    --call-line: rgba(255, 255, 255, .09);
+    --call-green: #52e3a5;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: var(--font);
+    color: var(--fg);
+    background: var(--shell-bg);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: flex; height: 100vh; }
+  /* ---------------- DSH-like shell ---------------- */
+  .sidebar {
+    width: 280px; flex: none; display: flex; flex-direction: column;
+    background: var(--side-bg); border-right: 1px solid var(--side-line);
+    padding: 12px 8px 8px;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px; }
+  .brand-mark { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(145deg, #2f6fed, #6f9bff); }
+  .brand-name { font-size: 17px; font-weight: 600; letter-spacing: .01em; }
+  .new-chat {
+    margin: 8px 4px 0; height: 38px; border-radius: var(--radius-md);
+    border: .5px solid rgba(0, 0, 0, .1); background: #fff;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 14px; font-weight: 500; color: var(--fg);
+  }
+  .voice-row {
+    margin: 6px 4px 0; height: 32px; border-radius: var(--radius-sm);
+    display: flex; align-items: center; gap: 8px; padding: 0 9px;
+    font-size: 13px; color: #5c5c64; background: transparent; border: 0;
+    width: calc(100% - 8px); cursor: pointer; text-align: left;
+  }
+  .voice-row:hover { background: var(--hover); }
+  .voice-row.is-live { color: #1c7d57; background: rgba(52, 168, 118, .09); }
+  .voice-row svg { width: 16px; height: 16px; flex: none; }
+  .voice-row .live-dot { width: 6px; height: 6px; border-radius: 3px; background: #34a876; margin-left: auto; box-shadow: 0 0 0 4px rgba(52, 168, 118, .12); }
+  .voice-row .live-time { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .side-sep { height: 1px; background: var(--side-line); margin: 10px 8px 8px; }
+  .group-head { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 500; }
+  .group-head .fold { font-size: 10px; opacity: .7; }
+  .session { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 18px; border-radius: var(--radius-sm); font-size: 13px; color: #3a3a40; }
+  .session:hover { background: var(--hover); }
+  .session .time { margin-left: auto; font-size: 11px; color: #a3a3aa; font-variant-numeric: tabular-nums; }
+  .session.is-active { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .session .chat-ico { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid #b9b9c2; flex: none; }
+  /* ---------------- main chat ---------------- */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+  .main-head { height: 48px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 24px; border-bottom: 1px solid var(--side-line); font-size: 13px; color: var(--muted); }
+  .main-head b { color: var(--fg); font-weight: 600; font-size: 14px; }
+  .chat { flex: 1; padding: 28px 56px; display: flex; flex-direction: column; gap: 22px; max-width: 900px; }
+  .msg { display: flex; gap: 12px; align-items: flex-start; }
+  .msg .avatar { width: 28px; height: 28px; border-radius: 50%; flex: none; background: #ececf0; display: grid; place-items: center; font-size: 12px; color: #6f6f78; }
+  .msg.user .avatar { background: #e6efff; color: #2f6fed; }
+  .msg .body { flex: 1; font-size: 14px; line-height: 1.7; color: #2b2b31; padding-top: 3px; }
+  .msg .body p { margin: 0 0 10px; }
+  .composer { margin: 0 56px 28px; height: 64px; border: 1px solid var(--side-line); border-radius: var(--radius-lg); background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.04); display: flex; align-items: center; padding: 0 16px; color: #b0b0b8; font-size: 13px; }
+  /* ---------------- phone call window ---------------- */
+  .call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 50; }
+  .call {
+    position: absolute; right: 40px; top: 56px; width: 360px; height: 640px;
+    border-radius: 30px; color: var(--call-fg); pointer-events: auto;
+    background:
+      radial-gradient(120% 80% at 12% -10%, rgba(91, 120, 255, .42), transparent 58%),
+      radial-gradient(120% 90% at 100% 108%, rgba(24, 138, 122, .3), transparent 55%),
+      linear-gradient(160deg, #111834 0%, #0d1226 46%, #090d1b 100%);
+    box-shadow: 0 30px 80px rgba(7, 10, 24, .5), inset 0 1px 0 rgba(255,255,255,.08);
+    display: flex; flex-direction: column; overflow: hidden;
+    font-family: var(--font);
+  }
+  .call-grip { height: 30px; flex: none; display: flex; align-items: center; justify-content: center; position: relative; cursor: grab; }
+  .call-grip:active { cursor: grabbing; }
+  .call-grip i { width: 42px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.22); display: block; }
+  .call-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 16px 0; font-size: 12px; color: var(--call-muted); }
+  .call-top .enc { display: inline-flex; align-items: center; gap: 6px; }
+  .call-top .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--call-green); box-shadow: 0 0 8px rgba(82, 227, 165, .8); }
+  .call-min { width: 28px; height: 28px; border-radius: 14px; border: 0; background: rgba(255,255,255,.08); color: var(--call-muted); font-size: 15px; line-height: 1; cursor: pointer; }
+  .call-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 22px 22px 0; }
+  .avatar-wrap { position: relative; width: 120px; height: 120px; flex: none; display: grid; place-items: center; margin-top: 6px; }
+  .ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.14); animation: ring 3s ease-out infinite; }
+  .ring.r2 { animation-delay: 1s; }
+  .ring.r3 { animation-delay: 2s; }
+  @keyframes ring { 0% { transform: scale(.72); opacity: .55; } 100% { transform: scale(1.42); opacity: 0; } }
+  .avatar { position: relative; width: 92px; height: 92px; border-radius: 46px; display: grid; place-items: center; font-size: 34px; font-weight: 600; letter-spacing: .02em; color: #eaf0ff;
+    background: linear-gradient(150deg, rgba(255,255,255,.18), rgba(255,255,255,.04)), linear-gradient(140deg, #4f6dff, #3148c9);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 18px 46px rgba(26, 43, 128, .55);
+  }
+  .call-name { margin-top: 18px; font-size: 18px; font-weight: 600; letter-spacing: .01em; }
+  .call-status { margin-top: 6px; font-size: 13px; color: var(--call-muted); min-height: 18px; }
+  .call-timer { margin-top: 8px; font-size: 34px; font-weight: 250; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+  .wave { height: 46px; display: flex; align-items: center; gap: 4px; margin-top: 16px; }
+  .wave i { width: 3px; border-radius: 2px; background: rgba(224, 232, 255, .8); height: 10px; animation: bar 1s ease-in-out infinite; }
+  .wave i:nth-child(3n) { animation-delay: .15s; }
+  .wave i:nth-child(3n+1) { animation-delay: .3s; }
+  .wave i:nth-child(4n) { animation-delay: .45s; }
+  .wave i:nth-child(5n) { animation-delay: .6s; }
+  @keyframes bar { 0%, 100% { height: 8px; opacity: .55; } 50% { height: 30px; opacity: 1; } }
+  .scene { width: 100%; margin-top: 14px; border-radius: 16px; border: 1px solid var(--call-line); background: rgba(255,255,255,.045); padding: 10px 12px; display: grid; gap: 6px; min-height: 66px; }
+  .scene .row { display: flex; gap: 8px; font-size: 12px; line-height: 1.45; color: rgba(233,238,255,.78); }
+  .scene .who { flex: none; color: rgba(233,238,255,.42); }
+  .scene .row.ai .who { color: rgba(82, 227, 165, .8); }
+  .call-bottom { flex: none; padding: 16px 22px 24px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .controls { display: flex; align-items: center; justify-content: center; gap: 22px; }
+  .ctl { display: grid; justify-items: center; gap: 7px; border: 0; background: transparent; color: var(--call-muted); font-size: 11px; cursor: pointer; font-family: inherit; }
+  .ctl .bubble { width: 54px; height: 54px; border-radius: 27px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
+  .ctl .bubble svg { width: 21px; height: 21px; color: rgba(240,244,255,.92); }
+  .ctl.on .bubble { background: rgba(122, 240, 194, .16); border-color: rgba(122, 240, 194, .25); }
+  .ctl.on .bubble svg { color: var(--call-green); }
+  .hang { width: 64px; height: 64px; border-radius: 32px; border: 0; display: grid; place-items: center; background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 12px 28px rgba(229, 52, 63, .4); cursor: pointer; }
+  .hang svg { width: 26px; height: 26px; color: #fff; }
+  .hang-label { font-size: 11px; color: var(--call-muted); margin-top: -2px; }
+  /* collapsed pill */
+  .pill {
+    position: absolute; right: 40px; top: 56px; width: 188px; height: 54px; border-radius: 27px;
+    background: linear-gradient(150deg, #141b3a, #0b1020); color: var(--call-fg);
+    box-shadow: 0 16px 40px rgba(7,10,24,.45); display: flex; align-items: center; gap: 9px; padding: 0 8px 0 14px;
+    pointer-events: auto; border: 1px solid rgba(255,255,255,.07); font-family: var(--font);
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 4px; background: var(--call-green); box-shadow: 0 0 8px rgba(82,227,165,.8); }
+  .pill .t { font-size: 13px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+  .pill .m { font-size: 10px; color: var(--call-muted); margin-left: auto; }
+  .pill .x { width: 34px; height: 34px; border-radius: 17px; border: 0; background: linear-gradient(180deg, #ff5a63, #e5343f); color: #fff; display: grid; place-items: center; margin-left: 2px; }
+  .pill[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- left shell: sidebar -->
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark"></span><span class="brand-name">DeepSeek Harness</span></div>
+    <div class="new-chat"><span>＋</span><span>新对话</span></div>
+
+    <!-- plugin entry: below New chat -->
+    <button class="voice-row is-live">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"/></svg>
+      <span>语音通话</span>
+      <span class="live-time">03:21</span>
+    </button>
+
+    <div class="side-sep"></div>
+
+    <div class="group-head"><span class="fold">▾</span><span>语音频道</span></div>
+    <div class="session is-active"><span class="chat-ico"></span><span>语音频道 · 12-06 18:21</span></div>
+    <div class="session"><span class="chat-ico"></span><span>语音频道 · 12-06 16:40</span><span class="time">16:40</span></div>
+    <div class="session"><span class="chat-ico"></span><span>语音频道 · 12-05 21:08</span><span class="time">昨天</span></div>
+
+    <div class="group-head" style="margin-top:8px"><span class="fold">▾</span><span>deepseek-harness</span></div>
+    <div class="session"><span class="chat-ico"></span><span>语音频道优化</span><span class="time">17:45</span></div>
+    <div class="session"><span class="chat-ico"></span><span>周报</span><span class="time">15:12</span></div>
+  </aside>
+
+  <!-- main chat -->
+  <div class="main">
+    <div class="main-head"><b>语音频道 · 12-06 18:21</b><span>语音频道</span></div>
+    <div class="chat">
+      <div class="msg user"><div class="avatar">你</div><div class="body"><p>帮我把今天语音频道的延迟问题整理一下，按识别、模型、合成三段说。</p></div></div>
+      <div class="msg"><div class="avatar">AI</div><div class="body">
+        <p>好，按三段说：识别约 0.7 秒，是现在最大的一段；模型到首字约 0.3 秒；合成首包约 0.2 秒，首响合计 1.2 秒。</p>
+        <p>识别这一段还可以把预识别再提前，预计能压到 0.4–0.5 秒。</p>
+      </div></div>
+    </div>
+    <div class="composer">发消息或创建任务，/ 调用指令，@ 文件或对话</div>
+  </div>
+</div>
+
+<!-- floating phone call window -->
+<div class="call-layer">
+  <div class="call">
+    <div class="call-grip"><i></i></div>
+    <div class="call-top">
+      <span class="enc"><span class="dot"></span>已连接 · 加密通话</span>
+      <button class="call-min" title="收起">—</button>
+    </div>
+    <div class="call-stage">
+      <div class="avatar-wrap">
+        <span class="ring"></span><span class="ring r2"></span><span class="ring r3"></span>
+        <div class="avatar">语</div>
+      </div>
+      <div class="call-name">语音频道</div>
+      <div class="call-status">AI 正在说话</div>
+      <div class="call-timer">03:21</div>
+      <div class="wave">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <div class="scene">
+        <div class="row"><span class="who">你</span><span>预识别再提前一点，识别这一段还能压吗？</span></div>
+        <div class="row ai"><span class="who">AI</span><span>可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。</span></div>
+      </div>
+    </div>
+    <div class="call-bottom">
+      <div class="controls">
+        <button class="ctl"><span class="bubble"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span>静音</span></button>
+        <button class="ctl on"><span class="bubble"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></span><span>免提</span></button>
+        <button class="ctl"><span class="bubble"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="12" rx="2.5"/><path d="M7 9.5h5M7 13h8"/></svg></span><span>字幕</span></button>
+      </div>
+      <button class="hang" title="挂断"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z" transform="rotate(135 12 12)"/></svg></button>
+      <div class="hang-label">挂断</div>
+    </div>
+  </div>
+
+  <!-- collapsed pill (hidden in this state; keep for reference) -->
+  <div class="pill" hidden>
+    <span class="dot"></span><span class="t">03:21</span><span class="m">语音频道</span>
+    <button class="x"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z" transform="rotate(135 12 12)"/></svg></button>
+  </div>
+</div>
+</body>
+</html>
