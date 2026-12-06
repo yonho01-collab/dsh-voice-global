@@ -1788,6 +1788,10 @@ window.__ModuleLoader__.load({
 
       /** Fail the current turn if the reply never arrives. */
       armWatchdog() {
+        // `session.prompt()` can resolve after a fast reply has already
+        // settled; arming here would leave a timer that fires into a later,
+        // unrelated turn.
+        if (!this.awaiting) return
         if (this.watchdog !== null) clearTimeout(this.watchdog)
         this.watchdog = setTimeout(() => {
           // `awaiting` is already false once the reply has been spoken; a
