@@ -132,11 +132,10 @@ const result = await page.evaluate(() => {
   pill.click()
   out.expandedAgain = visible(call) && !visible(pill)
 
-  // Microphone and speaker controls.
+  // One microphone control; speaker mute is no longer shown.
   controls[0].click()
   out.micMuted = channel.getSnapshot().micMuted === true && controls[0].classList.contains('on')
-  controls[1].click()
-  out.speakerMuted = channel.getSnapshot().speakerMuted === true && controls[1].classList.contains('on')
+  out.controlCount = controls.length
   channel.update({ userText: '预识别还能再提前吗？', assistantText: '可以，把预识别静音调到 150 毫秒。' })
   out.sceneText = scene.textContent
   out.sceneHeight = scene.getBoundingClientRect().height
@@ -144,6 +143,10 @@ const result = await page.evaluate(() => {
   // Timer follows the channel clock.
   channel.update({ duration: 125 })
   out.timerUpdated = call.querySelector('.vg-timer').textContent === '02:05'
+
+  // While a tool runs, the status line shows elapsed time and what it is doing.
+  channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json' })
+  out.workingStatus = call.querySelector('.vg-status').textContent
   out.styleInstalled = document.querySelector('style[data-plugin-css="dsh-voice-global/ui"]') !== null
   window.__vgSmoke = { channel, call, pill, controls, scene, dispose, disposeStyles }
   return out
@@ -161,9 +164,11 @@ check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer
 check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
 check(result.expandedAgain, 'clicking the pill restores the window')
 check(result.micMuted, 'the microphone control mutes the channel')
-check(result.speakerMuted, 'the speaker control mutes playback')
+check(result.controlCount === 1, 'only the microphone control remains', result.controlCount)
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
+check(result.workingStatus.includes('深度求索中') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
+  'the status shows elapsed time and current tool work', result.workingStatus)
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
 
 // Drag with a real pointer: the head is the window handle. Wait out the

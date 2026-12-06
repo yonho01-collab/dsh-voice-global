@@ -561,6 +561,7 @@ window.__ModuleLoader__.load({
           recording: false,
           stage: '',
           waitedMs: 0,
+          activity: '',
           micMuted: false,
           speakerMuted: false,
         }
@@ -1070,7 +1071,7 @@ window.__ModuleLoader__.load({
         this.titleSummary = ''
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
-          stage: '', waitedMs: 0, firstResponseMs: 0, latency: null,
+          stage: '', waitedMs: 0, activity: '', firstResponseMs: 0, latency: null,
           micMuted: false, speakerMuted: false,
         })
         // Microphone first: permission can take a second on its own.
@@ -1224,7 +1225,7 @@ window.__ModuleLoader__.load({
         this.pending = ''
         this.speculation = null
         if (keepState) return
-        this.update({ phase: 'idle', level: 0, error: null })
+        this.update({ phase: 'idle', level: 0, error: null, activity: '' })
       }
 
       /** Create or reopen the dedicated voice session and watch its replies. */
@@ -1967,6 +1968,49 @@ window.__ModuleLoader__.load({
         }, 120000)
       }
 
+      /**
+       * Human activity label for a tool call, so a long task never looks frozen.
+       * @param {string} name - tool name.
+       * @param {string} [rawArguments] - serialized arguments.
+       * @returns {string} short Chinese activity label.
+       */
+      activityFromTool(name, rawArguments) {
+        let args = null
+        try { args = rawArguments ? JSON.parse(rawArguments) : null } catch { args = null }
+        const path = String(args?.file_path ?? args?.path ?? '')
+        const file = path === '' ? '' : path.split('/').pop()
+        const labels = {
+          write: '正在写文件',
+          edit: '正在改文件',
+          read: '正在读文件',
+          bash: '正在执行命令',
+          shell: '正在执行命令',
+          grep: '正在查找内容',
+          glob: '正在查找文件',
+          job_output: '正在等任务结果',
+          job_kill: '正在停止任务',
+          subagent: '正在等子代理',
+          wait_agent: '正在等子代理',
+          send_message: '正在联系代理',
+          ask_user_question: '正在等你回答',
+          preview_page: '正在预览页面',
+          look_design: '正在检查页面',
+          check_design: '正在检查页面',
+          read_image: '正在看图',
+          todo_write: '正在整理步骤',
+        }
+        const label = labels[name] ?? '正在处理'
+        const text = file === '' ? label : `${label} ${file}`
+        return Array.from(text).length > 26 ? `${Array.from(text).slice(0, 26).join('')}…` : text
+      }
+
+      /** Remember what the agent is doing while it runs tools. */
+      noteToolCall(data) {
+        if (!this.awaiting) return
+        const activity = this.activityFromTool(String(data?.name ?? ''), data?.arguments)
+        this.update({ activity })
+      }
+
       /** Fold one event-window publication into speakable text. */
       onEventWindow() {
         if (this.binding === null) return
@@ -2006,6 +2050,11 @@ window.__ModuleLoader__.load({
           }
           const event = entry.event
           if (!event) continue
+          if (event.type === 'tool/call') {
+            this.noteToolCall(event.data)
+            continue
+          }
+          if (event.type === 'tool/result') continue
           if (event.type === 'assistant/message') {
             // A window may replay past assistant messages when it is replaced.
             // Only the message of the turn we are waiting for may become speech.
@@ -2018,9 +2067,10 @@ window.__ModuleLoader__.load({
             this.closeTurn()
             this.stopWaitClock()
             if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
-            this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening' })
+            this.update({ phase: this.speaker?.playing ? 'speaking' : 'listening', activity: '' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
             this.flushReply()
+            this.update({ activity: '' })
           }
         }
         if (settled && this.speaker?.playing) this.update({ phase: 'speaking' })
@@ -2440,8 +2490,9 @@ window.__ModuleLoader__.load({
       .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
       .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.5s; opacity: .55; }
       .vg-name { margin-top: 2px; font-size: 14px; font-weight: 600; letter-spacing: .01em; }
-      .vg-status { margin-top: 2px; min-height: 15px; font-size: 11px; color: rgba(233,238,255,.6); }
+      .vg-status { margin-top: 2px; min-height: 15px; max-width: 100%; text-align: center; line-height: 1.35; font-size: 11px; color: rgba(233,238,255,.6); }
       .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
+      .vg-call[data-mode="thinking"] .vg-status { color: rgba(240,244,255,.86); }
       .vg-scene { width: 100%; flex: 1; min-height: 0; margin-top: 7px; border-radius: 13px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 10px; display: grid; align-content: start; gap: 5px; overflow: auto; scrollbar-width: thin; }
       .vg-scene .vg-row { display: none; gap: 6px; font-size: 12px; line-height: 1.5; color: rgba(233,238,255,.82); }
       .vg-scene .vg-row.has-text { display: flex; }
@@ -2748,7 +2799,6 @@ window.__ModuleLoader__.load({
       }
 
       const MIC_ICON = ['M9 3.5h6v10a3 3 0 0 1-6 0z', 'M5.5 11.5a6.5 6.5 0 0 0 13 0', 'M12 18v3']
-      const SPEAKER_ICON = ['M4 10v4h4l5 4V6l-5 4H4z', 'M16.5 8.5a5 5 0 0 1 0 7', 'M19 6a8.5 8.5 0 0 1 0 12']
 
       // ------------------------------------------------------------- window
       const layer = el('div', 'vg-call-layer')
@@ -2821,7 +2871,6 @@ window.__ModuleLoader__.load({
         return { button, bubble, label: labelNode }
       }
       const micControl = control(MIC_ICON, t('静音', 'Mute'))
-      const speakerControl = control(SPEAKER_ICON, t('免提', 'Speaker'))
 
       const hang = el('button', 'vg-hang')
       hang.type = 'button'
@@ -2941,9 +2990,14 @@ window.__ModuleLoader__.load({
         }
         if (state.recording) return t('正在听你说…', 'Listening to you…')
         if (state.phase === 'thinking') {
-          if (state.stage === 'transcribing') return t('正在识别…', 'Transcribing…')
-          if (state.stage === 'queued') return t('等上一轮回答完', 'After the previous answer')
-          return t('思考中…', 'Thinking…')
+          const seconds = Math.floor(Math.max(0, Number(state.waitedMs) || 0) / 1000)
+          const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
+          if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
+          if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
+          const activity = String(state.activity || '')
+          return activity === ''
+            ? t(`深度求索中${elapsed}`, `DeepSeek is working${elapsed}`)
+            : t(`深度求索中${elapsed} · ${activity}`, `DeepSeek is working${elapsed} · ${activity}`)
         }
         if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
         return t('在听 · 直接说话', 'Listening · just talk')
@@ -3021,9 +3075,6 @@ window.__ModuleLoader__.load({
         micControl.button.classList.toggle('on', snapshot.micMuted === true)
         micControl.button.title = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
         micControl.label.textContent = snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
-        speakerControl.button.classList.toggle('on', snapshot.speakerMuted === true)
-        speakerControl.button.title = snapshot.speakerMuted ? t('取消免提静音', 'Unmute speaker') : t('免提', 'Speaker')
-        speakerControl.label.textContent = snapshot.speakerMuted ? t('取消免提', 'Unmute') : t('免提', 'Speaker')
         pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
@@ -3047,9 +3098,6 @@ window.__ModuleLoader__.load({
       })
       micControl.button.addEventListener('click', () => {
         channel.setMicMuted(!(channel.getSnapshot().micMuted === true))
-      })
-      speakerControl.button.addEventListener('click', () => {
-        channel.setSpeakerMuted(!(channel.getSnapshot().speakerMuted === true))
       })
       hang.addEventListener('click', () => void channel.stop())
       pillHang.addEventListener('click', () => void channel.stop())
