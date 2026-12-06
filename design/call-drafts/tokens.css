@@ -99,10 +99,6 @@
   --quiet-line: oklch(100% 0 0 / .075);
   --quiet-muted: oklch(92% 0.01 265 / .58);
 
-  --glass-bg: oklch(28% 0.045 265 / .62);
-  --glass-line: oklch(100% 0 0 / .18);
-  --glass-panel: oklch(100% 0 0 / .055);
-  --glass-glow: oklch(58% 0.16 268 / .35);
 
   --chat-bg: #0e1118;
   --chat-line: oklch(100% 0 0 / .07);
