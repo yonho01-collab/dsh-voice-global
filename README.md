@@ -123,7 +123,9 @@
 - 语音会话默认沿用 profile 的默认预设，工具权限和普通会话一样；只读预设见上一节（与 `voice-call` 有冲突）
 - 浮层位置固定在右下，暂不支持拖动
 - 一次只有一个语音频道
+- 外放打断采用保守门槛（2× 房间阈值 + 240 ms），很吵的房间里可能要说得更响
 - 自动化验证覆盖不到「真人对着麦克风说话」这一段，需要在真实客户端里试
+- 本 README 里出现的延迟数字全部是确定性模拟，不是真机测量；真机体感仍未验收
 
 ## 轻模式（可选）：没有任何工具的语音预设
 
@@ -146,11 +148,12 @@ npm test
 
 `test/harness.mjs` 在桩浏览器里加载 `client.js`，驱动 `apply`，渲染两个 slot 贡献，并覆盖断句切分、清洗、快捷键与事件去重。不启动 DSH，也不碰麦克风。
 
-`test/pipeline.mjs` 用可控延迟的假语音服务驱动真实 `VoiceChannel`，跑完整回合并断言：启动不被会话阻塞、预识别缩短「断句 → 提示词」、首句按子句先合成、第二句并行预取且播放有序、垫音来自缓存、打断后旧回答漏音为 0。它同时打印一组模拟延迟，改链路前后可以对照。
+`test/pipeline.mjs` 用可控延迟的假语音服务驱动真实 `VoiceChannel`，跑完整回合并断言：启动不被会话阻塞、预识别缩短「断句 → 提示词」、首句按子句先合成、第二句并行预取且播放有序、垫音来自缓存、打断后旧回答漏音为 0；此外还覆盖噪声房间断句、首轮会话未就绪、外放回声不误打断、挂断时在途识别/播放、连打六轮的计时器残留。它同时打印一组模拟延迟，改链路前后可以对照；`VG_CLIENT=/path/to/saved-client.js` 可以拿旧版本跑同一组场景。
 
 ## 路线
 
 - [x] 端内延迟拆分 + 预识别 + 并行合成 + 垫音缓存（见 [docs/OPTIMIZATION.md](docs/OPTIMIZATION.md)）
+- [x] 串行链路的局部最优：房间噪声断句、识别/会话重叠、挂断收尾、外放打断门槛（去留与天花板见 [docs/ROUTE-REVIEW.md](docs/ROUTE-REVIEW.md)）
 - [ ] 真实麦克风下的延迟验收（需要桌面端真人）
 - [ ] 只读/无工具的通话预设，彻底不动文件
 - [ ] 浮层可拖动、可折叠成极小状态点
@@ -236,6 +239,8 @@ VG_URL="http://127.0.0.1:<端口>/" VG_COOKIE="<dsh-auth cookie>" node test/e2e-
 | 说完 → 提示词发出 | 识别整段耗时 | 识别耗时 − 预识别窗口（常见省 250–450 ms） |
 | 模型首句 | 约 1.4–2.0 秒 | 同左，但 1.5 秒就有缓场词，不再死寂 |
 | 首段语音合成 | 约 0.5 秒 | 首句按逗号提前合成；后续句子并行预取 |
+| 房间噪声高于阈值 | 开空轮，撞单句上限才收尾（模拟 4836 ms） | 按房间底噪自适应，317 ms 收尾 |
+| 首轮会话还在开 | 识别要等会话（模拟 903 ms 才开始） | 识别与会话并行，提示词 508 ms 发出 |
 
 `npm test` 的模拟链路（识别 350 ms、合成首包 120 ms、会话创建 500 ms）给出：
 
@@ -244,9 +249,12 @@ listening after click        41 ms (session delay was 500 ms)
 end-of-speech -> prompt      baseline 358 ms   optimized 196 ms
 end-of-speech -> first audio 307 ms (model 150 ms + TTS first chunk 120 ms)
 slow-model filler            201 ms after prompt (target 200 ms, cached)
+noisy-room close             317 ms after speech (silence target 300, noise above threshold)
+1st question (slow session)  prompt 508 ms / first audio 654 ms after speech
+echo-safe barge-in           interrupt after 243 ms (echo 1.4x threshold did not trigger)
 ```
 
-这是回归对照，不是真机承诺。真实体感请在桌面端打开调试开关跑一轮，面板「⋯」里会显示
+这是回归对照，不是真机承诺；脚本里没有任何真实麦克风、真实 ASR/TTS 或网络。真实体感请在桌面端打开调试开关跑一轮，面板「⋯」里会显示
 上一轮「首响 x.x 秒 · 识别 / 模型 / 合成」的拆分；按拆分决定调哪个参数：
 
 - 识别占比高：把「断句静音」调到 400–500，或保留默认 250 的「预识别静音」
