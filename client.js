@@ -436,6 +436,8 @@ window.__ModuleLoader__.load({
         this.speakGeneration = 0
         /** Pending-answer counter and its interval. */
         this.waitTimer = null
+        /** Fallback utterance for a slow model. */
+        this.fillerTimer = null
         /** Live personal-agent call stream; null when not on a call. */
         this.presenceStream = null
         this.presenceAbort = null
@@ -571,6 +573,28 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * Say something if the model is slow.
+       *
+       * A phone call cannot go silent for five seconds; a short filler keeps the
+       * conversation alive and tells the user the turn was accepted.
+       */
+      armFiller() {
+        this.clearFiller()
+        const startedAt = Date.now()
+        this.fillerTimer = setTimeout(() => {
+          this.fillerTimer = null
+          if (!this.awaiting || this.replyText !== '' || Date.now() - startedAt < 3000) return
+          trace('filler:sent')
+          void this.speak(t('嗯，我看一下。', 'Mm, let me look.'))
+        }, 4000)
+      }
+
+      /** Cancel the pending filler; the real answer arrived first. */
+      clearFiller() {
+        if (this.fillerTimer !== null) { clearTimeout(this.fillerTimer); this.fillerTimer = null }
+      }
+
       /** Drive the "waited Ns" counter shown while an answer is pending. */
       startWaitClock() {
         this.stopWaitClock()
@@ -638,14 +662,24 @@ window.__ModuleLoader__.load({
         try {
           const stream = service.call(sessionId, abort.signal)
           this.presenceStream = stream
+          // The first yielded state means the Host has attached the voice
+          // context. Submitting a prompt before that raced with setup and the
+          // answer sometimes never arrived.
+          const ready = Promise.withResolvers()
           void (async () => {
             try {
-              for await (const _ of stream) { /* keep the call open */ }
+              for await (const _ of stream) ready.resolve()
             } catch {
               // Ending the call aborts the stream; that is the normal exit.
+            } finally {
+              ready.resolve()
             }
           })()
           trace('presence:open')
+          return Promise.race([
+            ready.promise,
+            new Promise(resolve => setTimeout(resolve, 2000)),
+          ])
         } catch (error) {
           trace(`presence:failed ${String(error?.message ?? error).slice(0, 80)}`)
         }
@@ -764,6 +798,7 @@ window.__ModuleLoader__.load({
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
         this.stopWaitClock()
+        this.clearFiller()
         this.closePresence()
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
@@ -848,7 +883,7 @@ window.__ModuleLoader__.load({
         }
         this.reference = reference
         this.binding = this.reference.binding
-        this.openPresence(id)
+        await this.openPresence(id)
         this.update({ sessionId: id })
         this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
       }
@@ -1046,6 +1081,7 @@ window.__ModuleLoader__.load({
           trace(`prompt:${mode}`)
           this.update({ stage: 'sent', sentAt: Date.now() })
           this.playTick()
+          this.armFiller()
           await this.binding.session.prompt([{ type: 'text', text }], mode)
           this.armWatchdog()
         } catch (error) {
@@ -1141,6 +1177,7 @@ window.__ModuleLoader__.load({
        * @param {boolean} flush - treat the text as complete.
        */
       appendReply(text, flush) {
+        if (String(text).trim() !== '') this.clearFiller()
         if (!text) return
         this.replyText += text
         this.pending += text
