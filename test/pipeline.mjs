@@ -696,6 +696,38 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
+// -------------------------------------------------------------- scenario 10
+// Hanging up while the first session is still opening must not leave a promise
+// that freezes the next call.
+
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 60, ttsChunkMs: 10 })
+  applySettings({ silenceMs: 150, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 0 })
+  const { channel, binding } = makeChannel({ speech, sessionDelay: 700 })
+  const starting = channel.start()
+  await waitFor(() => channel.getSnapshot().phase === 'listening', 1500, 'listening')
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 350)
+  await feed(channel, QUIET, 220)
+  await delay(60)
+  await channel.stop()
+  await starting.catch(() => {})
+  check(channel.getSnapshot().phase === 'idle', 'scenario 10: hang-up during session open ends cleanly')
+  check(binding.prompts.length === 0, 'scenario 10: the hung-up turn never reaches the session', binding.prompts.length)
+  // A new call must open a session and answer normally.
+  await channel.start()
+  check(channel.getSnapshot().phase === 'listening', 'scenario 10: the next call reaches listening')
+  await feed(channel, LOUD, 350)
+  await feed(channel, QUIET, 220)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt after restart')
+  check(binding.prompts.length === 1, 'scenario 10: the next call submits its prompt')
+  binding.settle('可以。')
+  await delay(80)
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')

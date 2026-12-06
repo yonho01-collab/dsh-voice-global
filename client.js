@@ -605,6 +605,10 @@ window.__ModuleLoader__.load({
         this.speculationCount = 0
         /** In-flight session open, shared by call start and the first utterance. */
         this.sessionPromise = null
+        /** Call identity; bumped by start and stop so late work can bail out. */
+        this.callGeneration = 0
+        /** Abort handle for the recognition of the current utterance. */
+        this.asrAbort = null
         /** Millisecond marks of the last turn, used for the latency readout. */
         this.turnMarks = null
         /** First-audio delay of the last turn in milliseconds. */
@@ -980,6 +984,7 @@ window.__ModuleLoader__.load({
        */
       async start() {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
+        this.callGeneration += 1
         this.settings = loadSettings()
         // Every call starts by measuring the room again: the laptop may have
         // moved from a quiet desk to a café since the last one.
@@ -1075,12 +1080,20 @@ window.__ModuleLoader__.load({
        * @param {boolean} keepState - keep the current error/labels instead of resetting.
        */
       async stop(keepState, keepSession) {
+        // Anything still in flight belongs to the call that just ended.
+        this.callGeneration += 1
+        try { this.asrAbort?.abort() } catch { /* already settled */ }
+        this.asrAbort = null
         this.recording = false
         this.utterance = []
         this.preroll = []
         this.dropSpeculation('stop')
         this.cutSpeech()
         this.muted = false
+        // Without this the abandoned turn's promise never resolves, and the
+        // next call waits out the 8 s race timeout before it can prompt.
+        this.closeTurn()
+        this.interrupted = false
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
@@ -1514,6 +1527,7 @@ window.__ModuleLoader__.load({
        *   transcript started during the endpoint wait, when one exists.
        */
       async recognize(wavBase64, speculative = null) {
+        const generation = this.callGeneration
         const speech = this.speech()
         if (speech === null) {
           this.update({ phase: 'listening' })
@@ -1538,7 +1552,9 @@ window.__ModuleLoader__.load({
           }
           if (text === '') {
             marks.asrStart = Date.now()
-            const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
+            const controller = new AbortController()
+            this.asrAbort = controller
+            const result = unwrap(await speech.transcribe({ wavBase64 }, controller.signal))
             text = String(result?.text ?? '').trim()
           }
           marks.asrAt = Date.now()
@@ -1551,10 +1567,13 @@ window.__ModuleLoader__.load({
           try {
             await this.openSessionOnce()
           } catch (error) {
+            if (generation !== this.callGeneration) return
             this.report('session', error)
             this.update({ phase: 'listening' })
             return
           }
+          // Hanging up while the session was opening: this turn is gone.
+          if (generation !== this.callGeneration) return
           if (this.binding === null) {
             this.update({ phase: 'listening' })
             return
@@ -1562,6 +1581,11 @@ window.__ModuleLoader__.load({
         }
         try {
           const text = await transcription
+          this.asrAbort = null
+          // The call ended while the recognizer was running. Updating state
+          // here used to bring a hung-up card back to `listening`, which then
+          // made the next start() a no-op.
+          if (generation !== this.callGeneration) return
           if (text === '') {
             this.update({ phase: 'listening' })
             return
@@ -1575,6 +1599,7 @@ window.__ModuleLoader__.load({
           const turnTimeout = new Promise(resolve => { turnWait = setTimeout(resolve, 8000) })
           await Promise.race([this.turnTail, turnTimeout])
           if (turnWait !== null) clearTimeout(turnWait)
+          if (generation !== this.callGeneration) return
           this.closeTurn()
           this.awaiting = true
           this.muted = false
@@ -1595,6 +1620,8 @@ window.__ModuleLoader__.load({
           await this.binding.session.prompt([{ type: 'text', text }], mode)
           this.armWatchdog()
         } catch (error) {
+          this.asrAbort = null
+          if (generation !== this.callGeneration) return
           this.awaiting = false
           this.turnOpen = false
           this.clearFiller()
