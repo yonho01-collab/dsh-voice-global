@@ -530,6 +530,37 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** @returns {string} a short inventory of mounted remote namespaces. */
+      remoteSummary() {
+        try {
+          const namespaces = this.ctx?.remote?.namespaces
+          if (!namespaces) return 'none'
+          const names = namespaces instanceof Map ? [...namespaces.keys()] : Object.keys(namespaces)
+          const voice = names.filter(name => /voice|speech/i.test(name))
+          return `${names.length} 个，语音相关 ${voice.length ? voice.join('/') : '无'}`
+        } catch {
+          return 'unreadable'
+        }
+      }
+
+      /**
+       * Wait for the speech namespace to appear.
+       * @param {number} timeoutMs - how long to keep polling.
+       * @returns {Promise<any>} the service, or null when it never shows up.
+       */
+      async waitForSpeech(timeoutMs = 6000) {
+        const deadline = Date.now() + timeoutMs
+        while (Date.now() < deadline) {
+          const found = this.speech()
+          if (found !== null) {
+            trace('speech:waited')
+            return found
+          }
+          await new Promise(resolve => setTimeout(resolve, 150))
+        }
+        return null
+      }
+
       /** Tell the Host this session is on a call, so it injects the call prompt. */
       openPresence(sessionId) {
         const service = personalHolder.service ?? remoteService(this.ctx, 'personalAgent')
@@ -591,8 +622,18 @@ window.__ModuleLoader__.load({
         this.update({ phase: 'starting', error: null, userText: '', assistantText: '' })
         let stage = 'speech'
         try {
-          const speech = this.speech()
-          if (speech === null) throw new Error(t('没有找到语音服务插件，先启用语音识别/合成', 'No speech plugin is mounted'))
+          // The speech namespace is mounted by another client plugin, which can
+          // land a moment after this one. Waiting a few seconds turns a hard
+          // failure into a short pause when the user clicks immediately.
+          const speech = this.speech() ?? await this.waitForSpeech()
+          if (speech === null) {
+            // Report what the client can actually see: without this the card
+            // cannot distinguish a slow mount from a plugin that never mounted.
+            throw new Error(t(
+              `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${this.remoteSummary()}）`,
+              `No speech plugin is mounted (mounted: ${this.remoteSummary()})`,
+            ))
+          }
           if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
             throw new Error(t('这个界面拿不到麦克风：请用桌面端或 HTTPS 打开', 'Microphone unavailable: use the desktop app or an HTTPS origin'))
           }
