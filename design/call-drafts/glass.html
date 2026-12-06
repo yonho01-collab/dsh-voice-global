@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN" data-state="working">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="app">
+  <meta name="dsh-states" content="working:工作中, listening:在听, speaking:AI 说话, error:出错">
+  <title>方案 B · 玻璃 · 通话窗口</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <style>
+    .glow { position: absolute; border-radius: var(--radius-full); filter: blur(46px); opacity: .9; }
+    .glow.g1 { width: 210px; height: 210px; background: oklch(58% 0.2 268 / .5); left: 62px; top: 198px; }
+    .glow.g2 { width: 170px; height: 170px; background: oklch(62% 0.16 180 / .4); right: 52px; bottom: 214px; }
+    .card.glass {
+      background: linear-gradient(160deg, oklch(38% 0.06 265 / .58), oklch(18% 0.03 260 / .66));
+      border: 1px solid var(--glass-line);
+      box-shadow:
+        inset 0 1px 0 oklch(100% 0 0 / .22),
+        0 26px 60px -14px oklch(22% 0.05 265 / .48);
+      backdrop-filter: blur(26px) saturate(1.35);
+      -webkit-backdrop-filter: blur(26px) saturate(1.35);
+      padding: 0 16px 12px;
+    }
+    .g-grip { height: 24px; display: grid; place-items: center; flex: none; }
+    .g-grip i { width: 28px; height: 3px; border-radius: var(--radius-full); background: oklch(100% 0 0 / .26); }
+    .g-top { flex: none; display: flex; align-items: center; gap: 7px; height: 22px; font-size: 10px; }
+    .g-dot { width: 5px; height: 5px; border-radius: var(--radius-full); background: var(--deepseek-blue); box-shadow: 0 0 8px oklch(72% 0.14 266 / .8); flex: none; }
+    .g-status { flex: 1; min-width: 0; color: var(--deepseek-blue); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .g-time { font-size: 11px; color: var(--draft-muted); font-variant-numeric: tabular-nums; letter-spacing: .04em; flex: none; }
+    .g-min { width: 44px; height: 44px; margin: -10px -14px -10px 0; border: 0; background: 0 0; color: var(--draft-muted); display: grid; place-items: center; font-size: 13px; }
+    [data-state="listening"] .g-status { color: var(--draft-muted); }
+    [data-state="speaking"] .g-status { color: var(--signal-green); }
+    [data-state="error"] .g-status { color: var(--signal-red); }
+    [data-state="speaking"] .g-dot { background: var(--signal-green); }
+    [data-state="error"] .g-dot { background: var(--signal-red); }
+
+    .g-wavebox {
+      flex: none; height: 56px; margin-top: 10px;
+      display: flex; align-items: center; justify-content: center; gap: 3px;
+      border: 1px solid oklch(100% 0 0 / .12);
+      border-radius: var(--radius-full);
+      background: oklch(100% 0 0 / .055);
+      box-shadow: inset 0 1px 0 oklch(100% 0 0 / .12);
+    }
+    .g-wavebox i { width: 2px; border-radius: var(--radius-full); background: oklch(90% 0.04 265 / .55); animation: g-pulse 1.4s ease-in-out infinite alternate; }
+    .g-wavebox i:nth-child(2n) { animation-delay: .2s; }
+    .g-wavebox i:nth-child(3n) { animation-delay: .4s; }
+    @keyframes g-pulse { from { opacity: .5; } to { opacity: 1; } }
+    [data-state="working"] .g-wavebox i { background: var(--deepseek-blue); }
+    [data-state="speaking"] .g-wavebox i { background: var(--signal-green); }
+    [data-state="error"] .g-wavebox i { background: var(--signal-red); opacity: .4; }
+
+    .g-transcript {
+      flex: 1; min-height: 0; margin-top: 10px; padding: 11px 12px;
+      overflow: hidden; display: grid; align-content: start; gap: 7px;
+      border: 1px solid oklch(100% 0 0 / .13);
+      border-radius: var(--radius-lg);
+      background: var(--glass-panel);
+      box-shadow: inset 0 1px 0 oklch(100% 0 0 / .1);
+    }
+    .g-row { display: flex; gap: 7px; font-size: 12px; line-height: 1.55; color: oklch(96% 0.005 265 / .86); }
+    .g-who { flex: none; width: 15px; font-size: 10px; padding-top: 1px; color: var(--draft-dim); }
+    .g-row.ai .g-who { color: oklch(80% 0.1 160 / .7); }
+    .g-controls { flex: none; display: flex; align-items: flex-start; justify-content: center; gap: 22px; padding-top: 10px; }
+    .g-ctl { min-width: 44px; display: grid; justify-items: center; gap: 5px; border: 0; background: 0 0; padding: 0; font: inherit; font-size: 10px; color: var(--draft-muted); }
+    .g-circle {
+      width: 40px; height: 40px; border-radius: var(--radius-full);
+      display: grid; place-items: center;
+      border: 1px solid oklch(100% 0 0 / .16);
+      background: oklch(100% 0 0 / .07);
+      box-shadow: inset 0 1px 0 oklch(100% 0 0 / .14);
+    }
+    .g-ctl svg { width: 17px; height: 17px; color: oklch(97% 0.005 265 / .9); }
+    .g-ctl.hang { color: var(--signal-red); }
+    .g-ctl.hang .g-circle { border-color: var(--signal-red-dim); background: oklch(64% 0.16 22 / .08); }
+    .g-ctl.hang svg { color: var(--signal-red); }
+  </style>
+</head>
+<body>
+  <div class="board">
+    <header class="board-head">
+      <div>
+        <h1>方案 B · 玻璃</h1>
+        <p>半透明材质，状态和计时压进顶行；波形做成一条玻璃胶囊</p>
+      </div>
+      <div class="size">275 × 495</div>
+    </header>
+
+    <div class="stage">
+      <div class="glow g1"></div>
+      <div class="glow g2"></div>
+      <article class="card glass" aria-label="语音通话窗口">
+        <div class="g-grip"><i></i></div>
+        <div class="g-top">
+          <span class="g-dot"></span>
+          <span class="g-status">
+            <span class="when when-working">深度求索中，用时 32 秒…</span>
+            <span class="when when-listening">在听 · 直接说话</span>
+            <span class="when when-speaking">AI 正在说话</span>
+            <span class="when when-error">麦克风没有授权</span>
+          </span>
+          <span class="g-time">03:27</span>
+          <button class="g-min" type="button" aria-label="收起">−</button>
+        </div>
+        <div class="g-wavebox" aria-hidden="true">
+          <i style="height:10px"></i><i style="height:18px"></i><i style="height:28px"></i><i style="height:14px"></i>
+          <i style="height:34px"></i><i style="height:22px"></i><i style="height:12px"></i><i style="height:30px"></i>
+          <i style="height:40px"></i><i style="height:24px"></i><i style="height:16px"></i><i style="height:36px"></i>
+          <i style="height:26px"></i><i style="height:18px"></i>
+        </div>
+        <div class="g-transcript">
+          <div class="g-row"><span class="g-who">你</span><span>预识别再提前一点，识别这一段还能压吗？</span></div>
+          <div class="g-row ai"><span class="g-who">AI</span><span>可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。</span></div>
+        </div>
+        <div class="g-controls">
+          <button class="g-ctl" type="button">
+            <span class="g-circle">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6v10a3 3 0 0 1-6 0z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
+            </span>
+            静音
+          </button>
+          <button class="g-ctl hang" type="button">
+            <span class="g-circle">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z" transform="rotate(135 12 12)"/></svg>
+            </span>
+            挂断
+          </button>
+        </div>
+      </article>
+    </div>
+
+    <footer class="foot">
+      <nav class="states" aria-label="状态">
+        <a href="?state=working" data-active>工作中</a>
+        <a href="?state=listening">在听</a>
+        <a href="?state=speaking">AI 说话</a>
+        <a href="?state=error">出错</a>
+      </nav>
+      <p>方案 B：玻璃层用 backdrop-filter 叠在背景光斑上；挂断用红色描边而不是实心。</p>
+    </footer>
+  </div>
+  <script>
+    const state = new URLSearchParams(location.search).get('state')
+    if (state) document.documentElement.dataset.state = state
+    for (const link of document.querySelectorAll('.states a')) {
+      link.toggleAttribute('data-active', link.getAttribute('href') === `?state=${document.documentElement.dataset.state}`)
+    }
+  </script>
+</body>
+</html>

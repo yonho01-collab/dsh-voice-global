@@ -1,0 +1,71 @@
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(circle at 50% 30%, oklch(100% 0 0 / .7), transparent 55%),
+    radial-gradient(circle at 18% 88%, oklch(80% 0.05 270 / .18), transparent 45%),
+    var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  display: grid;
+  place-items: center;
+}
+.board {
+  position: relative;
+  width: 390px;
+  height: 844px;
+  overflow: hidden;
+  background-image: radial-gradient(var(--color-line-subtle) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.board::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 46%, oklch(100% 0 0 / .78), transparent 60%);
+  pointer-events: none;
+}
+.board-head {
+  position: absolute;
+  top: 64px;
+  left: 28px;
+  right: 28px;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  z-index: 2;
+}
+.board-head h1 { margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -.01em; }
+.board-head p { margin: 4px 0 0; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.5; }
+.board-head .size { font-size: var(--text-xs); color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stage { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; padding-bottom: 90px; }
+.card {
+  position: relative;
+  width: 275px;
+  height: 495px;
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  color: var(--draft-ink);
+  display: flex;
+  flex-direction: column;
+}
+.foot { position: absolute; left: 28px; right: 28px; bottom: 30px; z-index: 2; }
+.states { display: flex; gap: 8px; flex-wrap: wrap; }
+.states a {
+  min-height: 44px; padding: 0 14px;
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-full);
+  background: oklch(100% 0 0 / .6);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  text-decoration: none;
+}
+.states a[data-active] { background: var(--color-text); border-color: var(--color-text); color: var(--color-bg); }
+.foot p { margin: 10px 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--color-muted); }
+.when { display: none; }
+[data-state="working"] .when-working,
+[data-state="listening"] .when-listening,
+[data-state="speaking"] .when-speaking,
+[data-state="error"] .when-error { display: inline; }

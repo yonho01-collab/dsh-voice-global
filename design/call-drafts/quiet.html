@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN" data-state="working">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="app">
+  <meta name="dsh-states" content="working:工作中, listening:在听, speaking:AI 说话, error:出错">
+  <title>方案 A · 安静 · 通话窗口</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <style>
+    .card.quiet {
+      background: var(--quiet-bg);
+      border: 1px solid var(--quiet-line);
+      box-shadow: 0 24px 56px -14px oklch(20% 0.03 270 / .38);
+      padding: 0 16px 10px;
+    }
+    .q-grip { height: 24px; display: grid; place-items: center; flex: none; }
+    .q-grip i { width: 26px; height: 2px; border-radius: var(--radius-full); background: oklch(100% 0 0 / .16); }
+    .q-top { height: 26px; display: flex; align-items: center; justify-content: space-between; flex: none; }
+    .q-time { font-size: 11px; letter-spacing: .05em; font-variant-numeric: tabular-nums; color: var(--quiet-muted); }
+    .q-min { width: 44px; height: 44px; margin: -9px -12px -9px 0; border: 0; background: 0 0; display: grid; place-items: center; color: var(--quiet-muted); font-size: 14px; }
+    .q-wave { height: 44px; margin-top: 4px; display: flex; align-items: center; justify-content: center; gap: 2px; flex: none; }
+    .q-wave i { width: 2px; border-radius: var(--radius-full); background: oklch(92% 0.01 265 / .28); animation: q-breathe 1.8s ease-in-out infinite alternate; }
+    .q-wave i:nth-child(2n) { animation-delay: .25s; }
+    .q-wave i:nth-child(3n) { animation-delay: .5s; }
+    @keyframes q-breathe { from { opacity: .45; } to { opacity: .85; } }
+    .q-status { flex: none; text-align: center; font-size: 10px; line-height: 1.4; color: var(--deepseek-blue); font-variant-numeric: tabular-nums; }
+    [data-state="listening"] .q-status { color: var(--quiet-muted); }
+    [data-state="speaking"] .q-status { color: var(--signal-green); }
+    [data-state="error"] .q-status { color: var(--signal-red); }
+    [data-state="working"] .q-wave i { background: var(--deepseek-blue); }
+    [data-state="speaking"] .q-wave i { background: var(--signal-green); }
+    [data-state="error"] .q-wave i { background: var(--signal-red); opacity: .4; }
+    .q-transcript {
+      flex: 1; min-height: 0; overflow: hidden;
+      display: grid; align-content: start; gap: 10px;
+      padding: 18px 0 6px;
+    }
+    .q-row { display: flex; gap: 8px; font-size: 12px; line-height: 1.65; color: oklch(92% 0.01 265 / .78); }
+    .q-who { flex: none; width: 15px; font-size: 10px; padding-top: 1px; color: var(--quiet-muted); }
+    .q-row.ai .q-who { color: oklch(84% 0.08 160 / .78); }
+    .q-controls { flex: none; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--quiet-line); padding-top: 6px; }
+    .q-action {
+      height: 44px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px;
+      border: 0; background: 0 0; font: inherit; font-size: 11px; color: var(--quiet-muted);
+    }
+    .q-action svg { width: 15px; height: 15px; }
+    .q-action.hang { color: var(--signal-red); }
+  </style>
+</head>
+<body>
+  <div class="board">
+    <header class="board-head">
+      <div>
+        <h1>方案 A · 安静</h1>
+        <p>只留下计时、状态和对话；所有控件退成文字</p>
+      </div>
+      <div class="size">275 × 495</div>
+    </header>
+
+    <div class="stage">
+      <article class="card quiet" aria-label="语音通话窗口">
+        <div class="q-grip"><i></i></div>
+        <div class="q-top">
+          <span class="q-time">03:27</span>
+          <button class="q-min" type="button" aria-label="收起">−</button>
+        </div>
+        <div class="q-wave" aria-hidden="true">
+          <i style="height:7px"></i><i style="height:14px"></i><i style="height:22px"></i><i style="height:11px"></i>
+          <i style="height:26px"></i><i style="height:17px"></i><i style="height:9px"></i><i style="height:24px"></i>
+          <i style="height:30px"></i><i style="height:19px"></i><i style="height:12px"></i><i style="height:27px"></i>
+          <i style="height:21px"></i><i style="height:33px"></i><i style="height:16px"></i><i style="height:10px"></i>
+          <i style="height:23px"></i><i style="height:28px"></i>
+        </div>
+        <div class="q-status">
+          <span class="when when-working">深度求索中，用时 32 秒…</span>
+          <span class="when when-listening">在听 · 直接说话</span>
+          <span class="when when-speaking">AI 正在说话</span>
+          <span class="when when-error">麦克风没有授权</span>
+        </div>
+        <div class="q-transcript">
+          <div class="q-row"><span class="q-who">你</span><span>预识别再提前一点，识别这一段还能压吗？</span></div>
+          <div class="q-row ai"><span class="q-who">AI</span><span>可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。</span></div>
+        </div>
+        <div class="q-controls">
+          <button class="q-action" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6v10a3 3 0 0 1-6 0z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
+            静音
+          </button>
+          <button class="q-action hang" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z" transform="rotate(135 12 12)"/></svg>
+            挂断
+          </button>
+        </div>
+      </article>
+    </div>
+
+    <footer class="foot">
+      <nav class="states" aria-label="状态">
+        <a href="?state=working" data-active>工作中</a>
+        <a href="?state=listening">在听</a>
+        <a href="?state=speaking">AI 说话</a>
+        <a href="?state=error">出错</a>
+      </nav>
+      <p>方案 A：无渐变、无填充按钮，靠留白和字重分层。</p>
+    </footer>
+  </div>
+  <script>
+    const state = new URLSearchParams(location.search).get('state')
+    if (state) document.documentElement.dataset.state = state
+    for (const link of document.querySelectorAll('.states a')) {
+      link.toggleAttribute('data-active', link.getAttribute('href') === `?state=${document.documentElement.dataset.state}`)
+    }
+  </script>
+</body>
+</html>
