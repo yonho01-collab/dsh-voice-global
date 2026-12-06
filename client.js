@@ -2377,6 +2377,12 @@ window.__ModuleLoader__.load({
       .vg-pill .vg-pill-hang { width: 34px; height: 34px; border-radius: 17px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
       .vg-pill .vg-pill-hang svg { width: 17px; height: 17px; }
+      .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
+        height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
+        font-size: 13px; font-weight: 500; cursor: pointer; box-shadow: 0 10px 24px rgba(47,111,237,.35); }
+      .vg-fallback:hover { background: #2a63d6; }
+      .vg-fallback[hidden] { display: none; }
+      .vg-fallback svg { width: 16px; height: 16px; }
     `
 
     /**
@@ -2758,6 +2764,24 @@ window.__ModuleLoader__.load({
       pillHang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
       pill.appendChild(pillHang)
       layer.appendChild(pill)
+
+      // Last-resort entry: only shown when the sidebar slot cannot be filled
+      // (another occupant owns a single-value slot, or the slot never mounts),
+      // so the call is never unreachable.
+      const fallback = el('button', 'vg-fallback')
+      fallback.type = 'button'
+      fallback.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(-8 12 12)' }))
+      fallback.appendChild(el('span', '', t('语音通话', 'Voice call')))
+      fallback.hidden = true
+      fallback.addEventListener('click', () => void channel.start())
+      layer.appendChild(fallback)
+      let fallbackEnabled = false
+      const onEntryFailed = () => {
+        fallbackEnabled = true
+        update()
+      }
+      window.addEventListener('voice-global:entry-failed', onEntryFailed)
+
       document.body.appendChild(layer)
 
       // ------------------------------------------------------- window state
@@ -2856,11 +2880,8 @@ window.__ModuleLoader__.load({
 
         call.hidden = !active || minimized
         pill.hidden = !active || !minimized
-        if (!active) {
-          if (!call.hidden) call.hidden = true
-          if (!pill.hidden) pill.hidden = true
-          return
-        }
+        fallback.hidden = active || !fallbackEnabled
+        if (!active) return
         applyPosition()
 
         const mode = snapshot.phase === 'error'
@@ -3012,6 +3033,7 @@ window.__ModuleLoader__.load({
         window.removeEventListener('keydown', onKey)
         window.removeEventListener('resize', onResize)
         window.removeEventListener('voice-global:show-window', onShowWindow)
+        window.removeEventListener('voice-global:entry-failed', onEntryFailed)
         layer.remove()
         void channel.stop()
       }
@@ -3211,14 +3233,35 @@ window.__ModuleLoader__.load({
         ctx.effect(() => installStyles(), 'voice-global: styles')
         ctx.effect(() => attachDock(ctx, channel), 'voice-global: call window')
         const SidebarEntry = makeSidebarEntry(channel)
+        let sidebarRegistered = false
+        const entryTimer = setTimeout(() => {
+          if (sidebarRegistered) return
+          trace('sidebar:missing')
+          window.dispatchEvent(new Event('voice-global:entry-failed'))
+        }, 2500)
+        const reportEntryFailure = error => {
+          clearTimeout(entryTimer)
+          trace(`sidebar:failed ${String(error?.message ?? error).slice(0, 80)}`)
+          window.dispatchEvent(new Event('voice-global:entry-failed'))
+        }
         try {
-          ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
-            name: 'sidebar.session.action',
-            id: 'voice-global',
-            order: 120,
-          }, SidebarEntry))
+          ctx.slots.inject('sidebar.session.action', () => {
+            try {
+              const dispose = ctx.slots.register({
+                name: 'sidebar.session.action',
+                id: 'voice-global',
+                order: 120,
+              }, SidebarEntry)
+              sidebarRegistered = true
+              clearTimeout(entryTimer)
+              return dispose
+            } catch (error) {
+              reportEntryFailure(error)
+              return () => {}
+            }
+          })
         } catch (error) {
-          trace(`sidebar:pending ${String(error?.message ?? error).slice(0, 80)}`)
+          reportEntryFailure(error)
         }
         // Speech is awaited separately: making it a hard dependency meant the
         // whole plugin (and its dock) disappeared whenever the namespace had

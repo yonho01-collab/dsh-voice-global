@@ -194,6 +194,11 @@ const finalState = await page.evaluate(() => {
   out.errorText = call.querySelector('.vg-status').textContent
   channel.update({ phase: 'idle' })
   out.idleAgain = !visible(call) && !visible(pill)
+  // If the sidebar slot is unavailable, the fallback entry must be reachable.
+  window.dispatchEvent(new Event('voice-global:entry-failed'))
+  channel.update({ phase: 'idle' })
+  const fallback = window.__vgSmoke.call.parentElement.querySelector('.vg-fallback')
+  out.fallbackVisible = fallback !== null && !fallback.hidden
   // Collapse the transcript again so the capture shows the normal in-call view.
   window.__vgSmoke.controls[2].click()
   channel.update({
@@ -205,6 +210,7 @@ const finalState = await page.evaluate(() => {
 })
 check(finalState.errorVisible && finalState.errorText === '麦克风没有授权', 'an error keeps the window open and readable', finalState.errorText)
 check(finalState.idleAgain, 'hanging up hides the window again')
+check(finalState.fallbackVisible, 'a missing sidebar slot reveals the fallback entry')
 
 const wave = await page.evaluate(() => {
   const container = window.__vgSmoke.call.querySelector('.vg-wave')
