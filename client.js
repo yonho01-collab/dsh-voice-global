@@ -1157,6 +1157,22 @@ window.__ModuleLoader__.load({
         this.update({ phase: 'idle', level: 0, error: null })
       }
 
+      /**
+       * Hang up and dial again on a brand-new session.
+       *
+       * One remembered session is right for a running conversation, but a
+       * transcript that has been growing for hours makes every reply slower and
+       * gives the model a backlog it has to read past. Clearing the remembered
+       * id makes `openSession` mint a fresh one.
+       * @returns {Promise<void>} resolves when the new call is up.
+       */
+      async startFresh() {
+        if (this.state.phase !== 'idle') await this.stop(false, false)
+        localStorage.removeItem(SESSION_KEY)
+        localStorage.removeItem(PRESET_KEY)
+        await this.start()
+      }
+
       /** Create or reopen the dedicated voice session and watch its replies. */
       async openSession(generation = this.callGeneration) {
         const sessions = this.ctx.sessions
@@ -2475,6 +2491,15 @@ window.__ModuleLoader__.load({
       host.setAttribute('data-testid', 'voice-global-layer')
       const mount = mk('div', 'position:absolute;right:24px;bottom:110px;pointer-events:auto;font:inherit')
       host.appendChild(mount)
+      // A window-level strip that says whose turn it is. The card is 236 px wide
+      // and usually collapsed, so "is it me or is it the AI" was a guess.
+      const strip = mk('div', 'position:fixed;left:50%;bottom:104px;transform:translateX(-50%);display:none;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:14px;background:rgba(24,24,27,.86);color:#fff;font:inherit;font-size:12px;font-weight:500;letter-spacing:.2px;white-space:nowrap;pointer-events:none')
+      strip.setAttribute('data-testid', 'voice-global-strip')
+      const stripDot = mk('span', 'width:7px;height:7px;border-radius:4px;background:#3b82f6;flex:none')
+      const stripText = mk('span', '')
+      strip.appendChild(stripDot)
+      strip.appendChild(stripText)
+      host.appendChild(strip)
       document.body.appendChild(host)
 
       let sheetOpen = false
@@ -2592,7 +2617,10 @@ window.__ModuleLoader__.load({
           }
         }
 
-        if (built === 'idle') return
+        if (built === 'idle') {
+          strip.style.display = 'none'
+          return
+        }
         const ui = mount.__ui
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
@@ -2653,6 +2681,27 @@ window.__ModuleLoader__.load({
           ui.hint.textContent = hint
           paint.hint = hint
         }
+        // Whose turn is it: the user speaking, the recogniser working, the model
+        // thinking, the assistant talking, or free again.
+        const turn = state.recording
+          ? t('在听你说…', 'Listening to you…')
+          : state.stage === 'transcribing'
+            ? t(`识别中… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
+            : state.stage === 'queued'
+              ? t('等上一轮答完', 'After the previous answer')
+              : state.stage === 'sent'
+                ? t(`正在准备回答… ${waited.toFixed(1)}s`, `Preparing the answer… ${waited.toFixed(1)}s`)
+                : speaking
+                  ? t('AI 在说，开口可打断', 'AI speaking — talk to interrupt')
+                  : listening ? t('该你说了', 'Your turn') : label
+        const turnTone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
+        if (paint.turn !== turn || paint.turnTone !== turnTone) {
+          stripText.textContent = turn
+          stripDot.style.background = turnTone
+          paint.turn = turn
+          paint.turnTone = turnTone
+        }
+        strip.style.display = 'flex'
         const transcriptSig = [state.userText, state.assistantText, state.truncated, state.error].join('\u0000')
         if (paint.transcript !== transcriptSig) {
           paint.transcript = transcriptSig
@@ -2702,6 +2751,10 @@ window.__ModuleLoader__.load({
               ui.sheet.appendChild(mk('div', 'opacity:.5;line-height:1.5;text-align:center;font-size:10.5px',
                 parts.join(' · ')))
             }
+            const fresh = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('新开一条会话', 'New session'))
+            fresh.type = 'button'
+            fresh.addEventListener('click', () => void channel.startFresh())
+            ui.sheet.appendChild(fresh)
             if (state.phase === 'error') {
               const retry = mk('button', 'padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:transparent;color:inherit;font-size:12px;cursor:pointer', t('重试', 'Retry'))
               retry.type = 'button'
