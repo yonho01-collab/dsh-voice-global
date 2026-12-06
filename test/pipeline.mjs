@@ -1033,6 +1033,38 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   check(await fallback.resolveVoiceWorkspace() === null, 'scenario 17: a missing voice Workspace falls back to no workspace')
 }
 
+// -------------------------------------------------------------- scenario 18
+// Placeholders rotate between calls and have a cooldown inside one call.
+{
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, fillerDelayMs: 60 })
+  const speech = makeSpeech({ asrMs: 40, ttsFirstMs: 20, ttsChunkMs: 5 })
+  const { channel } = makeChannel({ speech })
+  const phrases = new Set([channel.pickFillerPhrase(), channel.pickFillerPhrase(), channel.pickFillerPhrase()])
+  check(phrases.size === 3, 'scenario 18: the placeholder rotates between calls', [...phrases])
+
+  await channel.start()
+  channel.speaker = makeSpeaker()
+  channel.awaiting = true
+  channel.replyText = ''
+  channel.muted = false
+  channel.lastFillerAt = Date.now()
+  channel.armFiller()
+  await delay(180)
+  check(channel.fillerJob === null, 'scenario 18: a recent placeholder suppresses the next one')
+  channel.lastFillerAt = 0
+  channel.armFiller()
+  await waitFor(() => channel.fillerJob !== null, 1500, 'filler after cooldown')
+  check(channel.fillerJob !== null, 'scenario 18: a placeholder is allowed after the cooldown')
+  channel.clearFiller()
+  // Later turns stay silent even when the model is slow.
+  channel.turnIndex = 2
+  channel.lastFillerAt = 0
+  channel.armFiller()
+  await delay(180)
+  check(channel.fillerJob === null, 'scenario 18: later turns never get a mechanical placeholder')
+  await channel.stop()
+}
+
 // ------------------------------------------------------------------ summary
 
 console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')

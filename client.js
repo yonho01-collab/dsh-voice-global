@@ -76,8 +76,9 @@ window.__ModuleLoader__.load({
       prefillSilenceMs: 250,
       // A slow model gets a short spoken placeholder after this long. The clip
       // is synthesized at call start and cached, so the filler itself adds no
-      // delay to first sound. 0 disables it.
-      fillerDelayMs: 1500,
+      // delay to first sound. It is deliberately rarer than the old 1.5 s:
+      // hearing the same acknowledgement every turn felt mechanical. 0 disables.
+      fillerDelayMs: 2800,
       maxSpokenSentences: 2,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
@@ -150,6 +151,9 @@ window.__ModuleLoader__.load({
     const CALIBRATION_MS = 250
     /** Slow adaptation of the learned room level while nobody is talking. */
     const NOISE_TRACK_ALPHA = 0.02
+    /** Shortest gap between two placeholders within one call. */
+    const FILLER_MIN_INTERVAL_MS = 25000
+
     /**
      * Short synthesized phrases remembered across calls (fillers, greetings).
      *
@@ -635,6 +639,14 @@ window.__ModuleLoader__.load({
         this.fillerTimer = null
         /** The placeholder job, when one is playing or still queued. */
         this.fillerJob = null
+        /** Phrase chosen for this call, so the placeholder varies between calls. */
+        this.fillerPhrase = null
+        /** Round-robin cursor over the placeholder list. */
+        this.fillerCursor = 0
+        /** When the last placeholder was spoken, enforcing the cooldown. */
+        this.lastFillerAt = 0
+        /** User turns completed in this call; only the cold-start turn gets a filler. */
+        this.turnIndex = 0
         /** Live personal-agent call stream; null when not on a call. */
         this.presenceStream = null
         this.presenceAbort = null
@@ -815,8 +827,28 @@ window.__ModuleLoader__.load({
       }
 
       /** The short spoken placeholders a call can need before the answer. */
+      fillerPhrases() {
+        return [
+          t('嗯，我看一下。', 'Mm, let me look.'),
+          t('稍等，我看一下。', 'One moment, let me look.'),
+          t('好，我想想。', 'Okay, let me think.'),
+        ]
+      }
+
+      /**
+       * Pick the placeholder for this call, rotating between calls.
+       * @returns {string} one short phrase.
+       */
+      pickFillerPhrase() {
+        const phrases = this.fillerPhrases()
+        const phrase = phrases[this.fillerCursor % phrases.length]
+        this.fillerCursor += 1
+        return phrase
+      }
+
+      /** The phrase prepared for this call. */
       fillerText() {
-        return t('嗯，我看一下。', 'Mm, let me look.')
+        return this.fillerPhrase ?? this.fillerPhrases()[0]
       }
 
       /**
@@ -834,6 +866,13 @@ window.__ModuleLoader__.load({
         this.fillerTimer = setTimeout(() => {
           this.fillerTimer = null
           if (!this.awaiting || this.replyText !== '' || this.muted) return
+          // Only the first (cold-start) turn gets a placeholder. Later turns
+          // are expected to be fast; filling them was what made the call feel
+          // mechanical. The interval guard also covers repeated slow turns when
+          // this rule is relaxed in the future.
+          if (this.turnIndex > 1) return
+          if (Date.now() - this.lastFillerAt < FILLER_MIN_INTERVAL_MS) return
+          this.lastFillerAt = Date.now()
           trace('filler:sent')
           void this.speak(this.fillerText(), 'filler')
         }, delay)
@@ -1020,6 +1059,9 @@ window.__ModuleLoader__.load({
         this.unmutedVolume = Number(this.settings.volume) || 1
         this.speaker = new Speaker(this.unmutedVolume)
         this.speaker.onIdle = () => this.settlePlayback()
+        this.fillerPhrase = null
+        this.lastFillerAt = 0
+        this.turnIndex = 0
         this.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
           stage: '', waitedMs: 0, firstResponseMs: 0, latency: null,
@@ -1093,7 +1135,10 @@ window.__ModuleLoader__.load({
           return
         }
         if (generation !== this.callGeneration) return
-        // Warm the cached filler while the user says their first sentence.
+        // Warm the cached filler while the user says their first sentence. The
+        // phrase rotates between calls, so consecutive calls do not open with
+        // the same recorded acknowledgement.
+        this.fillerPhrase = this.pickFillerPhrase()
         void this.primePhrase(this.fillerText())
         try {
           await sessionLeg
@@ -1788,6 +1833,7 @@ window.__ModuleLoader__.load({
             marks.promptAt = Date.now()
             trace(`prompt:${mode}`)
             this.update({ stage: 'sent', sentAt: Date.now() })
+            this.turnIndex += 1
             this.armFiller()
             await this.binding.session.prompt([{ type: 'text', text }], mode)
             this.armWatchdog()
@@ -2307,8 +2353,8 @@ window.__ModuleLoader__.load({
     const CALL_CSS = `
       .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
       .vg-call {
-        position: absolute; width: min(360px, calc(100vw - 16px)); height: 640px; max-height: calc(100vh - 32px); pointer-events: auto;
-        border-radius: 30px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
+        position: absolute; width: min(300px, calc(100vw - 16px)); height: 540px; max-height: calc(100vh - 32px); pointer-events: auto;
+        border-radius: 24px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
         background:
           radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
           radial-gradient(120% 90% at 100% 108%, rgba(24,138,122,.30), transparent 55%),
@@ -2318,70 +2364,70 @@ window.__ModuleLoader__.load({
       }
       @keyframes vgIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
       .vg-call[hidden], .vg-pill[hidden] { display: none; }
-      .vg-grip { height: 30px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
+      .vg-grip { height: 26px; flex: none; display: flex; align-items: center; justify-content: center; cursor: grab; touch-action: none; }
       .vg-grip:active { cursor: grabbing; }
-      .vg-grip i { width: 42px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
-      .vg-call-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 16px 0; font-size: 12px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
+      .vg-grip i { width: 36px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.24); display: block; }
+      .vg-call-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 14px 0; font-size: 11px; color: rgba(233,238,255,.58); cursor: grab; touch-action: none; }
       .vg-call-top:active { cursor: grabbing; }
       .vg-call-top .vg-enc { display: inline-flex; align-items: center; gap: 6px; }
       .vg-call-top .vg-live-dot { width: 6px; height: 6px; border-radius: 3px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
-      .vg-min { width: 28px; height: 28px; border-radius: 14px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 15px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+      .vg-min { width: 26px; height: 26px; border-radius: 13px; border: 0; background: rgba(255,255,255,.08); color: rgba(240,244,255,.7); font-size: 14px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
       .vg-min:hover { background: rgba(255,255,255,.14); }
-      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 16px 20px 0; overflow: hidden; }
-      .vg-avatar-wrap { position: relative; width: 108px; height: 108px; flex: none; display: grid; place-items: center; margin-top: 2px; }
+      .vg-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 14px 18px 0; overflow: hidden; }
+      .vg-avatar-wrap { position: relative; width: 94px; height: 94px; flex: none; display: grid; place-items: center; margin-top: 2px; }
       .vg-ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.14); animation: vgRing 3s ease-out infinite; }
       .vg-ring.r2 { animation-delay: 1s; }
       .vg-ring.r3 { animation-delay: 2s; }
       @keyframes vgRing { 0% { transform: scale(.72); opacity: .55; } 100% { transform: scale(1.42); opacity: 0; } }
-      .vg-avatar { position: relative; width: 84px; height: 84px; border-radius: 42px; display: grid; place-items: center; color: #eaf0ff;
+      .vg-avatar { position: relative; width: 72px; height: 72px; border-radius: 36px; display: grid; place-items: center; color: #eaf0ff;
         background: linear-gradient(150deg, rgba(255,255,255,.18), rgba(255,255,255,.04)), linear-gradient(140deg, #4f6dff, #3148c9);
         box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 18px 46px rgba(26,43,128,.55); }
-      .vg-avatar svg { width: 34px; height: 34px; }
-      .vg-name { margin-top: 14px; font-size: 18px; font-weight: 600; letter-spacing: .01em; }
-      .vg-status { margin-top: 4px; min-height: 18px; font-size: 13px; color: rgba(233,238,255,.58); }
+      .vg-avatar svg { width: 30px; height: 30px; }
+      .vg-name { margin-top: 12px; font-size: 15px; font-weight: 600; letter-spacing: .01em; }
+      .vg-status { margin-top: 3px; min-height: 16px; font-size: 12px; color: rgba(233,238,255,.58); }
       .vg-call[data-mode="error"] .vg-status { color: #ff9a9f; }
-      .vg-timer { margin-top: 6px; font-size: 32px; font-weight: 250; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
-      .vg-wave { flex: none; height: 40px; display: flex; align-items: center; gap: 4px; margin-top: 12px; overflow: hidden; }
-      .vg-wave i { width: 3px; border-radius: 2px; background: rgba(224,232,255,.8); height: 10px; animation: vgBar 1s ease-in-out infinite; }
+      .vg-timer { margin-top: 4px; font-size: 28px; font-weight: 250; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+      .vg-wave { flex: none; height: 34px; display: flex; align-items: center; gap: 3px; margin-top: 10px; overflow: hidden; }
+      .vg-wave i { width: 2.5px; border-radius: 2px; background: rgba(224,232,255,.8); height: 9px; animation: vgBar 1s ease-in-out infinite; }
       .vg-wave i:nth-child(3n) { animation-delay: .15s; }
       .vg-wave i:nth-child(3n+1) { animation-delay: .3s; }
       .vg-wave i:nth-child(4n) { animation-delay: .45s; }
       .vg-wave i:nth-child(5n) { animation-delay: .6s; }
-      @keyframes vgBar { 0%, 100% { height: 8px; opacity: .5; } 50% { height: 30px; opacity: 1; } }
+      @keyframes vgBar { 0%, 100% { height: 7px; opacity: .5; } 50% { height: 24px; opacity: 1; } }
       .vg-call[data-mode="recording"] .vg-wave i { background: #ffc46b; }
       .vg-call[data-mode="speaking"] .vg-wave i { background: #7af0c2; }
       .vg-call[data-mode="thinking"] .vg-wave i { animation-duration: 1.6s; opacity: .55; }
-      .vg-scene { width: 100%; margin-top: 10px; border-radius: 16px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 8px 11px; display: none; gap: 5px; max-height: 60px; overflow: hidden; flex: none; }
+      .vg-scene { width: 100%; margin-top: 8px; border-radius: 14px; border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); padding: 7px 10px; display: none; gap: 4px; max-height: 50px; overflow: hidden; flex: none; }
       .vg-scene.has-text { display: grid; }
-      .vg-scene.expanded { position: absolute; left: 20px; right: 20px; bottom: 8px; z-index: 2; max-height: 235px; overflow: auto; background: rgba(10, 14, 30, .94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 12px 30px rgba(0,0,0,.35); }
-      .vg-scene .vg-row { display: none; gap: 8px; font-size: 12px; line-height: 1.45; color: rgba(233,238,255,.78); }
+      .vg-scene.expanded { position: absolute; left: 18px; right: 18px; bottom: 6px; z-index: 2; max-height: 190px; overflow: auto; background: rgba(10, 14, 30, .94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 12px 30px rgba(0,0,0,.35); }
+      .vg-scene .vg-row { display: none; gap: 6px; font-size: 11px; line-height: 1.45; color: rgba(233,238,255,.78); }
       .vg-scene .vg-row.has-text { display: flex; }
       .vg-scene .vg-who { flex: none; color: rgba(233,238,255,.4); }
       .vg-scene .vg-row.ai .vg-who { color: rgba(82,227,165,.82); }
       .vg-scene .vg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .vg-scene:not(.expanded) .vg-text { white-space: nowrap; }
-      .vg-bottom { flex: none; padding: 16px 22px 24px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
-      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 22px; }
-      .vg-ctl { display: grid; justify-items: center; gap: 7px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 11px; cursor: pointer; }
-      .vg-ctl .vg-bubble { width: 54px; height: 54px; border-radius: 27px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
+      .vg-bottom { flex: none; padding: 12px 18px 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+      .vg-controls { display: flex; align-items: center; justify-content: center; gap: 18px; }
+      .vg-ctl { display: grid; justify-items: center; gap: 5px; border: 0; background: transparent; color: rgba(233,238,255,.58); font: inherit; font-size: 10px; cursor: pointer; }
+      .vg-ctl .vg-bubble { width: 46px; height: 46px; border-radius: 23px; display: grid; place-items: center; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.06); }
       .vg-ctl:hover .vg-bubble { background: rgba(255,255,255,.14); }
-      .vg-ctl .vg-bubble svg { width: 21px; height: 21px; color: rgba(240,244,255,.92); }
+      .vg-ctl .vg-bubble svg { width: 18px; height: 18px; color: rgba(240,244,255,.92); }
       .vg-ctl.on .vg-bubble { background: rgba(122,240,194,.16); border-color: rgba(122,240,194,.25); }
       .vg-ctl.on .vg-bubble svg { color: #7af0c2; }
-      .vg-hang { width: 64px; height: 64px; border-radius: 32px; border: 0; display: grid; place-items: center; cursor: pointer;
+      .vg-hang { width: 54px; height: 54px; border-radius: 27px; border: 0; display: grid; place-items: center; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); box-shadow: 0 12px 28px rgba(229,52,63,.4); }
-      .vg-hang svg { width: 26px; height: 26px; }
-      .vg-hang-label { font-size: 11px; color: rgba(233,238,255,.58); margin-top: -2px; }
-      .vg-pill { position: absolute; width: 188px; height: 54px; border-radius: 27px; pointer-events: auto; color: #f4f6ff;
+      .vg-hang svg { width: 22px; height: 22px; }
+      .vg-hang-label { font-size: 10px; color: rgba(233,238,255,.58); margin-top: -2px; }
+      .vg-pill { position: absolute; width: 160px; height: 46px; border-radius: 23px; pointer-events: auto; color: #f4f6ff;
         background: linear-gradient(150deg, #141b3a, #0b1020); border: 1px solid rgba(255,255,255,.07);
-        box-shadow: 0 16px 40px rgba(7,10,24,.45); display: flex; align-items: center; gap: 9px; padding: 0 8px 0 14px;
+        box-shadow: 0 16px 40px rgba(7,10,24,.45); display: flex; align-items: center; gap: 8px; padding: 0 7px 0 12px;
         font-family: inherit; animation: vgIn .18s ease-out; }
-      .vg-pill .vg-pill-dot { width: 7px; height: 7px; border-radius: 4px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
-      .vg-pill .vg-pill-time { font-size: 13px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
-      .vg-pill .vg-pill-name { font-size: 10px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 58px; }
-      .vg-pill .vg-pill-hang { width: 34px; height: 34px; border-radius: 17px; border: 0; flex: none; cursor: pointer;
+      .vg-pill .vg-pill-dot { width: 6px; height: 6px; border-radius: 4px; background: #52e3a5; box-shadow: 0 0 8px rgba(82,227,165,.8); }
+      .vg-pill .vg-pill-time { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+      .vg-pill .vg-pill-name { font-size: 9px; color: rgba(233,238,255,.58); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44px; }
+      .vg-pill .vg-pill-hang { width: 30px; height: 30px; border-radius: 15px; border: 0; flex: none; cursor: pointer;
         background: linear-gradient(180deg, #ff5a63, #e5343f); display: grid; place-items: center; }
-      .vg-pill .vg-pill-hang svg { width: 17px; height: 17px; }
+      .vg-pill .vg-pill-hang svg { width: 15px; height: 15px; }
       .vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
         height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #2f6fed; color: #fff; font: inherit;
         font-size: 13px; font-weight: 500; cursor: pointer; box-shadow: 0 10px 24px rgba(47,111,237,.35); }
@@ -2712,8 +2758,8 @@ window.__ModuleLoader__.load({
       stage.appendChild(avatarWrap)
       stage.appendChild(name)
       stage.appendChild(status)
-      stage.appendChild(timer)
       stage.appendChild(wave)
+      stage.appendChild(timer)
       stage.appendChild(scene)
 
       const bottom = el('div', 'vg-bottom')
@@ -2808,8 +2854,8 @@ window.__ModuleLoader__.load({
       let minimized = stored.minimized === true
       let captionsExpanded = false
       let position = {
-        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 360 - 32),
-        y: Number.isFinite(stored.y) ? stored.y : 64,
+        x: Number.isFinite(stored.x) ? stored.x : Math.max(8, window.innerWidth - 300 - 28),
+        y: Number.isFinite(stored.y) ? stored.y : 56,
       }
 
       /**
@@ -2832,12 +2878,12 @@ window.__ModuleLoader__.load({
 
       /** Apply the remembered position to both the window and the pill. */
       const applyPosition = () => {
-        const callWidth = Math.min(360, window.innerWidth - 16)
-        const callHeight = Math.min(640, window.innerHeight - 32)
+        const callWidth = Math.min(300, window.innerWidth - 16)
+        const callHeight = Math.min(540, window.innerHeight - 32)
         position = clampRect(position.x, position.y, callWidth, callHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
-        const pillPosition = clampRect(position.x, position.y, 188, 54)
+        const pillPosition = clampRect(position.x, position.y, 160, 46)
         pill.style.left = `${pillPosition.x}px`
         pill.style.top = `${pillPosition.y}px`
       }

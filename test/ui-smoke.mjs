@@ -116,6 +116,11 @@ const result = await page.evaluate(() => {
   out.status = call.querySelector('.vg-status').textContent
   out.timer = call.querySelector('.vg-timer').textContent
   out.animationMode = call.dataset.mode
+  out.rect = call.getBoundingClientRect().toJSON()
+  out.waveAboveTimer = (() => {
+    const children = [...call.querySelector('.vg-stage').children]
+    return children.indexOf(call.querySelector('.vg-wave')) < children.indexOf(call.querySelector('.vg-timer'))
+  })()
 
   // Collapse to the pill and come back.
   call.querySelector('.vg-min').click()
@@ -148,6 +153,7 @@ check(result.listeningVisible, 'starting a call shows the window')
 check(result.status === '在听 · 直接说话', 'the status mirrors the channel', result.status)
 check(result.timer === '01:23', 'the timer formats the call duration', result.timer)
 check(result.animationMode === 'listening', 'the window carries the visual mode', result.animationMode)
+check(result.waveAboveTimer, 'the waveform sits above the timer')
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
 check(result.pillStatus === '通话中', 'the pill names the call state', result.pillStatus)
@@ -161,6 +167,12 @@ check(result.styleInstalled, 'the plugin stylesheet is installed once')
 // Drag with a real pointer: the head is the window handle. Wait out the
 // entrance animation so the measured rectangle is the settled one.
 await page.waitForTimeout(320)
+const settled = await page.evaluate(() => {
+  const rect = window.__vgSmoke.call.getBoundingClientRect()
+  return { width: rect.width, height: rect.height }
+})
+check(Math.round(settled.width) === 300 && Math.round(settled.height) === 540,
+  'the window is the compact 300x540 card', settled)
 const box = await page.locator('.vg-grip').boundingBox()
 const beforeDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
