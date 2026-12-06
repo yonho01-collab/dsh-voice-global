@@ -263,6 +263,7 @@ function makeSpeaker() {
     playing: false,
     hold: false,
     stopCalls: 0,
+    stopTagCalls: 0,
     events: [],
     context: { currentTime: 0, state: 'running' },
     contextOf() { return this.context },
@@ -280,6 +281,10 @@ function makeSpeaker() {
       this.events.push({ kind: 'stop', at: Date.now() })
       clearTimeout(this.timer)
       this.playing = false
+    },
+    stopTag(tag) {
+      this.stopTagCalls += 1
+      this.events.push({ kind: 'stop-tag', tag, at: Date.now() })
     },
     dispose() { this.stop() },
     get remaining() { return 0 },
@@ -655,7 +660,7 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await channel.stop()
 }
 
-// --------------------------------------------------------------- scenario 7
+// --------------------------------------------------------------- scenario 9
 // A placeholder booked for a slow model must stop as soon as real text lands.
 
 {
@@ -678,14 +683,14 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   await feed(channel, QUIET, 260)
   await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
   await waitFor(() => speaker.appended.length > 0, 2000, 'filler audio')
-  check(channel.fillerJob !== null, 'scenario 7: the placeholder is tracked while it plays')
-  const stopCallsBefore = speaker.stopCalls
+  check(channel.fillerJob !== null, 'scenario 9: the placeholder is tracked while it plays')
+  const cutCallsBefore = speaker.stopTagCalls
   await delay(120)
   binding.streamText('真的答案来了。')
   await waitFor(() => channel.fillerJob === null, 1000, 'filler cut')
-  check(speaker.stopCalls > stopCallsBefore, 'scenario 7: the playing placeholder is cut', speaker.stopCalls)
-  await waitFor(() => speaker.events.some(event => event.kind === 'append' && event.at > speaker.events.find(e => e.kind === 'stop')?.at), 2000, 'answer after the cut')
-  check(true, 'scenario 7: the real answer plays right after the cut')
+  check(speaker.stopTagCalls > cutCallsBefore, 'scenario 9: the scheduled placeholder is cut by tag', speaker.stopTagCalls)
+  await waitFor(() => speaker.events.some(event => event.kind === 'append' && event.at > (speaker.events.findLast(e => e.kind === 'stop-tag')?.at ?? 0)), 2000, 'answer after the cut')
+  check(true, 'scenario 9: the real answer plays right after the cut')
   binding.settle('真的答案来了。')
   await delay(80)
   await channel.stop()

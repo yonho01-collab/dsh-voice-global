@@ -162,6 +162,8 @@ window.__ModuleLoader__.load({
     const CACHE_MAX_CHARS = 48
     /** Upper bound on cached phrases so a long call cannot grow without limit. */
     const CACHE_MAX_ENTRIES = 24
+    /** Monotonic identity for one speech job's scheduled audio. */
+    let speechJobSeq = 0
     /**
      * One AudioContext for the whole page. Creating one per call costs a device
      * handshake and a resume before the first sound; reusing it makes a second
@@ -451,8 +453,9 @@ window.__ModuleLoader__.load({
        * Append one base64 PCM16 chunk to the playback queue.
        * @param {string} audio - base64 PCM16 mono audio.
        * @param {number} rate - sample rate of the chunk.
+       * @param {number} [tag] - owning speech job, so it can be cut on its own.
        */
-      append(audio, rate) {
+      append(audio, rate, tag = 0) {
         const samples = floatOfPcm16(bytesOf(audio))
         if (samples.length === 0) return
         const context = this.contextOf()
@@ -469,7 +472,7 @@ window.__ModuleLoader__.load({
         const start = Math.max(context.currentTime + 0.02, this.cursor)
         source.start(start)
         this.cursor = start + buffer.duration
-        this.sources.set(source, { source, gain })
+        this.sources.set(source, { source, gain, tag })
         source.onended = () => {
           this.sources.delete(source)
           try { gain.disconnect() } catch { /* already detached */ }
@@ -486,6 +489,30 @@ window.__ModuleLoader__.load({
       get remaining() {
         if (this.context === null) return 0
         return Math.max(0, this.cursor - this.context.currentTime)
+      }
+
+      /**
+       * Drop only the audio scheduled for one speech job.
+       *
+       * A cached filler is appended in one burst, so by the time the real
+       * answer arrives the speaker queue no longer knows the job; the tag is
+       * what lets the placeholder stop while the previous turn's audio and the
+       * incoming answer stay untouched.
+       * @param {number} tag - speech job identity.
+       */
+      stopTag(tag) {
+        if (tag === 0) return
+        const now = this.context?.currentTime ?? 0
+        for (const [source, entry] of this.sources) {
+          if (entry.tag !== tag) continue
+          try {
+            entry.gain.gain.cancelScheduledValues(now)
+            entry.gain.gain.setValueAtTime(entry.gain.gain.value, now)
+            entry.gain.gain.linearRampToValueAtTime(0, now + 0.025)
+            source.stop(now + 0.03)
+          } catch { /* already ended */ }
+          this.sources.delete(source)
+        }
       }
 
       /** Drop everything queued, for barge-in or hang-up. */
@@ -803,9 +830,9 @@ window.__ModuleLoader__.load({
         job.done = true
         job.chunks = []
         try { job.controller.abort() } catch { /* already settled */ }
-        // Audio already scheduled cannot be un-scheduled; stop the queue only
-        // when the placeholder is what is currently on the speaker.
-        if (this.jobs[0] === job) this.speaker?.stop()
+        // A cached placeholder schedules all of its audio at once, so cut by
+        // tag: the answer and any audio from another turn stay intact.
+        this.speaker?.stopTag(job.tag)
         const index = this.jobs.indexOf(job)
         if (index >= 0) this.jobs.splice(index, 1)
         this.wakeJob(job)
@@ -1731,6 +1758,7 @@ window.__ModuleLoader__.load({
           kind,
           key,
           cacheable: trimmed.length <= CACHE_MAX_CHARS,
+          tag: (speechJobSeq += 1),
           generation: this.speakGeneration,
           controller: new AbortController(),
           chunks: [],
@@ -1854,7 +1882,7 @@ window.__ModuleLoader__.load({
                 if (index < job.chunks.length) {
                   const chunk = job.chunks[index]
                   index += 1
-                  this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000))
+                  this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000), job.tag)
                   // The echo canceller needs a moment to converge after our own
                   // audio starts; frames inside this window never barge in.
                   if (index === 1) this.playbackGuardUntil = Date.now() + 150
