@@ -32,7 +32,10 @@ class FakeAudioContext {
   close() { this.state = 'closed'; return Promise.resolve() }
   createBuffer(channels, length, rate) { return { duration: length / rate, copyToChannel() {} } }
   createBufferSource() {
-    return { buffer: null, connect() {}, start() {}, stop() {}, onended: null }
+    const source = { buffer: null, connect() {}, start(at) { this.startedAt = at }, stop() {}, onended: null }
+    this.sources = this.sources ?? []
+    this.sources.push(source)
+    return source
   }
   createGain() {
     return {
@@ -80,7 +83,7 @@ const plugin = captured.factory(name => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
 })
-const { VoiceChannel, audioCache } = plugin.__test__
+const { VoiceChannel, Speaker, audioCache, audioRuntime } = plugin.__test__
 if (typeof VoiceChannel !== 'function') {
   console.error('FAIL the testing hooks are not exported')
   process.exit(1)
@@ -516,6 +519,37 @@ check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pa
   check(binding.prompts[1].mode === 'steer', 'scenario 5: the next prompt steers the conversation', binding.prompts[1].mode)
   check(channel.muted === false, 'scenario 5: the new turn speaks again')
   await channel.stop()
+}
+
+// --------------------------------------------------------------- scenario 6
+// The real Speaker must expose idle transitions, reuse one page context and
+// clear its queue on a barge-in cut.
+
+{
+  audioRuntime.context = null
+  const first = new Speaker(1)
+  const second = new Speaker(1)
+  const context = first.contextOf()
+  check(second.contextOf() === context, 'scenario 6: speakers share the page AudioContext')
+  let idle = 0
+  first.onIdle = () => { idle += 1 }
+  const pcm = Buffer.alloc(960).toString('base64')
+  first.append(pcm, 24000)
+  check(first.playing === true, 'scenario 6: appended audio counts as playing')
+  check(first.remaining > 0, 'scenario 6: remaining time is tracked')
+  const source = context.sources?.[context.sources.length - 1]
+  source?.onended?.()
+  check(first.playing === false, 'scenario 6: end of the last source stops playback')
+  check(idle === 1, 'scenario 6: idle transition fires once', idle)
+  first.append(pcm, 24000)
+  first.stop()
+  check(first.playing === false, 'scenario 6: stop clears the queue')
+  check(first.remaining === 0, 'scenario 6: stop resets the cursor')
+  first.dispose()
+  second.dispose()
+  const later = new Speaker(1)
+  check(later.contextOf() === context, 'scenario 6: a later call reuses the warm context')
+  later.dispose()
 }
 
 // ------------------------------------------------------------------ summary
