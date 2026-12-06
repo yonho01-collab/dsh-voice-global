@@ -58,9 +58,8 @@ window.__ModuleLoader__.load({
       hotkey: 'Alt+V',
       sessionTitle: '语音频道',
       volume: 1,
-      // Shorter than the speech plugin default: a phone call should answer as
-      // soon as the sentence is over, and 600 ms still leaves room for a breath.
-      silenceMs: 600,
+      // Short enough to feel responsive, long enough not to cut a hesitation.
+      silenceMs: 500,
       threshold: 0.012,
       minSpeechMs: 200,
       maxUtteranceMs: 14000,
@@ -400,6 +399,8 @@ window.__ModuleLoader__.load({
           duration: 0,
           truncated: false,
           recording: false,
+          stage: '',
+          waitedMs: 0,
         }
         this.listeners = new Set()
         this.reference = null
@@ -433,6 +434,8 @@ window.__ModuleLoader__.load({
         this.interrupted = false
         /** Incremented whenever queued speech must be abandoned. */
         this.speakGeneration = 0
+        /** Pending-answer counter and its interval. */
+        this.waitTimer = null
         /** Live personal-agent call stream; null when not on a call. */
         this.presenceStream = null
         this.presenceAbort = null
@@ -540,6 +543,70 @@ window.__ModuleLoader__.load({
           return `${names.length} 个，语音相关 ${voice.length ? voice.join('/') : '无'}`
         } catch {
           return 'unreadable'
+        }
+      }
+
+      /**
+       * Open the speech connection before the first sentence needs it.
+       *
+       * The first synthesis of a call pays for transport setup; a throwaway
+       * request during the greeting hides that from the user.
+       */
+      warmSpeech() {
+        const speech = this.speech()
+        if (speech === null) return
+        try {
+          const handle = speech.synthesize({ text: '嗯' }, new AbortController().signal)
+          void (async () => {
+            try {
+              const stream = unwrap(handle)
+              for await (const _ of stream) { /* drain and discard */ }
+              trace('speech:warm')
+            } catch {
+              // Warming is best effort.
+            }
+          })()
+        } catch {
+          // Warming is best effort.
+        }
+      }
+
+      /** Drive the "waited Ns" counter shown while an answer is pending. */
+      startWaitClock() {
+        this.stopWaitClock()
+        const startedAt = Date.now()
+        this.waitTimer = setInterval(() => {
+          this.update({ waitedMs: Date.now() - startedAt })
+        }, 200)
+      }
+
+      /** Stop the pending-answer counter. */
+      stopWaitClock() {
+        if (this.waitTimer !== null) { clearInterval(this.waitTimer); this.waitTimer = null }
+      }
+
+      /**
+       * A short tick the moment the utterance is sent.
+       *
+       * Silence after speaking is what makes a call feel dead; a 40 ms blip
+       * confirms the turn was accepted without waiting for the model.
+       */
+      playTick() {
+        try {
+          const context = this.speaker?.context ?? this.tickContext ?? new AudioContext()
+          this.tickContext = context
+          const oscillator = context.createOscillator()
+          const gain = context.createGain()
+          oscillator.frequency.value = 880
+          gain.gain.setValueAtTime(0.0001, context.currentTime)
+          gain.gain.exponentialRampToValueAtTime(0.05, context.currentTime + 0.01)
+          gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.09)
+          oscillator.connect(gain)
+          gain.connect(context.destination)
+          oscillator.start()
+          oscillator.stop(context.currentTime + 0.1)
+        } catch {
+          // Audio is a nicety; never break a turn over it.
         }
       }
 
@@ -696,6 +763,7 @@ window.__ModuleLoader__.load({
         if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
         if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
         this.stopCallClock()
+        this.stopWaitClock()
         this.closePresence()
         this.stream?.getTracks().forEach(track => track.stop())
         this.stream = null
@@ -946,17 +1014,17 @@ window.__ModuleLoader__.load({
           await this.openSession()
           if (this.binding === null) return
         }
-        // Speech arriving while the previous answer is still streaming must not
-        // seed a second turn: the old reply would land in the new one.
-        await this.turnTail
-        this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
-        this.turnOpen = true
-        this.update({ phase: 'thinking' })
+        // Recognition starts immediately; only submitting the prompt has to
+        // wait for the previous turn, otherwise every utterance pays for the
+        // tail of the answer before the recognizer even runs.
+        // Two distinct waits: recognition, then the model. Showing which one is
+        // running is the difference between "it heard me" and "is it stuck?".
+        this.update({ phase: 'thinking', stage: 'transcribing', sentAt: 0, waitedMs: 0 })
+        this.startWaitClock()
         try {
           const result = unwrap(await speech.transcribe({ wavBase64 }, new AbortController().signal))
           const text = String(result?.text ?? '').trim()
           if (text === '') {
-            this.turnOpen = false
             this.update({ phase: 'listening' })
             return
           }
@@ -968,9 +1036,16 @@ window.__ModuleLoader__.load({
           this.spokenSentences = 0
           this.spokenOverflow = false
           this.update({ truncated: false })
+          // Speech arriving while the previous answer is still streaming must
+          // not seed a second turn: the old reply would land in the new one.
+          await this.turnTail
+          this.turnTail = new Promise(resolve => { this.turnRelease = resolve })
+          this.turnOpen = true
           const mode = this.interrupted && this.awaiting ? 'steer' : 'queue'
           this.interrupted = false
           trace(`prompt:${mode}`)
+          this.update({ stage: 'sent', sentAt: Date.now() })
+          this.playTick()
           await this.binding.session.prompt([{ type: 'text', text }], mode)
           this.armWatchdog()
         } catch (error) {
@@ -1600,7 +1675,9 @@ window.__ModuleLoader__.load({
         const ui = mount.__ui
         const speaking = state.phase === 'speaking'
         const listening = state.phase === 'listening'
-        ui.label.textContent = statusLabel(state)
+        ui.label.textContent = state.stage === 'transcribing'
+          ? t('识别中', 'Transcribing')
+          : state.stage === 'sent' ? t('等待回答', 'Waiting') : statusLabel(state)
         const tone = state.phase === 'error' ? '#d9534f' : speaking ? '#2f9e6e' : state.recording ? '#f0a020' : '#3b82f6'
         ui.dot.style.background = tone
         ui.dot.style.boxShadow = `0 0 0 4px ${tone}26`
@@ -1611,11 +1688,16 @@ window.__ModuleLoader__.load({
           bar.style.height = `${Math.round(6 + Math.min(1, Math.max(0.08, level * scale * 1.35)) * 26)}px`
           bar.style.opacity = state.recording || speaking ? '1' : '0.4'
         }
+        const waited = Math.max(0, Math.round((state.waitedMs || 0) / 100) / 10)
         ui.hint.textContent = state.recording
           ? t('说完停一下就会发送', 'Pause when done and it sends')
           : speaking ? t('开口说话可以打断', 'Speak to interrupt')
             : listening ? t('直接说话，停顿后自动发送', 'Just talk; a pause sends it')
-              : t('处理中…', 'Working…')
+              : state.stage === 'transcribing'
+                ? t(`正在识别你的话… ${waited.toFixed(1)}s`, `Transcribing… ${waited.toFixed(1)}s`)
+                : state.stage === 'sent'
+                  ? t(`已发送，等它回答 ${waited.toFixed(1)}s`, `Sent, waiting for the answer ${waited.toFixed(1)}s`)
+                  : t('处理中…', 'Working…')
         ui.transcript.replaceChildren()
         if (state.userText) {
           const row = mk('div', 'display:flex;gap:6px;align-items:baseline')
