@@ -22,7 +22,7 @@ const out = await page.evaluate(async () => {
   const speech = ch.speech()
   const cat = await speech.catalog(new AbortController().signal)
   ch.catalog = cat && cat.ok !== undefined ? cat.value : cat
-  ch.settings = { volume: 0, silenceMs: 600, threshold: 0.02, minSpeechMs: 120, maxUtteranceMs: 14000, maxChars: 600, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural', agentPreset: 'voice-global' }
+  ch.settings = { volume: 0, silenceMs: 600, threshold: 0.02, minSpeechMs: 120, maxUtteranceMs: 14000, maxChars: 600, fillerDelayMs: 0, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural', agentPreset: 'voice-global' }
   const tts = await speech.synthesize({ text: '给我讲讲你喜欢什么' }, new AbortController().signal)
   const handle = tts && tts.ok !== undefined ? tts.value : tts
   const words = []; let rate = 24000

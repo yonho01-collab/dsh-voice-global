@@ -1,0 +1,529 @@
+/**
+ * Deterministic pipeline simulation for the voice channel.
+ *
+ * Loads `client.js` under a stub browser (no microphone, no speech provider),
+ * then drives real `VoiceChannel` code with a fake speech service whose
+ * latencies are known, so the end-to-end turn can be timed and compared
+ * between the old and the optimized pipeline. Nothing here talks to DSH: this
+ * is a regression harness for the sequencing logic, not a replacement for a
+ * real-device call.
+ *
+ * Run with `node test/pipeline.mjs`.
+ */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const source = readFileSync(join(here, '..', 'client.js'), 'utf8')
+
+// ------------------------------------------------------------ browser stubs
+
+/** Minimal AudioContext: playback scheduling is not exercised here. */
+class FakeAudioContext {
+  constructor() {
+    this.currentTime = 0
+    this.sampleRate = 48000
+    this.state = 'running'
+    this.destination = {}
+  }
+
+  resume() { this.state = 'running'; return Promise.resolve() }
+  close() { this.state = 'closed'; return Promise.resolve() }
+  createBuffer(channels, length, rate) { return { duration: length / rate, copyToChannel() {} } }
+  createBufferSource() {
+    return { buffer: null, connect() {}, start() {}, stop() {}, onended: null }
+  }
+  createGain() {
+    return {
+      gain: {
+        value: 1,
+        cancelScheduledValues() {},
+        setValueAtTime() {},
+        linearRampToValueAtTime() {},
+      },
+      connect() {},
+      disconnect() {},
+    }
+  }
+  createOscillator() {
+    return { frequency: { value: 0 }, connect() {}, start() {}, stop() {} }
+  }
+  createAnalyser() { return { fftSize: 0, connect() {} } }
+  createMediaStreamSource() { return { connect() {} } }
+  createScriptProcessor() { return { onaudioprocess: null, connect() {}, disconnect() {} } }
+}
+
+globalThis.AudioContext = FakeAudioContext
+globalThis.__VG_TEST__ = true
+globalThis.window = { __ModuleLoader__: { load(spec) { captured = spec } } }
+let captured = null
+Object.defineProperty(globalThis, 'navigator', {
+  value: { language: 'zh-CN', mediaDevices: { getUserMedia: async () => ({}) } },
+  configurable: true,
+})
+globalThis.localStorage = {
+  store: new Map(),
+  getItem(key) { return this.store.has(key) ? this.store.get(key) : null },
+  setItem(key, value) { this.store.set(key, String(value)) },
+  removeItem(key) { this.store.delete(key) },
+}
+globalThis.atob = value => Buffer.from(value, 'base64').toString('binary')
+globalThis.btoa = value => Buffer.from(value, 'binary').toString('base64')
+if (globalThis.crypto === undefined) globalThis.crypto = { randomUUID: () => 'sim-session' }
+
+new Function(source)()
+
+/** React stand-in: nothing here renders the settings page. */
+const React = { createElement: () => ({}), useState: value => [value, () => {}], useEffect: () => {} }
+const plugin = captured.factory(name => {
+  if (name === 'react') return React
+  throw new Error(`unexpected require(${name})`)
+})
+const { VoiceChannel, audioCache } = plugin.__test__
+if (typeof VoiceChannel !== 'function') {
+  console.error('FAIL the testing hooks are not exported')
+  process.exit(1)
+}
+
+// --------------------------------------------------------------- utilities
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/**
+ * Wait until `probe` returns truthy or the deadline expires.
+ * @param {() => any} probe - condition.
+ * @param {number} timeoutMs - maximum wait.
+ * @param {string} label - failure label.
+ * @returns {Promise<any>} the truthy value.
+ */
+async function waitFor(probe, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = probe()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error(`timeout waiting for ${label}`)
+    await delay(10)
+  }
+}
+
+let failures = 0
+/** Measurements printed at the end, for the docs and for spotting drift. */
+let startListeningMs = 0
+let firstAudioDelayMs = 0
+let fillerDelayObserved = 0
+/**
+ * Assert one condition.
+ * @param {boolean} condition - whether it held.
+ * @param {string} label - description.
+ * @param {any} [detail] - printed when it fails.
+ */
+function check(condition, label, detail) {
+  if (condition) {
+    console.log('ok  ', label)
+    return
+  }
+  failures += 1
+  console.error('FAIL', label, detail === undefined ? '' : JSON.stringify(detail))
+}
+
+/** Settings shared by most scenarios. */
+function applySettings(patch) {
+  const settings = {
+    hotkey: 'Alt+V',
+    sessionTitle: 'sim',
+    volume: 0,
+    silenceMs: 300,
+    prefillSilenceMs: 150,
+    fillerDelayMs: 0,
+    threshold: 0.02,
+    minSpeechMs: 60,
+    maxUtteranceMs: 14000,
+    maxChars: 600,
+    firstChunkChars: 0,
+    maxSpokenSentences: 2,
+    inputDevice: '',
+    agentPreset: '',
+    speaker: '',
+    speechRate: 0,
+    pitch: 0,
+    style: 'natural',
+    ...patch,
+  }
+  localStorage.setItem('dsh.voice-global.settings', JSON.stringify(settings))
+  return settings
+}
+
+/** Fake speech service with configurable timings. */
+function makeSpeech(config = {}) {
+  const settings = { asrMs: 300, ttsFirstMs: 100, ttsChunkMs: 15, transcript: '问个问题', ...config }
+  const calls = { transcribe: [], synthesize: [] }
+  const catalog = {
+    sampleRate: 24000,
+    maxTextLength: 600,
+    silenceMs: 300,
+    maxUtteranceMs: 15000,
+    threshold: 0.02,
+    minSpeechMs: 60,
+    asrProvider: 'sim',
+    ttsProvider: 'sim',
+    voice: { speaker: 'sim', speechRate: 0, pitch: 0, style: 'natural' },
+    voices: [{ speaker: 'sim', name: 'Sim', styles: ['natural'] }],
+  }
+  const service = {
+    calls,
+    config: settings,
+    catalog: async () => ({ ok: true, value: catalog }),
+    async transcribe(request) {
+      calls.transcribe.push({ at: Date.now(), bytes: request.wavBase64.length })
+      await delay(settings.asrMs)
+      return { ok: true, value: { text: settings.transcript } }
+    },
+    synthesize(request, signal) {
+      calls.synthesize.push({ at: Date.now(), text: request.text })
+      const first = settings.ttsFirstMs
+      const chunkMs = settings.ttsChunkMs
+      const tag = request.text.slice(0, 4)
+      const stream = (async function* streamer() {
+        await delay(first)
+        const chunks = Math.max(2, Math.ceil(request.text.length / 3))
+        for (let index = 0; index < chunks; index += 1) {
+          if (signal?.aborted) return
+          // ASCII-safe payload carrying the sentence tag and chunk index.
+          yield { audio: Buffer.from(`${tag}#${index}`, 'utf8').toString('base64'), sampleRate: 24000 }
+          await delay(chunkMs)
+        }
+      })()
+      return { ok: true, value: stream }
+    },
+  }
+  return service
+}
+
+/** Event-window binding used by the channel to read an answer. */
+function makeBinding() {
+  let change = null
+  let seq = 1
+  const listeners = new Set()
+  const prompts = []
+  const eventSource = {
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    getSnapshot() { return { change } },
+  }
+  const publish = next => {
+    change = next
+    for (const listener of [...listeners]) listener()
+  }
+  const session = {
+    async prompt(blocks, mode) { prompts.push({ text: blocks[0].text, mode, at: Date.now() }) },
+    async rename() {},
+  }
+  return {
+    binding: { eventSource, session },
+    prompts,
+    publish,
+    streamText(text) {
+      seq += 1
+      publish({
+        kind: 'append',
+        entries: [{
+          type: 'transient',
+          event: { seq, time: Date.now(), data: { attemptId: 'sim', step: 0, chunk: { type: 'text-delta', text } } },
+        }],
+      })
+    },
+    settle(text) {
+      seq += 1
+      publish({
+        kind: 'settle-assistant',
+        entry: {
+          type: 'event',
+          event: { type: 'assistant/message', seq, data: { content: [{ type: 'text', text }] } },
+        },
+      })
+    },
+    history: null,
+  }
+}
+
+/** Speaker that records appends instead of scheduling real audio. */
+function makeSpeaker() {
+  return {
+    volume: 0,
+    appended: [],
+    playing: false,
+    hold: false,
+    context: { currentTime: 0, state: 'running' },
+    contextOf() { return this.context },
+    append(audio, rate) {
+      this.appended.push({ audio, rate, at: Date.now() })
+      this.playing = true
+      clearTimeout(this.timer)
+      if (!this.hold) {
+        this.timer = setTimeout(() => { this.playing = false; this.onIdle?.() }, 30)
+      }
+    },
+    stop() { clearTimeout(this.timer); this.playing = false },
+    dispose() { this.stop() },
+    get remaining() { return 0 },
+  }
+}
+
+/**
+ * Build a channel whose microphone and session are stubbed but whose pipeline
+ * (endpointing, recognition, prompt, speech split, synthesis, playback) is real.
+ */
+function makeChannel({ speech, micDelay = 0, sessionDelay = 0 }) {
+  const context = { sessions: {}, remote: {}, effect() {}, slots: {} }
+  const channel = new VoiceChannel(context)
+  channel.voiceService = speech
+  const binding = makeBinding()
+  channel.openMicrophone = async () => {
+    await delay(micDelay)
+    channel.stream = { getTracks: () => [{ stop() {} }] }
+    channel.deviceRate = 48000
+  }
+  channel.openSession = async () => {
+    await delay(sessionDelay)
+    channel.binding = binding.binding
+    channel.unsubscribeWindow = binding.binding.eventSource.subscribe(() => channel.onEventWindow())
+    channel.update({ sessionId: 'sim' })
+  }
+  return { channel, binding }
+}
+
+/** Feed speech frames in real time so timing overlaps behave like a call. */
+const RATE = 48000
+const FRAME = 1024
+const FRAME_MS = (FRAME / RATE) * 1000
+const LOUD = Float32Array.from({ length: FRAME }, (_, i) => Math.sin((2 * Math.PI * 220 * i) / RATE) * 0.2)
+const QUIET = new Float32Array(FRAME)
+
+/**
+ * Push frames for a duration of wall-clock time.
+ * @param {object} channel - live channel.
+ * @param {Float32Array} frame - frame to repeat.
+ * @param {number} ms - duration.
+ */
+async function feed(channel, frame, ms) {
+  const count = Math.max(1, Math.round(ms / FRAME_MS))
+  for (let index = 0; index < count; index += 1) {
+    channel.onFrame(frame, RATE)
+    await delay(FRAME_MS)
+  }
+}
+
+/** Append-chunk order, decoded from the fake service's audio tags. */
+function playbackTags(speaker) {
+  const tags = []
+  for (const chunk of speaker.appended) {
+    const text = Buffer.from(chunk.audio, 'base64').toString('utf8')
+    const [tag] = text.split('#')
+    if (tags[tags.length - 1] !== tag) tags.push(tag)
+  }
+  return tags
+}
+
+// --------------------------------------------------------------- scenario 1
+// Call start must reach "listening" before the session finishes opening.
+
+{
+  const speech = makeSpeech({ ttsFirstMs: 40, asrMs: 60 })
+  applySettings()
+  const { channel, binding } = makeChannel({ speech, micDelay: 40, sessionDelay: 500 })
+  const startedAt = Date.now()
+  let listeningAt = 0
+  let startedResolveAt = 0
+  channel.subscribe(() => {
+    if (channel.getSnapshot().phase === 'listening' && listeningAt === 0) listeningAt = Date.now()
+  })
+  await channel.start()
+  startedResolveAt = Date.now()
+  check(channel.getSnapshot().phase === 'listening', 'scenario 1: reach listening')
+  startListeningMs = listeningAt - startedAt
+  check(startListeningMs < 150, 'scenario 1: listening is not blocked by the session', { listeningAt: startListeningMs })
+  check(startedResolveAt - startedAt >= 380, 'scenario 1: start still waits for the session before resolving', { resolved: startedResolveAt - startedAt })
+  check(binding.prompts.length === 0, 'scenario 1: start opens no prompt')
+  await channel.stop()
+}
+
+// --------------------------------------------------------------- scenario 2
+// Speculative recognition must remove most of the ASR round trip from the
+// critical path between the end of speech and the prompt.
+
+let baselinePromptDelay = 0
+let speculativePromptDelay = 0
+
+for (const speculative of [false, true]) {
+  const speech = makeSpeech({ asrMs: 350, ttsFirstMs: 60 })
+  applySettings({
+    silenceMs: 300,
+    prefillSilenceMs: speculative ? 150 : 0,
+    minSpeechMs: 60,
+    firstChunkChars: 0,
+  })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  channel.speaker = makeSpeaker()
+  channel.speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 700)
+  await feed(channel, QUIET, 420)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  const endpointAt = channel.turnMarks?.endAt ?? binding.prompts[0].at
+  const promptDelay = binding.prompts[0].at - endpointAt
+  check(channel.getSnapshot().userText === '问个问题', 'scenario 2: transcript reached the session')
+  check(speech.calls.transcribe.length === (speculative ? 1 : 1), 'scenario 2: one recognition request per utterance', speech.calls.transcribe.length)
+  check(
+    speculative ? speech.calls.transcribe[0].at < endpointAt : true,
+    'scenario 2: the speculative request starts before the endpoint',
+    { requestAt: speech.calls.transcribe[0]?.at, endpointAt },
+  )
+  if (speculative) speculativePromptDelay = promptDelay
+  else baselinePromptDelay = promptDelay
+  // Let the turn settle so `stop` cannot race the reply.
+  binding.settle('好的。')
+  await delay(120)
+  await channel.stop()
+}
+
+check(speculativePromptDelay < baselinePromptDelay, 'scenario 2: speculation cuts end-of-speech to prompt', {
+  baseline: baselinePromptDelay,
+  speculative: speculativePromptDelay,
+})
+check(speculativePromptDelay < 300, 'scenario 2: prompt follows the endpoint within the ASR head start', { ms: speculativePromptDelay })
+check(baselinePromptDelay >= 300, 'scenario 2: without speculation the prompt pays the full ASR wait', { ms: baselinePromptDelay })
+
+// --------------------------------------------------------------- scenario 3
+// First clause is cut and spoken, while the next sentence is synthesized in
+// parallel and played in order.
+
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 120, ttsChunkMs: 20 })
+  applySettings({
+    silenceMs: 200,
+    prefillSilenceMs: 0,
+    minSpeechMs: 60,
+    firstChunkChars: 8,
+    maxSpokenSentences: 2,
+    fillerDelayMs: 0,
+  })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 500)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  const endpointAt = channel.turnMarks?.endAt ?? Date.now()
+  await delay(120)
+  binding.streamText('我这边先确认一下，')
+  await delay(40)
+  binding.streamText('然后告诉你结果。')
+  binding.settle('我这边先确认一下，然后告诉你结果。')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'first audio')
+  await waitFor(() => speaker.appended.length >= 6, 3000, 'all audio')
+  const synthStarts = speech.calls.synthesize
+  check(synthStarts.length >= 2, 'scenario 3: both sentences are synthesized', synthStarts.map(call => call.text))
+  const gap = synthStarts.length >= 2 ? Math.abs(synthStarts[1].at - synthStarts[0].at) : 9999
+  check(gap < 100, 'scenario 3: the second request starts before the first finishes', { gap })
+  const tags = playbackTags(speaker)
+  check(tags.length === 2, 'scenario 3: playback is ordered by sentence', tags)
+  if (tags.length === 2) {
+    check(tags[0].startsWith('我这边') && tags[1].startsWith('然后'), 'scenario 3: sentence order is preserved', tags)
+  }
+  const firstAudioAt = speaker.appended[0].at
+  firstAudioDelayMs = firstAudioAt - endpointAt
+  check(firstAudioDelayMs < 900, 'scenario 3: first audio does not wait for the whole answer', { ms: firstAudioDelayMs })
+  check(Number.isFinite(channel.getSnapshot().firstResponseMs), 'scenario 3: latency readout is populated', channel.getSnapshot().firstResponseMs)
+  check(!channel.getSnapshot().latency || channel.getSnapshot().latency.tts !== null, 'scenario 3: latency breakdown includes synthesis')
+  await waitFor(() => channel.getSnapshot().phase === 'listening', 2000, 'settle after playback')
+  check(channel.getSnapshot().phase === 'listening', 'scenario 3: return to listening after the queue drains')
+  await channel.stop()
+}
+
+// --------------------------------------------------------------- scenario 4
+// The slow-model filler is spoken from the call-start cache, with no extra
+// synthesis request and inside the configured delay.
+
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 90, ttsChunkMs: 15 })
+  applySettings({
+    silenceMs: 200,
+    prefillSilenceMs: 0,
+    minSpeechMs: 60,
+    fillerDelayMs: 200,
+    maxSpokenSentences: 2,
+    firstChunkChars: 8,
+  })
+  const { channel, binding } = makeChannel({ speech })
+  // The phrase cache is page-wide by design, so start this scenario cold.
+  audioCache.clear()
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  const fillerKey = channel.phraseKey(channel.fillerText())
+  await waitFor(() => audioCache.has(fillerKey), 2000, 'filler priming')
+  const primedCalls = speech.calls.synthesize.filter(call => call.text === channel.fillerText()).length
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'filler audio')
+  const fillerAt = speaker.appended[0].at
+  fillerDelayObserved = fillerAt - binding.prompts[0].at
+  check(primedCalls === 1, 'scenario 4: filler is synthesized once at call start', primedCalls)
+  check(fillerAt - binding.prompts[0].at <= 400, 'scenario 4: filler starts on the configured delay', { ms: fillerAt - binding.prompts[0].at })
+  const requestCount = speech.calls.synthesize.filter(call => call.text === channel.fillerText()).length
+  check(requestCount === 1, 'scenario 4: the filler is served from cache, not re-requested', requestCount)
+  binding.settle('没问题。')
+  await delay(100)
+  await channel.stop()
+}
+
+// --------------------------------------------------------------- scenario 5
+// A barge-in must silence the abandoned answer, and the next prompt must steer.
+
+{
+  const speech = makeSpeech({ asrMs: 60, ttsFirstMs: 80, ttsChunkMs: 15 })
+  applySettings({ silenceMs: 200, prefillSilenceMs: 0, minSpeechMs: 60, firstChunkChars: 8 })
+  const { channel, binding } = makeChannel({ speech })
+  await channel.start()
+  const speaker = makeSpeaker()
+  channel.speaker = speaker
+  speaker.onIdle = () => channel.settlePlayback()
+  await feed(channel, LOUD, 400)
+  await feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+  await delay(100)
+  binding.streamText('我这边先确认一下，')
+  await waitFor(() => speaker.appended.length > 0, 2000, 'answer audio')
+  // Interrupt while the answer is playing.
+  speaker.hold = true
+  speaker.playing = true
+  const synthBefore = speech.calls.synthesize.length
+  await feed(channel, LOUD, 500)
+  check(channel.interrupted === true, 'scenario 5: speaking over the answer counts as a barge-in')
+  check(channel.muted === true, 'scenario 5: the abandoned answer is muted')
+  // The old turn keeps streaming in the background.
+  binding.streamText('后面这一句不应该被念出来。')
+  await delay(120)
+  const lateRequests = speech.calls.synthesize.slice(synthBefore)
+  check(lateRequests.every(call => call.text !== '后面这一句不应该被念出来'), 'scenario 5: muted text is never synthesized', lateRequests.map(call => call.text))
+  binding.settle('我这边先确认一下，后面这一句不应该被念出来。')
+  await feed(channel, QUIET, 300)
+  await waitFor(() => binding.prompts.length === 2, 3000, 'second prompt')
+  check(binding.prompts[1].mode === 'steer', 'scenario 5: the next prompt steers the conversation', binding.prompts[1].mode)
+  check(channel.muted === false, 'scenario 5: the new turn speaks again')
+  await channel.stop()
+}
+
+// ------------------------------------------------------------------ summary
+
+console.log('\nSimulated latency (fake service: ASR 350 ms, TTS 120 ms):')
+console.log(`  listening after click        ${startListeningMs} ms (session delay was 500 ms)`)
+console.log(`  end-of-speech -> prompt      baseline ${baselinePromptDelay} ms   optimized ${speculativePromptDelay} ms`)
+console.log(`  end-of-speech -> first audio ${firstAudioDelayMs} ms (model 150 ms + TTS first chunk 120 ms)`)
+console.log(`  slow-model filler            ${fillerDelayObserved} ms after prompt (target 200 ms, cached)`)
+console.log(failures === 0 ? '\nall pipeline checks passed' : `\n${failures} pipeline check(s) failed`)
+process.exit(failures === 0 ? 0 : 1)

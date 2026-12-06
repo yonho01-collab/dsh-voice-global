@@ -105,6 +105,21 @@ if (splitSource) {
   assert(mixed.sentences[1] === '然后告诉你结果。', 'later pieces still wait for a full stop')
 }
 
+// Speakable sentence cleanup: eager clause cuts leave a trailing separator that
+// must not reach synthesis.
+const sentenceSource = source.match(/function speakableSentence[\s\S]*?\n    }\n/)?.[0]
+assert(typeof sentenceSource === 'string', 'speakable sentence cleanup is present')
+if (sentenceSource) {
+  const speakableOf = new Function(`function speakable(text) {${
+    source.match(/function speakable\(text\) \{[\s\S]*?\n    }\n/)?.[0]
+      .replace('function speakable(text) {', '').replace(/\n    }\n$/, '')
+  }}; ${sentenceSource}; return speakableSentence`)()
+  assert(speakableOf('好的，') === '好的', 'drops a trailing comma from an eager cut')
+  assert(speakableOf('先确认一下：') === '先确认一下', 'drops a trailing colon from an eager cut')
+  assert(speakableOf('完整一句。') === '完整一句。', 'keeps sentence punctuation')
+  assert(speakableOf('**重点**，') === '重点', 'cleans markdown before dropping the separator')
+}
+
 // Hotkey matching.
 const hotkeySource = source.match(/function matchesHotkey[\s\S]*?\n    }\n/)?.[0]
 assert(typeof hotkeySource === 'string', 'hotkey matcher is present')

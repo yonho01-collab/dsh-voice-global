@@ -52,7 +52,7 @@ const result = await page.evaluate(async () => {
   const cat = await speech.catalog(new AbortController().signal)
   ch.catalog = cat && cat.ok !== undefined ? cat.value : cat
   ch.settings = { volume: 0, silenceMs: 600, threshold: 0.02, minSpeechMs: 120, maxUtteranceMs: 14000,
-    maxChars: 600, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural',
+    maxChars: 600, fillerDelayMs: 0, maxSpokenSentences: 3, speaker: '', speechRate: 0, pitch: 0, style: 'natural',
     agentPreset: preset }
 
   // Real speech from the TTS service.
