@@ -306,20 +306,22 @@ VG_URL=... VG_COOKIE=... node test/e2e-hotkey.mjs
 | 有通话通道 | 能听到你说话，很清楚。需要我帮你做什么？ |
 | 之前没有通道 | 我这边收到的是文字，你说话的内容如果被转成了文字…… |
 
-## 必看：与「语音输入」插件冲突
+## 必看：与「语音输入」插件抢同一个插槽
 
-`voice-call` 的客户端和实验性「语音输入」插件（`@deepseek-ai/dsh-experimental-client-ui-voice-input`）**抢同一个单值插槽** `conversation.input.activity`，而且都用默认优先级。后注册的那个会抛错并中止挂载，于是 `voiceSpeech` 有时根本不会出现：
+`voice-call` 的客户端和实验性「语音输入」插件（`@deepseek-ai/dsh-experimental-client-ui-voice-input`）**抢同一个单值插槽** `conversation.input.activity`。两个都注册时后到的会抛错，并中止那一侧客户端的整个挂载：
 
 ```
 Error: single slot "conversation.input.activity" already has a registration at priority 0
 ```
 
-表现就是通话报「没有找到语音服务插件」，重启时好时坏。
+被中止的如果是 `voice-call`，连带 `voiceSpeech` 也不会出现，通话就报「没有找到语音服务插件」，而且重启时好时坏。之前的做法是停用语音输入，代价是输入框上的麦克风听写按钮消失。
 
-处理：停用其中一个（本机选择停用语音输入）：
+**现在的做法**：让 `voice-call` 让出这个槽位。`voice-call` 的客户端里那段 `ctx.slots.inject('conversation.input.activity', …)` 被改成不注册（保留注释说明原因），于是：
 
-```bash
-# 用插件管理器停用 include:ui-voice-input，或让 profile 的 patch 带上 disabled: true
-```
+| 能力 | 归属 |
+| --- | --- |
+| 输入框麦克风听写 | 语音输入插件（`ui-voice-input`，已重新启用）|
+| 语音服务 `voiceSpeech`、通话通道 | `voice-call`（UI 不挂，服务照旧）|
+| 开始/挂断通话 | 本插件的全局浮层（`⌥V`）|
 
-停用后 `voiceSpeech` 稳定出现，通话正常。代价是输入框上的麦克风听写按钮消失——需要它时反过来停用 `voice-call` 即可，两者不能同时挂。
+补丁落在 profile 的 `node_modules/voice-call/node_modules/@deepseek-ai/dsh-client-ui-voice-conversation/lib/client.js`，升级或重装 `voice-call` 会被覆盖，重装后照这个思路再改一次即可（原始文件备份在 `/tmp/voice-conversation-client.bak.js`）。

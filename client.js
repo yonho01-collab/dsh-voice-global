@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
       sessionTitle: '语音频道',
       volume: 1,
       // Short enough to feel responsive, long enough not to cut a hesitation.
-      silenceMs: 500,
+      silenceMs: 400,
       threshold: 0.012,
       minSpeechMs: 200,
       maxUtteranceMs: 14000,
@@ -68,7 +68,7 @@ window.__ModuleLoader__.load({
       // stop. The comma cut usually sends the first synthesis request a second
       // earlier, which is most of the delay a listener notices. 0 waits for the
       // punctuation, the old behaviour.
-      firstChunkChars: 14,
+      firstChunkChars: 10,
       // While the end-of-speech timer is still running, recognition can already
       // be asked to transcribe the audio captured so far. If speaking resumes
       // the guess is thrown away; if it does not, the transcript is ready by the
