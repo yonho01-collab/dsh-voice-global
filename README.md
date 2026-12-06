@@ -162,6 +162,8 @@ npm test
 
 `test/harness.mjs` 在桩浏览器里加载 `client.js`，驱动 `apply`，渲染两个 slot 贡献，并覆盖断句切分、清洗、快捷键与事件去重。不启动 DSH，也不碰麦克风。
 
+`test/host.mjs` 用临时 HOME 跑 Host 半边，确认只创建/注册一次「语音频道」工作区，且已有工作区不会被重复创建。
+
 `test/ui-smoke.mjs` 用真实 Chromium 加载 `client.js` 和 `attachDock`，断言通话窗口的显示/收起、
 拖拽、计时、静音、字幕、错误态与销毁，并生成 `docs/ui-call.png`。需要 Playwright 和 Chromium，没有时自动跳过：
 

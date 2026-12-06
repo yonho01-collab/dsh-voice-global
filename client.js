@@ -2307,7 +2307,7 @@ window.__ModuleLoader__.load({
     const CALL_CSS = `
       .vg-call-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
       .vg-call {
-        position: absolute; width: 360px; height: 640px; max-height: calc(100vh - 32px); pointer-events: auto;
+        position: absolute; width: min(360px, calc(100vw - 16px)); height: 640px; max-height: calc(100vh - 32px); pointer-events: auto;
         border-radius: 30px; overflow: hidden; display: flex; flex-direction: column; color: #f4f6ff;
         background:
           radial-gradient(120% 80% at 12% -10%, rgba(91,120,255,.42), transparent 58%),
@@ -2831,8 +2831,9 @@ window.__ModuleLoader__.load({
 
       /** Apply the remembered position to both the window and the pill. */
       const applyPosition = () => {
+        const callWidth = Math.min(360, window.innerWidth - 16)
         const callHeight = Math.min(640, window.innerHeight - 32)
-        position = clampRect(position.x, position.y, 360, callHeight)
+        position = clampRect(position.x, position.y, callWidth, callHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
         const pillPosition = clampRect(position.x, position.y, 188, 54)

@@ -44,7 +44,7 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "node test/harness.mjs && node test/pipeline.mjs",
+    "test": "node test/harness.mjs && node test/pipeline.mjs && node test/host.mjs",
     "test:ui": "node test/ui-smoke.mjs"
   }
 }

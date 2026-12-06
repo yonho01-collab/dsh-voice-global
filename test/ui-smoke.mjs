@@ -313,6 +313,17 @@ check(sidebarResult.railClass.includes('rail'), 'the collapsed rail renders the 
 await page.locator('.vg-sidebar-preview').screenshot({ path: join(here, '..', 'docs', 'ui-sidebar.png') })
 await page.evaluate(() => document.querySelector('.vg-sidebar-preview').remove())
 
+// Freeze the CSS animations at one moment so the captured image is stable
+// from run to run instead of catching the waveform at a random phase.
+await page.evaluate(() => {
+  for (const animation of document.getAnimations()) {
+    const name = animation.animationName ?? ''
+    if (name === 'vgBar' || name === 'vgRing' || name === 'vgIn') {
+      animation.pause()
+      animation.currentTime = 480
+    }
+  }
+})
 // Capture the real rendered window for the README.
 await page.locator('.vg-call').screenshot({ path: join(here, '..', 'docs', 'ui-call.png') })
 
