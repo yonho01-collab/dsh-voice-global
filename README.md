@@ -273,3 +273,21 @@ VG_URL=... VG_COOKIE=... node test/e2e-hotkey.mjs
 |---|---|
 | 有通话通道 | 能听到你说话，很清楚。需要我帮你做什么？ |
 | 之前没有通道 | 我这边收到的是文字，你说话的内容如果被转成了文字…… |
+
+## 必看：与「语音输入」插件冲突
+
+`voice-call` 的客户端和实验性「语音输入」插件（`@deepseek-ai/dsh-experimental-client-ui-voice-input`）**抢同一个单值插槽** `conversation.input.activity`，而且都用默认优先级。后注册的那个会抛错并中止挂载，于是 `voiceSpeech` 有时根本不会出现：
+
+```
+Error: single slot "conversation.input.activity" already has a registration at priority 0
+```
+
+表现就是通话报「没有找到语音服务插件」，重启时好时坏。
+
+处理：停用其中一个（本机选择停用语音输入）：
+
+```bash
+# 用插件管理器停用 include:ui-voice-input，或让 profile 的 patch 带上 disabled: true
+```
+
+停用后 `voiceSpeech` 稳定出现，通话正常。代价是输入框上的麦克风听写按钮消失——需要它时反过来停用 `voice-call` 即可，两者不能同时挂。
