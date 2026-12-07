@@ -2949,12 +2949,18 @@ window.__ModuleLoader__.load({
   bottom: 8px;
   z-index: 2;
   box-sizing: border-box;
+  /* 与浮条同一套内边距节奏，让三段结构看起来是一家人 */
+  padding: 6px 8px 8px;
   border-radius: var(--dsw-radius-md, 12px);
   background: var(--dsw-alias-bg-elevated, #fff);
+  border: 1px solid var(--vgp-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .vg-panel-head {
   display: flex; align-items: center; gap: 8px; min-width: 0;
-  height: 28px; padding: 0 2px;
+  height: 26px; padding: 0 4px;
 }
 .vg-panel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vgp-blue); flex: none; }
 .vg-panel-dot-listening, .vg-panel-dot-speaking { background: var(--vgp-green); }
@@ -2965,38 +2971,52 @@ window.__ModuleLoader__.load({
   flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--vgp-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
 }
-.vg-panel[data-testid] .vg-panel-status { color: var(--vgp-muted); }
 .vg-panel-time { flex: none; font-size: 13px; color: var(--vgp-muted); font-variant-numeric: tabular-nums; }
 
-/* 中间：你 / AI 最近两句，超长可滚动 */
+/* 中间：你 / AI。说话人靠颜色和字重区分——「你」是次要色，「AI」是正文色
+   加一点字重，和浮条 .vg-row.ai .vg-who 同一规则。 */
 .vg-panel-scene {
-  display: grid; align-content: start; gap: 4px; min-width: 0;
-  max-height: 96px; overflow: auto; padding: 6px 2px;
+  display: grid; align-content: start; gap: 6px; min-width: 0;
+  max-height: 118px; overflow: auto; padding: 8px 4px 2px;
   border-top: 1px solid var(--vgp-line);
   scrollbar-width: thin;
 }
-.vg-panel-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; min-width: 0; }
-.vg-panel-who { font-size: 12px; line-height: 1.6; color: var(--vgp-muted); font-weight: 500; }
-.vg-panel-row.ai .vg-panel-who { color: var(--vgp-text); }
-.vg-panel-text { font-size: 13px; line-height: 1.6; color: var(--vgp-text); word-break: break-word; white-space: pre-wrap; }
-.vg-panel-hint { margin: 0; padding: 6px 2px 8px; font-size: 12px; color: var(--vgp-muted); }
+.vg-panel-row { display: grid; grid-template-columns: 26px 1fr; gap: 8px; min-width: 0; align-items: start; }
+.vg-panel-who {
+  font-size: 12px; line-height: 1.6; color: var(--vgp-muted); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vg-panel-row.ai .vg-panel-who { color: var(--vgp-text); font-weight: 600; }
+.vg-panel-text {
+  font-size: 13px; line-height: 1.6; color: var(--vgp-muted);
+  word-break: break-word; white-space: pre-wrap; min-width: 0;
+}
+/* AI 的发言是正文：更深的颜色，读起来是一段回答而不是旁白 */
+.vg-panel-row.ai .vg-panel-text { color: var(--vgp-text); }
+.vg-panel-hint { margin: 0; padding: 10px 4px 4px; font-size: 12px; color: var(--vgp-muted); border-top: 1px solid var(--vgp-line); }
 
-/* 底部：静音 / 播放 / 挂断，三个按钮一行 */
+/* 底部一格：静音 / 播放 / 挂断——铺满整行、平分宽度，与浮条 .vg-controls 同构 */
 .vg-panel-controls {
-  display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap;
-  padding: 8px 2px 2px; border-top: 1px solid var(--vgp-line);
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 4px 0; border-top: 1px solid var(--vgp-line);
 }
 .vg-panel-btn {
+  /* 三个按钮平分一行，但内容居中成一簇，不跟着宽度被拉开 */
+  flex: 1 1 0; min-width: 0; max-width: 168px;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 32px; padding: 0 14px; box-sizing: border-box;
-  border: 1px solid var(--vgp-line); border-radius: var(--dsw-radius-md, 10px);
-  background: var(--vgp-surface); color: var(--vgp-text);
+  height: 32px; padding: 0 10px; box-sizing: border-box;
+  border: 0; border-radius: var(--dsw-radius-md, 8px);
+  background: transparent; color: var(--vgp-text);
   font: inherit; font-size: 13px; cursor: pointer;
-  transition: background .12s ease, border-color .12s ease, color .12s ease;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
 }
 .vg-panel-btn:hover:not(:disabled) { background: var(--vgp-hover); }
 .vg-panel-btn:focus-visible { outline: 2px solid var(--vgp-blue); outline-offset: 1px; }
-.vg-panel-btn:disabled { opacity: .5; cursor: default; }
+.vg-panel-btn.on { background: var(--vgp-hover); }
+.vg-panel-btn.hang { color: var(--vgp-red); }
+.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vgp-red) 10%, transparent); }
+.vg-panel-btn:disabled { opacity: .5; cursor: default; }.vg-panel-btn:disabled { opacity: .5; cursor: default; }
 .vg-panel-btn.on { color: var(--vgp-amber); border-color: color-mix(in srgb, var(--vgp-amber) 38%, var(--vgp-line)); }
 .vg-panel-btn.hang { color: var(--vgp-red); border-color: color-mix(in srgb, var(--vgp-red) 34%, var(--vgp-line)); }
 .vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vgp-red) 8%, transparent); }

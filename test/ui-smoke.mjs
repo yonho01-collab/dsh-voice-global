@@ -575,6 +575,21 @@ const composerResult = await page.evaluate(async () => {
       // A real expanded seat is the row minus the seat paddings; measure the
       // slot itself after the host-style class is applied.
       expandedWidth: panelEl?.parentElement?.getBoundingClientRect().width ?? 1,
+      // Controls must sit inside the panel box, not spill under it.
+      controlsInside: (() => {
+        const box = panelEl?.getBoundingClientRect()
+        const row = panelEl?.querySelector('.vg-panel-controls')?.getBoundingClientRect()
+        if (box === undefined || row === undefined || row === null) return false
+        return row.left >= box.left - 1 && row.right <= box.right + 1 && row.bottom <= box.bottom + 1
+      })(),
+      // Speaker differentiation: the AI label must be visually heavier than 你.
+      whoAi: (() => {
+        const you = panelEl?.querySelector('.vg-panel-row:not(.ai) .vg-panel-who')
+        const ai = panelEl?.querySelector('.vg-panel-row.ai .vg-panel-who')
+        if (!you || !ai) return null
+        const a = getComputedStyle(you); const b = getComputedStyle(ai)
+        return { youColor: a.color, aiColor: b.color, youWeight: a.fontWeight, aiWeight: b.fontWeight }
+      })(),
       card: card,
     }
   }
@@ -608,6 +623,11 @@ check(composerStates.live?.controls === 3 && (composerStates.live?.hang ?? '').i
 check((composerStates.live?.panelWidth ?? 0) >= (composerStates.live?.expandedWidth ?? 1) * 0.9,
   'the panel spans at least the full composer row',
   { panel: composerStates.live?.panelWidth, seat: composerStates.live?.expandedWidth })
+check(composerStates.live?.controlsInside === true,
+  'the three controls sit inside the call panel', composerStates.live?.controlsInside)
+const who = composerStates.live?.whoAi
+check(who !== null && who !== undefined && (who.youColor !== who.aiColor || who.youWeight !== who.aiWeight),
+  'the AI line is visually distinct from yours', who)
 check(composerStates.error?.panel === true && (composerStates.error?.error ?? '').includes('microphone'),
   'a failed call explains itself in the panel', composerStates.error?.error)
 check(composerResult.idleButtonHeight > 20 && composerResult.idleButtonHeight <= 30,
