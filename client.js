@@ -90,7 +90,8 @@ window.__ModuleLoader__.load({
       // auto follows the Host theme (the default: the bar should look like DSH);
       // night / paper force one surface regardless of it.
       skin: 'auto',
-      maxSpokenSentences: 2,
+      /** 0 speaks the whole reply; a positive number caps it. */
+      maxSpokenSentences: 0,
       inputDevice: '',
       // Empty: the voice session uses the normal agent, and the Host's own call
       // prompt (opened through personalAgent.call) supplies the spoken style.
@@ -109,7 +110,14 @@ window.__ModuleLoader__.load({
     function loadSettings() {
       try {
         const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
-        return { ...DEFAULT_SETTINGS, ...(stored && typeof stored === 'object' ? stored : {}) }
+        const settings = { ...DEFAULT_SETTINGS, ...(stored && typeof stored === 'object' ? stored : {}) }
+        // Older builds shipped a default cap of 2 sentences and persisted it on
+        // first read. Treat that legacy value as "no cap" so existing users do
+        // not keep hearing truncated answers after the default changed.
+        if (stored?.spokenCapVersion !== 2 && settings.maxSpokenSentences === 2) {
+          settings.maxSpokenSentences = 0
+        }
+        return settings
       } catch {
         return { ...DEFAULT_SETTINGS }
       }
@@ -122,6 +130,8 @@ window.__ModuleLoader__.load({
      */
     function saveSettings(patch) {
       const next = { ...loadSettings(), ...patch }
+      // Mark the spoken cap as user-chosen so the legacy migration leaves it be.
+      if ('maxSpokenSentences' in patch) next.spokenCapVersion = 2
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(next))
       return next
     }
@@ -2262,7 +2272,10 @@ window.__ModuleLoader__.load({
         const eager = this.spokenSentences === 0 ? Number(settings.firstChunkChars ?? 0) : 0
         const { sentences, rest } = splitSentences(this.pending, flush, maxChars, eager)
         this.pending = rest
-        const budget = Number(settings.maxSpokenSentences ?? 3)
+        // 0 means "read the whole reply"; a positive cap is an opt-in limit for
+        // callers who would rather stop after a few sentences.
+        const cap = Number(settings.maxSpokenSentences ?? 0)
+        const budget = cap > 0 ? cap : Infinity
         for (const sentence of sentences) {
           const clean = speakableSentence(sentence)
           if (clean === '') continue
@@ -4515,8 +4528,8 @@ window.__ModuleLoader__.load({
                 numberInput('minSpeechMs', { min: 0, max: 2000, step: 50 }), `${draft.minSpeechMs} ms`),
               row('maxUtteranceMs', t('最长一句', 'Max utterance'), null,
                 numberInput('maxUtteranceMs', { min: 1000, max: 15000, step: 500 }), `${draft.maxUtteranceMs} ms`),
-              row('maxSpokenSentences', t('最多念几句', 'Spoken sentences per reply'), t('其余只显示', 'The rest is shown only'),
-                numberInput('maxSpokenSentences', { min: 1, max: 10, step: 1 }), t('句', 'sentences')),
+              row('maxSpokenSentences', t('最多念几句', 'Spoken sentences per reply'), t('0 = 全文念完', '0 = read it all'),
+                numberInput('maxSpokenSentences', { min: 0, max: 10, step: 1 }), t('句', 'sentences')),
               row('maxChars', t('单句最长字符', 'Max characters per sentence'), null,
                 numberInput('maxChars', { min: 60, max: 2000, step: 20 }), t('字', 'chars')),
               row('firstChunkChars', t('第一句开口字符', 'First-chunk characters'), t('0 = 等句号', '0 = wait for a full stop'),

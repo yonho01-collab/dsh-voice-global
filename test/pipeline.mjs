@@ -407,6 +407,32 @@ function playbackTags(speaker) {
   await channel.stop()
 }
 
+// --------------------------------------------------------------- scenario 1c
+// By default a phone call reads the whole answer aloud; a positive
+// `maxSpokenSentences` is the only thing that may cut it short.
+
+{
+  for (const cap of [0, 1]) {
+    const speech = makeSpeech({ asrMs: 120, ttsFirstMs: 40, ttsChunkMs: 10 })
+    applySettings({ maxSpokenSentences: cap })
+    const { channel, binding } = makeChannel({ speech })
+    await channel.start()
+    channel.speaker = makeSpeaker()
+    channel.speaker.onIdle = () => channel.settlePlayback()
+    await feed(channel, LOUD, 400)
+    await feed(channel, QUIET, 380)
+    await waitFor(() => binding.prompts.length === 1, 3000, 'prompt')
+    // Four sentences, streamed as one reply.
+    binding.settle('第一句。第二句。第三句。第四句。')
+    await waitFor(() => channel.spokenSentences >= (cap === 0 ? 4 : 1), 3000, 'speech')
+    await delay(300)
+    const spoken = channel.spokenSentences
+    if (cap === 0) check(spoken >= 4, 'scenario 1c: the whole reply is voiced by default', spoken)
+    else check(spoken === 1, 'scenario 1c: a cap still truncates when set', spoken)
+    await channel.stop()
+  }
+}
+
 // --------------------------------------------------------------- scenario 2
 // Speculative recognition must remove most of the ASR round trip from the
 // critical path between the end of speech and the prompt.
