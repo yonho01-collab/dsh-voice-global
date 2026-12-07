@@ -529,6 +529,8 @@ const composerResult = await page.evaluate(async () => {
     ['live', { phase: 'listening', duration: 83, micMuted: false, speakerMuted: false,
       userText: '预识别再提前一点，识别这一段还能压吗？',
       assistantText: '可以，把预识别静音从 250 调到 150，识别等待大概能降到 0.5 秒。' }, '通话中'],
+    ['autoMuted', { phase: 'listening', duration: 12, micMuted: false, autoMuted: true,
+      userText: '帮我看一下。' }, '自动静音'],
     ['error', { phase: 'error', error: 'microphone · NotAllowedError' }, '出错'],
   ]
   for (const [name, snapshot, label] of cases) {
@@ -569,6 +571,13 @@ const composerResult = await page.evaluate(async () => {
       who: [...(panelEl?.querySelectorAll('.vg-panel-who') ?? [])].map(n => n.textContent),
       text: [...(panelEl?.querySelectorAll('.vg-panel-text') ?? [])].map(n => n.textContent),
       controls: panelEl?.querySelectorAll('.vg-panel-btn').length ?? 0,
+      micAuto: panelEl?.querySelector('.vg-panel-btn')?.getAttribute('data-auto-muted') === 'true',
+      micMutedLook: (() => {
+        const btn = panelEl?.querySelector('.vg-panel-btn')
+        if (!btn) return false
+        // Either the pressed state or the auto style has to read as "muted".
+        return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('auto')
+      })(),
       hang: panelEl?.querySelector('.vg-panel-btn.hang')?.textContent ?? '',
       error: panelEl?.querySelector('.vg-panel-status')?.textContent ?? '',
       panelWidth: panelEl?.getBoundingClientRect().width ?? 0,
@@ -648,6 +657,9 @@ check(frame?.textColor !== 'rgba(0, 0, 0, 0)', 'the panel resolves its text colo
 check(composerStates.live?.controlsInside === true,
   'the three controls sit inside the call panel', composerStates.live?.controlsInside)
 // The panel no longer renders an AI row, so there is nothing to colour apart.
+check(composerStates.autoMuted?.micAuto === true && composerStates.autoMuted?.micMutedLook === true,
+  'an auto-muted call shows the microphone as muted',
+  { auto: composerStates.autoMuted?.micAuto, look: composerStates.autoMuted?.micMutedLook })
 check(composerStates.error?.panel === true && (composerStates.error?.error ?? '').includes('microphone'),
   'a failed call explains itself in the panel', composerStates.error?.error)
 check(composerResult.idleButtonHeight > 20 && composerResult.idleButtonHeight <= 30,

@@ -3037,6 +3037,9 @@ window.__ModuleLoader__.load({
 .vg-panel-btn:hover:not(:disabled) { background: var(--vg-hover); }
 .vg-panel-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
 .vg-panel-btn.on { background: var(--vg-hover); }
+/* Agent-driven mute: the mic is closed but not by you, so it reads as amber
+   rather than the neutral manual-mute state. */
+.vg-panel-btn.auto { background: color-mix(in srgb, var(--vg-amber) 12%, transparent); color: var(--vg-amber); }
 .vg-panel-btn.hang { color: var(--vg-red); }
 .vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vg-red) 10%, transparent); }
 .vg-panel-btn:disabled { opacity: .5; cursor: default; }.vg-panel-btn:disabled { opacity: .5; cursor: default; }
@@ -3199,7 +3202,7 @@ window.__ModuleLoader__.load({
        * @param {boolean} locked - the composer is read-only.
        * @returns {object} React element.
        */
-      const panel = (rows, status, state, locked, live) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
+      const panel = (rows, status, state, locked, live, mic) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
         h('div', { className: 'vg-panel-head' },
           h('span', { className: `vg-panel-dot vg-panel-dot-${state.phase === 'error' ? 'error' : state.recording ? 'live' : state.phase}` }),
           h('span', { className: 'vg-panel-title' }, t('语音通话', 'Voice call')),
@@ -3216,14 +3219,20 @@ window.__ModuleLoader__.load({
         h('div', { className: 'vg-panel-controls' },
           h('button', {
             type: 'button',
-            className: `vg-panel-btn${state.micMuted === true ? ' on' : ''}`,
-            'aria-pressed': state.micMuted === true ? 'true' : 'false',
+            // Auto-mute (the Agent is working) silences the microphone just like
+            // the manual switch does, so the control has to look muted either way
+            // — otherwise the icon claims the mic is live while it is not.
+            className: `vg-panel-btn${mic.muted ? ' on' : ''}${mic.auto ? ' auto' : ''}`,
+            'aria-pressed': mic.muted ? 'true' : 'false',
+            'data-auto-muted': mic.auto ? 'true' : 'false',
             disabled: locked,
-            title: state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'),
+            title: mic.auto
+              ? t('AI 工作中 · 麦克风已自动静音', 'Agent is working · microphone auto-muted')
+              : mic.muted ? t('取消静音', 'Unmute') : t('静音', 'Mute'),
             onClick: () => live.toggleMicMute(),
             onMouseDown: event => event.preventDefault(),
-          }, h('span', { className: 'vg-panel-ico' }, h(MicGlyph, { muted: state.micMuted === true })),
-          h('span', null, state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'))),
+          }, h('span', { className: 'vg-panel-ico' }, h(MicGlyph, { muted: mic.muted || mic.auto, auto: mic.auto })),
+          h('span', null, mic.label)),
           h('button', {
             type: 'button',
             className: `vg-panel-btn${state.speakerMuted === true ? ' on' : ''}`,
@@ -3307,12 +3316,20 @@ window.__ModuleLoader__.load({
         // The recognised line used to vanish the moment a new turn started,
         // which read as "my words were lost". Keep the last utterance visible
         // for the whole call and let the status line say what is happening.
+        // Manual mute and the Agent-driven auto-mute both close the mic, so the
+        // icon and label follow "is the mic actually open", not the switch alone.
+        const micMuted = snapshot.micMuted === true
+        const autoMuted = snapshot.autoMuted === true && snapshot.micMuted !== true
+        const micLabel = micMuted
+          ? t('取消静音', 'Unmute')
+          : autoMuted ? t('自动静音', 'Auto-muted') : t('静音', 'Mute')
+
         const rows = []
         const user = String(snapshot.userText ?? '').trim()
         const shown = user !== '' ? user : lastUtterance
         if (shown !== '') rows.push({ key: 'me', who: t('你', 'You'), text: shown, ai: false })
 
-        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel)
+        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel, { muted: micMuted, auto: autoMuted, label: micLabel })
 
         const label = t('开始语音通话', 'Start a voice call')
         return h('div', { className: 'vg-entry', 'data-phase': phase },
@@ -3340,7 +3357,14 @@ window.__ModuleLoader__.load({
      * @param {{muted?: boolean}} props - glyph props.
      * @returns {object} React element.
      */
-    function MicGlyph({ muted = false } = {}) {
+    /**
+     * Microphone glyph.
+     * @param {{muted?: boolean, auto?: boolean}} props - `muted` draws the
+     *   strike-through used for a closed microphone; `auto` marks the
+     *   Agent-driven mute so it reads differently from the manual switch.
+     * @returns {object} svg element.
+     */
+    function MicGlyph({ muted = false, auto = false } = {}) {
       return h('svg', {
         viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true, focusable: 'false',
         fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
@@ -3349,6 +3373,11 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M5.5 11.5a6.5 6.5 0 0 0 13 0' }),
       h('path', { d: 'M12 18v3' }),
       muted ? h('path', { d: 'M4 4l16 16' }) : null,
+      // A small dot in the corner: muted, but by the Agent rather than by hand.
+      auto
+        ? [h('circle', { key: 'dot-bg', cx: 18.5, cy: 5.5, r: 3.6, fill: 'currentColor', stroke: 'none', opacity: 0.18 }),
+          h('circle', { key: 'dot', cx: 18.5, cy: 5.5, r: 1.7, fill: 'currentColor', stroke: 'none' })]
+        : null,
       )
     }
 
