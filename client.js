@@ -2982,6 +2982,25 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 6px;
 }
+/* 拖出来之后：收窄成一张浮卡，压在内容之上，输入框重新露出来 */
+.vg-panel.floating {
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  z-index: 40;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
+  will-change: transform;
+}
+.vg-panel.floating .vg-panel-scene { max-height: 160px; }
+.vg-panel-dock {
+  flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
+  font-size: 12px; cursor: pointer;
+}
+.vg-panel-dock:hover { background: var(--vg-hover); color: var(--vg-text); }
+/* 标题栏是拖动把手 */
+.vg-panel-head { cursor: grab; touch-action: none; user-select: none; }
+.vg-panel.floating .vg-panel-head { cursor: grab; }
+.vg-panel-head:active { cursor: grabbing; }
 .vg-panel-head {
   display: flex; align-items: center; gap: 8px; min-width: 0;
   height: 26px; padding: 0 4px;
@@ -3215,12 +3234,49 @@ window.__ModuleLoader__.load({
        * @param {boolean} locked - the composer is read-only.
        * @returns {object} React element.
        */
-      const panel = (rows, status, state, locked, live, mic) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
-        h('div', { className: 'vg-panel-head' },
+      /**
+       * The in-composer call panel.
+       * @param {Array} rows - transcript rows.
+       * @param {string} status - status phrase.
+       * @param {object} state - channel snapshot.
+       * @param {boolean} locked - host lock.
+       * @param {object} live - channel.
+       * @param {{muted: boolean, auto: boolean, label: string}} mic - mic state.
+       * @param {{x: number, y: number}|null} spot - free position once dragged, or null when docked.
+       * @param {Function} dragPanel - pointerdown handler for the header.
+       * @param {Function} resetPanelSpot - puts the panel back in the composer.
+       * @returns {object} React element.
+       */
+      const panel = (rows, status, state, locked, live, mic, spot, dragPanel, resetPanelSpot, panelRef) => h('div', {
+        ref: panelRef,
+        className: `vg-panel${spot === null ? '' : ' floating'}`,
+        'data-testid': 'voice-global-composer-panel',
+        style: spot === null ? undefined : { transform: `translate(${spot.dx}px, ${spot.dy}px)` },
+      },
+        h('div', {
+          className: 'vg-panel-head',
+          // Drag anywhere on the header. A draggable gutter lets the user push
+          // the panel aside and type into the composer while the reply is read
+          // aloud, without hanging up.
+          onPointerDown: event => dragPanel(event),
+          onDoubleClick: () => resetPanelSpot(),
+          title: t('拖动可移到别处，空出输入框；双击回到原位', 'Drag to move it aside and free the composer; double-click to restore'),
+        },
           h('span', { className: `vg-panel-dot vg-panel-dot-${state.phase === 'error' ? 'error' : state.recording ? 'live' : state.phase}` }),
           h('span', { className: 'vg-panel-title' }, t('语音通话', 'Voice call')),
           h('span', { className: 'vg-panel-status', role: 'status' }, status),
           h('span', { className: 'vg-panel-time' }, clockText(state.duration)),
+          spot === null
+            ? null
+            : h('button', {
+              key: 'dock',
+              type: 'button',
+              className: 'vg-panel-dock',
+              title: t('收回输入框', 'Put it back in the composer'),
+              'aria-label': t('收回输入框', 'Put it back in the composer'),
+              onClick: resetPanelSpot,
+              onMouseDown: event => event.stopPropagation(),
+            }, h('span', { 'aria-hidden': true }, '▣')),
         ),
         rows.length === 0
           ? h('p', { className: 'vg-panel-hint' }, t('直接说话，说完停一下就自动发送', 'Just talk; a pause sends it'))
@@ -3289,6 +3345,81 @@ window.__ModuleLoader__.load({
         // while the next turn is still being recognised; cleared when the call
         // ends so a new call starts clean.
         const [lastUtterance, setLastUtterance] = React.useState('')
+        // Where the panel sits once the user drags it, or null while it stays
+        // docked in the composer. Kept across the call so a reader who pushed it
+        // aside is not snapped back on the next render.
+        const [spot, setSpot] = React.useState(null)
+        const dragRef = React.useRef(null)
+        const panelRef = React.useRef(null)
+        /**
+         * Shift the panel by a delta relative to its docked position.
+         *
+         * A transform is used rather than fixed positioning on purpose: the
+         * composer lives inside a transformed ancestor, so `position: fixed`
+         * resolves against that ancestor and lands the panel off screen. A
+         * translate moves it honestly and keeps it inside the viewport.
+         * @param {number} dx - horizontal shift in px.
+         * @param {number} dy - vertical shift in px.
+         * @returns {void}
+         */
+        const moveTo = (dx, dy) => {
+          const node = panelRef.current
+          const box = node?.getBoundingClientRect() ?? { left: 0, top: 0, width: 360, height: 140 }
+          const baseLeft = box.left - (spot?.dx ?? 0)
+          const baseTop = box.top - (spot?.dy ?? 0)
+          const maxDx = Math.max(0, window.innerWidth - baseLeft - box.width - 8)
+          const minDx = -(baseLeft - 8)
+          const maxDy = Math.max(0, window.innerHeight - baseTop - box.height - 8)
+          const minDy = -(baseTop - 8)
+          setSpot({
+            dx: Math.round(Math.min(Math.max(minDx, dx), maxDx)),
+            dy: Math.round(Math.min(Math.max(minDy, dy), maxDy)),
+          })
+        }
+        /**
+         * Drag the panel by its header so the composer underneath is usable.
+         * @param {object} event - pointerdown from the header.
+         * @returns {void}
+         */
+        const dragPanel = event => {
+          if (event.button !== undefined && event.button !== 0) return
+          // Buttons in the header keep their own behaviour.
+          if (event.target?.closest?.('button')) return
+          const panel = event.currentTarget?.closest?.('.vg-panel')
+          if (panel === null || panel === undefined) return
+          const box = panel.getBoundingClientRect()
+          // Coordinates are viewport-based (fixed positioning), so the offset is
+          // measured against the box on every move rather than the document.
+          dragRef.current = { offsetX: event.clientX - box.left, offsetY: event.clientY - box.top, moved: false, box }
+          const startX = event.clientX
+          const startY = event.clientY
+          const startDx = spot?.dx ?? 0
+          const startDy = spot?.dy ?? 0
+          const onMove = move => {
+            const drag = dragRef.current
+            if (drag === null) return
+            const dx = move.clientX - startX
+            const dy = move.clientY - startY
+            // Ignore the first couple of pixels so a click on the header does not
+            // nudge the panel.
+            if (!drag.moved && Math.hypot(dx, dy) < 3) return
+            drag.moved = true
+            moveTo(startDx + dx, startDy + dy)
+          }
+          const onUp = () => {
+            dragRef.current = null
+            window.removeEventListener('pointermove', onMove)
+            window.removeEventListener('pointerup', onUp)
+          }
+          window.addEventListener('pointermove', onMove)
+          window.addEventListener('pointerup', onUp)
+          // Only suppress text selection: preventDefault here also cancels the
+          // dblclick that restores the panel.
+          if (event.detail === 0 || event.pointerType === 'mouse') {
+            try { window.getSelection()?.removeAllRanges() } catch { /* no selection */ }
+          }
+        }
+        const resetPanelSpot = () => setSpot(null)
         // Re-read on every render: introducing state would add a hook after the
         // early return below, which React forbids.
         const enabled = loadSettings().composerEntry !== false
@@ -3342,7 +3473,7 @@ window.__ModuleLoader__.load({
         const shown = user !== '' ? user : lastUtterance
         if (shown !== '') rows.push({ key: 'me', who: t('你', 'You'), text: shown, ai: false })
 
-        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel, { muted: micMuted, auto: autoMuted, label: micLabel })
+        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel, { muted: micMuted, auto: autoMuted, label: micLabel }, spot, dragPanel, resetPanelSpot, panelRef)
 
         const label = t('开始语音通话', 'Start a voice call')
         return h('div', { className: 'vg-entry', 'data-phase': phase },
