@@ -3263,6 +3263,10 @@ window.__ModuleLoader__.load({
         // call must leave every conversation's composer as a plain phone button.
         const channel = scoped ?? getChannel() ?? null
         const [snapshot, setSnapshot] = React.useState(() => channel?.getSnapshot() ?? IDLE_SNAPSHOT)
+        // Survives turn boundaries so the line you just said does not blank out
+        // while the next turn is still being recognised; cleared when the call
+        // ends so a new call starts clean.
+        const [lastUtterance, setLastUtterance] = React.useState('')
         // Re-read on every render: introducing state would add a hook after the
         // early return below, which React forbids.
         const enabled = loadSettings().composerEntry !== false
@@ -3280,6 +3284,11 @@ window.__ModuleLoader__.load({
         }, [channel])
         const phase = snapshot.phase
         const active = phase !== 'idle' && phase !== 'error'
+        React.useEffect(() => {
+          const text = String(snapshot.userText ?? '').trim()
+          if (text !== '') setLastUtterance(text)
+          else if (!active) setLastUtterance('')
+        }, [snapshot.userText, active])
         // The host turns the composer into the call surface for as long as this
         // is true: from the moment a call is dialled until it ends (or fails).
         const expanded = active || phase === 'error'
@@ -3294,9 +3303,14 @@ window.__ModuleLoader__.load({
         // part of this conversation's own transcript — printing them again in
         // the panel made every answer appear twice and left users unsure which
         // copy was the real one.
+        //
+        // The recognised line used to vanish the moment a new turn started,
+        // which read as "my words were lost". Keep the last utterance visible
+        // for the whole call and let the status line say what is happening.
         const rows = []
         const user = String(snapshot.userText ?? '').trim()
-        if (user !== '') rows.push({ key: 'me', who: t('你', 'You'), text: user, ai: false })
+        const shown = user !== '' ? user : lastUtterance
+        if (shown !== '') rows.push({ key: 'me', who: t('你', 'You'), text: shown, ai: false })
 
         if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel)
 
