@@ -624,8 +624,11 @@ check(composerStates.live?.panel === true && composerStates.live?.button === fal
 check(composerStates.live?.claimed === true, 'a live call asks the host to expand the composer')
 check(composerStates.live?.title === '语音通话', 'the panel keeps the call window title', composerStates.live?.title)
 check(composerStates.live?.time === '01:23', 'the panel shows the running clock', composerStates.live?.time)
-check(composerStates.live?.who?.join(',') === '你,AI', 'the panel shows a you/AI transcript', composerStates.live?.who)
-check(composerStates.live?.text?.[1]?.includes('150'), 'the panel shows the latest reply', composerStates.live?.text)
+// Replies belong to the conversation transcript the host renders; showing them
+// here too made every answer appear twice.
+check(composerStates.live?.who?.join(',') === '你', 'the panel shows only your utterance', composerStates.live?.who)
+check(!(composerStates.live?.text ?? []).some(line => String(line).includes('150')),
+  'the panel does not repeat the reply', composerStates.live?.text)
 check(composerStates.live?.controls === 3 && (composerStates.live?.hang ?? '').includes('挂断'),
   'the panel carries mute, speaker and hang-up', { controls: composerStates.live?.controls, hang: composerStates.live?.hang })
 // The host only gives the seat room by switching it to the expanded class
@@ -644,9 +647,7 @@ check(frame?.divider !== '0px', 'the panel draws its section dividers', frame?.d
 check(frame?.textColor !== 'rgba(0, 0, 0, 0)', 'the panel resolves its text colour', frame?.textColor)
 check(composerStates.live?.controlsInside === true,
   'the three controls sit inside the call panel', composerStates.live?.controlsInside)
-const who = composerStates.live?.whoAi
-check(who !== null && who !== undefined && (who.youColor !== who.aiColor || who.youWeight !== who.aiWeight),
-  'the AI line is visually distinct from yours', who)
+// The panel no longer renders an AI row, so there is nothing to colour apart.
 check(composerStates.error?.panel === true && (composerStates.error?.error ?? '').includes('microphone'),
   'a failed call explains itself in the panel', composerStates.error?.error)
 check(composerResult.idleButtonHeight > 20 && composerResult.idleButtonHeight <= 30,

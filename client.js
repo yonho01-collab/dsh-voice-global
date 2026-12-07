@@ -3290,11 +3290,13 @@ window.__ModuleLoader__.load({
         }, [expanded])
         if (!enabled) return null
 
+        // Only the utterance shows here. Replies are rendered by the host as
+        // part of this conversation's own transcript — printing them again in
+        // the panel made every answer appear twice and left users unsure which
+        // copy was the real one.
         const rows = []
         const user = String(snapshot.userText ?? '').trim()
-        const ai = String(snapshot.assistantText ?? '').trim()
         if (user !== '') rows.push({ key: 'me', who: t('你', 'You'), text: user, ai: false })
-        if (ai !== '') rows.push({ key: 'ai', who: 'AI', text: ai, ai: true })
 
         if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel)
 
