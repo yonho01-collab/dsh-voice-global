@@ -582,6 +582,20 @@ const composerResult = await page.evaluate(async () => {
         if (box === undefined || row === undefined || row === null) return false
         return row.left >= box.left - 1 && row.right <= box.right + 1 && row.bottom <= box.bottom + 1
       })(),
+      // The frame itself must be painted: an undefined custom property silently
+      // collapses border/background/separators, which is how 0.8.1 shipped a
+      // panel that looked untouched in the app.
+      frame: (() => {
+        if (panelEl === null) return null
+        const cs = getComputedStyle(panelEl)
+        const scene = panelEl.querySelector('.vg-panel-scene')
+        return {
+          border: cs.borderTopWidth,
+          background: cs.backgroundColor,
+          divider: scene ? getComputedStyle(scene).borderTopWidth : null,
+          textColor: getComputedStyle(panelEl.querySelector('.vg-panel-text') ?? panelEl).color,
+        }
+      })(),
       // Speaker differentiation: the AI label must be visually heavier than 你.
       whoAi: (() => {
         const you = panelEl?.querySelector('.vg-panel-row:not(.ai) .vg-panel-who')
@@ -623,6 +637,11 @@ check(composerStates.live?.controls === 3 && (composerStates.live?.hang ?? '').i
 check((composerStates.live?.panelWidth ?? 0) >= (composerStates.live?.expandedWidth ?? 1) * 0.9,
   'the panel spans at least the full composer row',
   { panel: composerStates.live?.panelWidth, seat: composerStates.live?.expandedWidth })
+const frame = composerStates.live?.frame
+check(frame !== null && frame !== undefined && frame.border !== '0px',
+  'the panel paints its own frame', frame?.border)
+check(frame?.divider !== '0px', 'the panel draws its section dividers', frame?.divider)
+check(frame?.textColor !== 'rgba(0, 0, 0, 0)', 'the panel resolves its text colour', frame?.textColor)
 check(composerStates.live?.controlsInside === true,
   'the three controls sit inside the call panel', composerStates.live?.controlsInside)
 const who = composerStates.live?.whoAi
