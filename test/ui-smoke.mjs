@@ -454,10 +454,18 @@ const settingsResult = await page.evaluate(() => {
     hasParams: host.textContent.includes('通话参数'),
     hasAdvanced: host.textContent.includes('高级设置'),
     width: host.querySelector('.vg-set').getBoundingClientRect().width,
+    // "念多少" must read as words, not as "0 = ...".
+    speakOptions: (() => {
+      const select = [...host.querySelectorAll('select.vg-set-select')]
+        .find(node => [...node.options].some(option => option.textContent.includes('全部念完')))
+      return select ? [...select.options].map(option => option.textContent) : []
+    })(),
   }
 })
 check(settingsResult.cards >= 3 && settingsResult.rows >= 10,
   'the settings section renders as grouped cards', settingsResult)
+check(settingsResult.speakOptions[0] === '全部念完' && settingsResult.speakOptions.length > 3,
+  'the spoken-length setting reads in words, not "0 ="', settingsResult.speakOptions)
 check(settingsResult.hasService && settingsResult.hasParams && settingsResult.hasAdvanced,
   'the settings section keeps every group', settingsResult)
 await page.locator('.vg-settings-preview').screenshot({ path: join(here, '..', 'docs', 'ui-settings.png') })
