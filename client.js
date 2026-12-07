@@ -582,6 +582,8 @@ window.__ModuleLoader__.load({
         this.listeners = new Set()
         this.reference = null
         this.binding = null
+        /** Session this call talks in; null dials the global 语音频道 instead. */
+        this.targetSessionId = null
         this.unsubscribeWindow = null
         this.stream = null
         this.processor = null
@@ -1076,10 +1078,23 @@ window.__ModuleLoader__.load({
        * the dock switches to `listening` the moment the microphone is live.
        * A slow session therefore costs nothing to the first sentence.
        */
-      async start() {
+      /**
+       * Dial.
+       * @param {{selfSessionId?: string}} [options] - target mode. An empty
+       *   target dials the global channel: a fresh timestamped Session inside
+       *   the 语音频道 folder. A target binds the call to that existing
+       *   conversation, and every turn then lands in its own transcript.
+       * @returns {Promise<void>} resolves once dialling settles.
+       */
+      async start(options = {}) {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
         this.callGeneration += 1
         const generation = this.callGeneration
+        // The target is fixed for the whole call: a conversation call must never
+        // leak turns into 语音频道, and vice versa.
+        this.targetSessionId = typeof options.selfSessionId === 'string' && options.selfSessionId !== ''
+          ? options.selfSessionId
+          : null
         this.settings = loadSettings()
         // Every call starts by measuring the room again: the laptop may have
         // moved from a quiet desk to a café since the last one.
@@ -1240,8 +1255,19 @@ window.__ModuleLoader__.load({
         this.speaker?.dispose()
         this.speaker = null
         if (!keepSession) {
-          if (this.titleSummary !== '' && this.binding !== null) {
-            try { await this.binding.session.rename(this.sessionTitleForNow()) } catch { /* cosmetic */ }
+          // Only a global call owns its Session title; a conversation call is a
+          // guest in someone else's Session and must leave its name alone.
+          if (this.titleSummary !== '' && this.binding !== null && this.targetSessionId === null) {
+            // Renaming is cosmetic and must never hold the call open: a
+            // conversation-scoped call renames the Session the UI is also
+            // using, and a slow round trip there used to strand `stop()` before
+            // the idle transition, leaving the panel running forever.
+            try {
+              await Promise.race([
+                this.binding.session.rename(this.sessionTitleForNow()),
+                new Promise(resolve => setTimeout(resolve, 800)),
+              ])
+            } catch { /* cosmetic */ }
           }
           if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
           if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
@@ -1371,6 +1397,13 @@ window.__ModuleLoader__.load({
         // in the meantime this open belongs to nobody: never install its
         // binding, presence or subscription on the idle channel.
         const stale = () => generation !== this.callGeneration
+        // A conversation call reuses the conversation that clicked the phone.
+        // Nothing is created and nothing is filed under 语音频道: the turns land
+        // in that Session's own transcript, next to whatever else is there.
+        if (this.targetSessionId !== null) {
+          await this.attachSession(this.targetSessionId, generation, stale)
+          return
+        }
         const preset = this.settings?.agentPreset || ''
         const workspaceId = await this.resolveVoiceWorkspace()
         if (stale()) return
@@ -1390,6 +1423,24 @@ window.__ModuleLoader__.load({
           id = await sessions.create(target)
         }
         if (stale()) return
+        await this.attachSession(id, generation, stale, true)
+      }
+
+      /**
+       * Bind the call to one Session and put it on the Host's call channel.
+       *
+       * Shared by both targets so a conversation call and a global call behave
+       * identically from here on: same presence stream, same reply window, same
+       * teardown.
+       * @param {string} id - Session id to talk in.
+       * @param {number} generation - call identity captured at start.
+       * @param {() => boolean} stale - whether the call ended meanwhile.
+       * @param {boolean} [rename] - retitle the Session for the call history.
+       *   A conversation keeps the title its owner gave it.
+       * @returns {Promise<void>} resolves once the binding is installed.
+       */
+      async attachSession(id, generation, stale, rename = false) {
+        const sessions = this.ctx.sessions
         let reference = null
         try {
           reference = sessions.retain(id, { source: 'voice-global' })
@@ -1406,15 +1457,17 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        this.sessionStamp = this.titleStamp()
-        this.titleSummary = ''
-        this.voiceSessionTitle = this.sessionTitleForNow()
-        try {
-          await reference.binding.session.rename(this.voiceSessionTitle)
-        } catch {
-          // The title is a convenience for the history list, never a blocker.
+        if (rename) {
+          this.sessionStamp = this.titleStamp()
+          this.titleSummary = ''
+          this.voiceSessionTitle = this.sessionTitleForNow()
+          try {
+            await reference.binding.session.rename(this.voiceSessionTitle)
+          } catch {
+            // The title is a convenience for the history list, never a blocker.
+          }
+          if (stale()) { try { reference.release() } catch { /* released */ } return }
         }
-        if (stale()) { try { reference.release() } catch { /* released */ } return }
         this.reference = reference
         this.binding = reference.binding
         await this.openPresence(id)
@@ -2976,7 +3029,7 @@ window.__ModuleLoader__.load({
      * @param {VoiceChannel} channel - shared call channel.
      * @returns {Function} HOC component for `sidebar.session.action`.
      */
-    function makeSidebarEntry(channel) {
+    function makeSidebarEntry(channel, gate = {}) {
       /** 16px line-style phone glyph, matching DSH sidebar icons. */
       function SidebarPhoneIcon() {
         return h('svg', {
@@ -3014,7 +3067,10 @@ window.__ModuleLoader__.load({
             'aria-label': title,
             'data-testid': 'voice-global-sidebar-entry',
             onClick: () => {
-              if (!active) void channel.start()
+              if (!active) {
+                if (typeof gate.dial === 'function') void gate.dial(channel, {})
+                else void channel.start()
+              }
               else window.dispatchEvent(new Event('voice-global:show-window'))
             },
           },
@@ -3063,7 +3119,7 @@ window.__ModuleLoader__.load({
      * @param {VoiceChannel} channel - shared call channel.
      * @returns {Function} React component for `conversation.input.activity`.
      */
-    function makeComposerEntry(channel) {
+    function makeComposerEntry(getChannel) {
       /**
        * One status phrase, mirroring the floating call window's labels.
        * @param {object} state - channel snapshot.
@@ -3100,7 +3156,7 @@ window.__ModuleLoader__.load({
        * @param {boolean} locked - the composer is read-only.
        * @returns {object} React element.
        */
-      const panel = (rows, status, state, locked) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
+      const panel = (rows, status, state, locked, live) => h('div', { className: 'vg-panel', 'data-testid': 'voice-global-composer-panel' },
         h('div', { className: 'vg-panel-head' },
           h('span', { className: `vg-panel-dot vg-panel-dot-${state.phase === 'error' ? 'error' : state.recording ? 'live' : state.phase}` }),
           h('span', { className: 'vg-panel-title' }, t('语音通话', 'Voice call')),
@@ -3121,7 +3177,7 @@ window.__ModuleLoader__.load({
             'aria-pressed': state.micMuted === true ? 'true' : 'false',
             disabled: locked,
             title: state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'),
-            onClick: () => channel.toggleMicMute(),
+            onClick: () => live.toggleMicMute(),
             onMouseDown: event => event.preventDefault(),
           }, h('span', { className: 'vg-panel-ico' }, h(MicGlyph, { muted: state.micMuted === true })),
           h('span', null, state.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute'))),
@@ -3131,7 +3187,7 @@ window.__ModuleLoader__.load({
             'aria-pressed': state.speakerMuted === true ? 'true' : 'false',
             disabled: locked,
             title: state.speakerMuted ? t('恢复播放', 'Unmute the reply') : t('静音播放', 'Mute the reply'),
-            onClick: () => channel.toggleSpeakerMute(),
+            onClick: () => live.toggleSpeakerMute(),
             onMouseDown: event => event.preventDefault(),
           }, h('span', { className: 'vg-panel-ico' }, h(SpeakerGlyph)),
           h('span', null, state.speakerMuted ? t('恢复播放', 'Unmute') : t('播放', 'Speaker'))),
@@ -3140,7 +3196,7 @@ window.__ModuleLoader__.load({
             className: 'vg-panel-btn hang',
             disabled: locked,
             title: t('挂断', 'Hang up'),
-            onClick: () => void channel.stop(),
+            onClick: () => void live.stop(),
             onMouseDown: event => event.preventDefault(),
           }, h('span', { className: 'vg-panel-ico' }, h(PhoneGlyph, { hangup: true })),
           h('span', null, t('挂断', 'Hang up'))),
@@ -3152,21 +3208,33 @@ window.__ModuleLoader__.load({
        * @param {{locked?: boolean, onActiveChange?: (active: boolean) => void}} props - host slot props.
        * @returns {object|null} React element or null while the button is off.
        */
-      return function VoiceComposerEntry({ locked = false, onActiveChange } = {}) {
-        const [snapshot, setSnapshot] = React.useState(() => channel.getSnapshot())
+      /** Shape every consumer below expects from a live channel. */
+      /**
+       * @param {{locked?: boolean, onActiveChange?: (active: boolean) => void, channel?: object}} props -
+       *   host slot props; `channel` is injected by `mountComposerEntry` and is
+       *   already scoped to this conversation.
+       * @returns {object|null} React element or null while the button is off.
+       */
+      return function VoiceComposerEntry({ locked = false, onActiveChange, channel: scoped, startCall } = {}) {
+        // A conversation's seat only ever reflects its own call: a global 语音频道
+        // call must leave every conversation's composer as a plain phone button.
+        const channel = scoped ?? getChannel() ?? null
+        const [snapshot, setSnapshot] = React.useState(() => channel?.getSnapshot() ?? IDLE_SNAPSHOT)
         // Re-read on every render: introducing state would add a hook after the
         // early return below, which React forbids.
         const enabled = loadSettings().composerEntry !== false
         React.useEffect(() => {
-          const unsubscribe = channel.subscribe(() => setSnapshot(channel.getSnapshot()))
+          if (channel === null) { setSnapshot(IDLE_SNAPSHOT); return () => {} }
+          setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT)
+          const unsubscribe = channel.subscribe(() => setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT))
           // The switch lives in the settings page; a save repaints the row.
-          const onSettings = () => setSnapshot({ ...channel.getSnapshot() })
+          const onSettings = () => setSnapshot({ ...(channel?.getSnapshot() ?? IDLE_SNAPSHOT) })
           window.addEventListener('voice-global:settings-changed', onSettings)
           return () => {
             unsubscribe()
             window.removeEventListener('voice-global:settings-changed', onSettings)
           }
-        }, [])
+        }, [channel])
         const phase = snapshot.phase
         const active = phase !== 'idle' && phase !== 'error'
         // The host turns the composer into the call surface for as long as this
@@ -3185,7 +3253,7 @@ window.__ModuleLoader__.load({
         if (user !== '') rows.push({ key: 'me', who: t('你', 'You'), text: user, ai: false })
         if (ai !== '') rows.push({ key: 'ai', who: 'AI', text: ai, ai: true })
 
-        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked)
+        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel)
 
         const label = t('开始语音通话', 'Start a voice call')
         return h('div', { className: 'vg-entry', 'data-phase': phase },
@@ -3196,7 +3264,12 @@ window.__ModuleLoader__.load({
             'aria-label': label,
             'data-testid': 'voice-global-composer-entry',
             disabled: locked,
-            onClick: () => { void channel.start() },
+            onClick: () => {
+              // A conversation call talks in this very Session; `startCall` is
+              // the injected opener carrying that id (see the registration).
+              if (typeof startCall === 'function') void startCall()
+              else void channel?.start()
+            },
             onMouseDown: event => event.preventDefault(),
           }, h('span', { className: 'vg-entry-ico' }, h(PhoneGlyph))),
         )
@@ -3376,7 +3449,7 @@ window.__ModuleLoader__.load({
      * @param {VoiceChannel} channel - shared call channel.
      * @returns {() => void} disposer.
      */
-    function attachDock(ctx, channel) {
+    function attachDock(ctx, channel, gate = {}) {
       if (typeof document === 'undefined' || document.body === undefined) return () => {}
       /** Watches the composer seat so the floating window yields to the panel. */
       let seatObserver = null
@@ -3540,7 +3613,10 @@ window.__ModuleLoader__.load({
       fallback.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(-8 12 12)' }))
       fallback.appendChild(el('span', '', t('语音通话', 'Voice call')))
       fallback.hidden = true
-      fallback.addEventListener('click', () => void channel.start())
+      fallback.addEventListener('click', () => {
+        if (typeof gate.dial === 'function') void gate.dial(channel, {})
+        else void channel.start()
+      })
       layer.appendChild(fallback)
       let fallbackEnabled = false
       const onEntryFailed = () => {
@@ -3945,8 +4021,14 @@ window.__ModuleLoader__.load({
       // Existing global shortcut: starting and ending a call stays available.
       const onKey = event => {
         if (!matchesHotkey(event, loadSettings().hotkey)) return
-        if (channel.getSnapshot().phase === 'idle') void channel.start()
-        else void channel.stop()
+        if (channel.getSnapshot().phase === 'idle') {
+          // The global hotline must not steal a microphone a conversation call
+          // is already using; `dial` reports the refusal on the channel state.
+          if (typeof gate.dial === 'function') void gate.dial(channel, {})
+          else void channel.start()
+        } else {
+          void channel.stop()
+        }
       }
       window.addEventListener('keydown', onKey)
 
@@ -4397,6 +4479,13 @@ window.__ModuleLoader__.load({
      * Record an activation step for diagnostics when the debug flag is set.
      * @param {string} message - step description.
      */
+    /** The snapshot shape every consumer expects from a channel that is idle. */
+    const IDLE_SNAPSHOT = Object.freeze({
+      phase: 'idle', level: 0, userText: '', assistantText: '', error: null,
+      sessionId: null, duration: 0, recording: false, stage: '', activity: '',
+      agentActive: false, agentMs: 0, waitedMs: 0, micMuted: false, speakerMuted: false, autoMuted: false,
+    })
+
     function trace(message) {
       if (globalThis.localStorage?.getItem('dsh.voice-global.debug') !== '1') return
       globalThis.__vgTrace = globalThis.__vgTrace ?? []
@@ -4420,15 +4509,74 @@ window.__ModuleLoader__.load({
        */
       apply(ctx) {
         trace('apply:start')
-        // One channel instance is shared by the sidebar entry and the call
-        // window: either entry point controls the same call.
-        const channel = new VoiceChannel(ctx)
+        // Two kinds of call, one microphone.
+        //
+        // - The global channel is the 语音频道 hotline: the sidebar entry, the
+        //   shortcut and the floating window drive it, and every call opens a
+        //   fresh timestamped Session inside the 语音频道 folder.
+        // - A conversation channel binds to one existing Session, so the
+        //   conversation you phone in from is the one that answers and its
+        //   transcript is that Session's own history. It is created on demand
+        //   and reused for the whole life of the page.
+        //
+        // Only one of them can be live at a time because there is one
+        // microphone; `dial` enforces that and points a second call at the
+        // call already running.
+        const channels = new Map()
+        const globalChannel = new VoiceChannel(ctx)
         if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
-          globalThis.__vgChannel = channel
+          globalThis.__vgChannel = globalChannel
+        }
+        /** @returns {VoiceChannel} the channel bound to one conversation. */
+        const channelFor = sessionId => {
+          if (typeof sessionId !== 'string' || sessionId === '') return globalChannel
+          let own = channels.get(sessionId)
+          if (own === undefined) {
+            own = new VoiceChannel(ctx)
+            channels.set(sessionId, own)
+          }
+          return own
+        }
+        /**
+         * The call that is actually running, whichever kind it is.
+         * @returns {VoiceChannel|null} the live channel, or null when idle.
+         */
+        const liveChannel = () => {
+          if (globalChannel.getSnapshot().phase !== 'idle') return globalChannel
+          for (const own of channels.values()) {
+            if (own.getSnapshot().phase !== 'idle') return own
+          }
+          return null
+        }
+        /**
+         * Dial one channel, refusing to steal a microphone that is in use.
+         * @param {VoiceChannel} target - channel to start.
+         * @param {{selfSessionId?: string}} options - forwarded to start().
+         * @returns {Promise<void>} resolves once the attempt settles.
+         */
+        const dial = async (target, options = {}) => {
+          const running = liveChannel()
+          if (running !== null && running !== target) {
+            // Report the refusal where the user is looking instead of silently
+            // doing nothing: a second call cannot share one microphone.
+            target.update({
+              phase: 'error',
+              error: t(
+                '正在另一通通话中，先挂断那一通再拨号',
+                'Another call is in progress; hang it up first',
+              ),
+            })
+            return
+          }
+          await target.start(options)
+        }
+        if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+          globalThis.__vgChannels = channels
+          globalThis.__vgDial = dial
         }
         ctx.effect(() => installStyles(), 'voice-global: styles')
-        ctx.effect(() => attachDock(ctx, channel), 'voice-global: call window')
-        const SidebarEntry = makeSidebarEntry(channel)
+        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), 'voice-global: call window')
+        const SidebarEntry = makeSidebarEntry(globalChannel, { dial })
         // The composer phone button, the place the retired voice-call plugin
         // used to put its call control. `conversation.input.activity` is a
         // single-value slot that the experimental voice-input plugin can also
@@ -4436,7 +4584,10 @@ window.__ModuleLoader__.load({
         // throwaway context so a conflict only costs the button (the sidebar
         // entry and the shortcut stay), and defer it a tick so a mic that
         // registers during its own mount keeps priority.
-        const ComposerEntry = makeComposerEntry(channel)
+        // No fallback channel: a seat without an injected conversation channel
+        // (e.g. rendered before the session scope binds) shows an idle button
+        // rather than mirroring the unrelated global hotline.
+        const ComposerEntry = makeComposerEntry(() => null)
         // The seat only exists once the Conversation has declared it, which
         // happens after this plugin applies (the declaration lives in the
         // `conversation.composer.bar` owner). Retry until it is declared: the
@@ -4451,6 +4602,16 @@ window.__ModuleLoader__.load({
               name: 'conversation.input.activity',
               id: 'voice-global',
               order: 120,
+              // The seat is session-scoped: the renderer calls this factory
+              // once per rendered conversation with that conversation's id, and
+              // it is what makes the call belong here instead of 语音频道.
+              inject: sessionId => {
+                const channel = channelFor(sessionId)
+                return {
+                  channel,
+                  startCall: () => dial(channel, { selfSessionId: sessionId }),
+                }
+              },
             }, ComposerEntry)
             return true
           } catch (error) {

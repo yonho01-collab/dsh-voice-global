@@ -541,7 +541,7 @@ const composerResult = await page.evaluate(async () => {
       toggleSpeakerMute: () => {},
     }
     const reported = []
-    const Entry = plugin.__test__.makeComposerEntry(channel)
+    const Entry = plugin.__test__.makeComposerEntry(() => channel)
     const { card, trailing } = makeRow(label)
     // The host renders the activity seat as a flex-none box; the panel inside
     // still asks for the full row so it reads like the floating call window.
@@ -549,7 +549,7 @@ const composerResult = await page.evaluate(async () => {
     slot.style.cssText = 'min-width:0;flex:1 1 auto;display:flex;flex-direction:column'
     // locked=false mirrors the real composer: the call window is the one place
     // that disables controls, the in-composer panel stays live.
-    render(Entry({ locked: false, onActiveChange: value => reported.push(value) }), slot)
+    render(Entry({ locked: false, onActiveChange: value => reported.push(value), channel, startCall: () => {} }), slot)
     trailing.appendChild(slot)
     const button = slot.querySelector('.vg-entry-btn')
     const panelEl = slot.querySelector('.vg-panel')

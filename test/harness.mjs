@@ -111,7 +111,10 @@ assert(composer !== undefined, 'contributes the composer phone button')
 // A leftover duplicate mount used to pass ctx without the channel and crash
 // the whole client apply in a real browser (the harness has no DOM).
 assert(!/attachDock\(ctx\)(?!,)/.test(source), 'mounts the call window with the shared channel exactly once')
-assert((source.match(/attachDock\(ctx, channel\)/g) ?? []).length === 2, 'one call-window mount is registered per apply')
+// The floating window belongs to the global 语音频道 channel; conversation
+// calls get their own channels and never their own dock.
+assert((source.match(/attachDock\(ctx, globalChannel/g) ?? []).length === 1,
+  'exactly one call-window mount per apply, bound to the global channel')
 for (const entry of registered) {
   let tree
   try { tree = entry.component() } catch (error) { console.error('THREW', entry.name, String(error)) }

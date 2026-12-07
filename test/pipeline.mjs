@@ -375,6 +375,38 @@ function playbackTags(speaker) {
   await channel.stop()
 }
 
+// --------------------------------------------------------------- scenario 1b
+// A conversation call must talk in the Session that dialled it: it borrows that
+// Session instead of creating one, so nothing lands in 语音频道.
+
+{
+  const created = []
+  const retained = []
+  const binding = makeBinding()
+  const context = {
+    sessions: {
+      create: async options => { created.push(options); return 'fresh' },
+      retain: (id, options) => { retained.push({ id, options }); return binding.reference ?? { binding: binding.binding, ready: Promise.resolve(), release() {} } },
+    },
+    remote: {},
+    effect() {},
+    slots: {},
+  }
+  const channel = new VoiceChannel(context)
+  channel.openMicrophone = async () => {
+    channel.stream = { getTracks: () => [{ stop() {} }] }
+    channel.deviceRate = 48000
+  }
+  channel.openPresence = async () => {}
+  channel.resolveVoiceWorkspace = async () => '语音频道'
+  await channel.start({ selfSessionId: 'conversation-42' })
+  await waitFor(() => channel.getSnapshot().sessionId === 'conversation-42', 2000, 'conversation binding')
+  check(created.length === 0, 'conversation call creates no Session', created)
+  check(retained[0]?.id === 'conversation-42', 'conversation call binds the calling Session', retained[0]?.id)
+  check(channel.getSnapshot().sessionId === 'conversation-42', 'conversation call reports that Session to the UI')
+  await channel.stop()
+}
+
 // --------------------------------------------------------------- scenario 2
 // Speculative recognition must remove most of the ASR round trip from the
 // critical path between the end of speech and the prompt.
