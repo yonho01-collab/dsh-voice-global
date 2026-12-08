@@ -51,11 +51,20 @@
 github:yonho01-collab/dsh-voice-global
 ```
 
-也可以用发布包里附带的预构建 tarball（版本号以当前 Release 为准）：
+也可以用发布包里附带的预构建 tarball。这条命令**永远指向最新的 Release**，不用改版本号：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/download/v0.5.0/dsh-voice-global-0.5.0.tgz
+dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/latest/download/dsh-voice-global.tgz
 ```
+
+要固定到某个版本、或者回滚，换成带版本号的形式（`<tag>` 填 Release 页上的标签，如 `v0.9.0`）：
+
+```sh
+dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/download/<tag>/dsh-voice-global-<版本号>.tgz
+```
+
+> 上面 `github:` 那条装的是 `main` 的最新提交，不是发版内容。只想用稳定版就用 tarball。
+> 发版、验证、回滚的完整流程见 [docs/delivery/README.md](docs/delivery/README.md)。
 
 **从本地目录（开发）**
 
@@ -107,7 +116,7 @@ Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文
 2. 手机样式窗口出现在右下，直接说话；停顿约 0.4 秒自动发送
 3. AI 回答时可以直接开口打断；窗口里可以静音麦克风、静音播放，对话区始终展开可滚动
 4. 按住状态条可以拖动换位置（拖动即取消钉定）；点 ⌄ 展开对话、点「−」收起成小胶囊；红色电话挂断
-5. 每通**全局**电话都会在侧栏「语音频道」文件夹里留下一个「12-06 18:21 · 通话摘要」会话，点开可回看上下文；在对话里打的电话不新建会话，内容进那个对话本身
+5. 每通**全局**电话都会在侧栏「语音频道」文件夹里留下一个「语音频道 · 12-06 18:21」会话，点开可回看上下文；在对话里打的电话不新建会话，内容进那个对话本身
 
 窗口位置和收起状态会记住；通话计时从接通开始，挂断后保留在最后一个会话里。
 
@@ -146,7 +155,7 @@ Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文
 浏览器侧只用 Client 模块表里的 React，不额外打包依赖。侧栏入口走 `sidebar.session.action`
 HOC 槽位；通话窗口是 `document.body` 上的 fixed 层（`shell.overlay` 会被会话列盖住）。
 Workspace 通过 `ctx.workspaces` 读取；全局通话走 `ctx.sessions.create({ workspaceId })` 每通新建，会话内通话则用 `ctx.sessions.retain(当前会话)` 直接借用
-新建一个，标题为「语音频道 · MM-DD HH:mm」。
+新建一个，标题为「语音频道 · MM-DD HH:MM」。
 
 语音调用走
 `ctx.remote.voiceSpeech`（`catalog` / `transcribe` / `synthesize`），
