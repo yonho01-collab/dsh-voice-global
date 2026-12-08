@@ -25,9 +25,8 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { VOICE_WORKSPACE_TITLE } from './src/shared/constants.js'
 
-/** Workspace title the Client looks for. */
-const VOICE_WORKSPACE_TITLE = '语音频道'
 
 /**
  * Speech rows this package's patch inserts, with the bare module they load.

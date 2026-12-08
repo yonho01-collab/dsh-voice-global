@@ -1,0 +1,39 @@
+/**
+ * Frozen contract strings of the plugin, in one place.
+ *
+ * C3 storage keys, C5 workspace title, C6 window events and C7 host slot names
+ * are consumed by both halves (Host `index.js` and the Client bundle) and by
+ * tests; keeping the literal in one module is what makes "grep for the string"
+ * meaningful. Changing a value here is a contract change (REWORK-PLAN §3.1).
+ */
+
+/** localStorage keys owned by the plugin (C3). */
+export const STORAGE = {
+  settings: 'dsh.voice-global.settings',
+  window: 'dsh.voice-global.window',
+  debug: 'dsh.voice-global.debug',
+}
+
+/** Workspace that groups the voice conversations (C5). */
+export const VOICE_WORKSPACE_TITLE = '语音频道'
+
+/** Window events the three UI roots use to talk to each other (C6). */
+export const BUS_EVENTS = {
+  settingsChanged: 'voice-global:settings-changed',
+  entryFailed: 'voice-global:entry-failed',
+  showWindow: 'voice-global:show-window',
+  skinChanged: 'voice-global:skin-changed',
+}
+
+/** Host slots this plugin fills (C7). */
+export const SLOTS = {
+  composer: 'conversation.input.activity',
+  sidebar: 'sidebar.session.action',
+  settings: 'settings.section',
+}
+
+/** Client services the bundle declares it needs (C8). */
+export const CLIENT_INJECT = ['slots', 'sessions', 'remote', 'remote.credentials']
+
+/** Prefix for diagnostic labels and remote error messages. */
+export const LOG_TAG = 'voice-global'

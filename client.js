@@ -1,9 +1,68 @@
+// src/shared/constants.js
+var STORAGE = {
+  settings: "dsh.voice-global.settings",
+  window: "dsh.voice-global.window",
+  debug: "dsh.voice-global.debug"
+};
+var VOICE_WORKSPACE_TITLE = "语音频道";
+var BUS_EVENTS = {
+  settingsChanged: "voice-global:settings-changed",
+  entryFailed: "voice-global:entry-failed",
+  showWindow: "voice-global:show-window",
+  skinChanged: "voice-global:skin-changed"
+};
+var SLOTS = {
+  composer: "conversation.input.activity",
+  sidebar: "sidebar.session.action",
+  settings: "settings.section"
+};
+var CLIENT_INJECT = ["slots", "sessions", "remote", "remote.credentials"];
+var LOG_TAG = "voice-global";
+
+// src/bus.js
+function createBus(target = globalThis.window) {
+  return {
+    /**
+     * Dispatch one event. No payload keeps the old plain `Event`, which is
+     * what every current listener expects.
+     * @param {string} name - event name from C6.
+     * @param {unknown} [payload] - optional detail for future listeners.
+     */
+    emit(name, payload) {
+      if (payload === void 0) {
+        target.dispatchEvent(new Event(name));
+        return;
+      }
+      target.dispatchEvent(new CustomEvent(name, { detail: payload }));
+    },
+    /**
+     * Listen for one event.
+     * @param {string} name - event name from C6.
+     * @param {EventListener} listener - handler.
+     * @returns {() => void} unsubscribe.
+     */
+    on(name, listener) {
+      target.addEventListener(name, listener);
+      return () => target.removeEventListener(name, listener);
+    },
+    /**
+     * Remove one listener.
+     * @param {string} name - event name from C6.
+     * @param {EventListener} listener - handler.
+     */
+    off(name, listener) {
+      target.removeEventListener(name, listener);
+    }
+  };
+}
+
 // src/index.js
 window.__ModuleLoader__.load({
   id: "dsh-voice-global",
   factory(require) {
     const React = require("react");
     const h = React.createElement;
+    const bus = createBus();
     const speechHolder = { service: null };
     function remoteService(ctx, name) {
       try {
@@ -16,12 +75,9 @@ window.__ModuleLoader__.load({
       }
     }
     const personalHolder = { service: null };
-    const VOICE_WORKSPACE_TITLE = "语音频道";
-    const WINDOW_KEY = "dsh.voice-global.window";
-    const SETTINGS_KEY = "dsh.voice-global.settings";
     const DEFAULT_SETTINGS = {
       hotkey: "Alt+V",
-      sessionTitle: "语音频道",
+      sessionTitle: VOICE_WORKSPACE_TITLE,
       // The composer phone button, the entry the retired `voice-call` plugin
       // used to own: one handler in every conversation, and it starts this
       // channel instead of that plugin's per-session call.
@@ -69,7 +125,7 @@ window.__ModuleLoader__.load({
     };
     function loadSettings() {
       try {
-        const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+        const stored = JSON.parse(localStorage.getItem(STORAGE.settings) ?? "{}");
         const settings = { ...DEFAULT_SETTINGS, ...stored && typeof stored === "object" ? stored : {} };
         if (stored?.spokenCapVersion !== 2 && settings.maxSpokenSentences === 2) {
           settings.maxSpokenSentences = 0;
@@ -82,7 +138,7 @@ window.__ModuleLoader__.load({
     function saveSettings(patch) {
       const next = { ...loadSettings(), ...patch };
       if ("maxSpokenSentences" in patch) next.spokenCapVersion = 2;
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      localStorage.setItem(STORAGE.settings, JSON.stringify(next));
       return next;
     }
     function matchesHotkey(event, spec) {
@@ -203,7 +259,7 @@ window.__ModuleLoader__.load({
     }
     function unwrap(value) {
       if (value && typeof value === "object" && "ok" in value) {
-        if (!value.ok) throw new Error(`voice-global: ${String(value.error?.code ?? "remote failure")}`);
+        if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? "remote failure")}`);
         return value.value;
       }
       return value;
@@ -1098,7 +1154,7 @@ window.__ModuleLoader__.load({
        * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
        */
       sessionTitleForNow(summary = "") {
-        const base = this.settings?.sessionTitle || t("语音频道", "Voice channel");
+        const base = this.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, "Voice channel");
         const topic = String(summary || this.titleSummary || base).replace(/\s+/g, " ").trim();
         return `${this.titleStamp()} · ${topic}`;
       }
@@ -2520,7 +2576,7 @@ window.__ModuleLoader__.load({
 /* 通话中：宿主的 row 带 container-type:inline-size，座位又长在 display:contents
    的 anchor 里，父链宽度不可靠。面板因此绝对定位到输入卡片上，横向铺满，
    视觉与全局通话条同构；卡片本身由宿主撑高，不会遮住上面的内容。 */
-[data-slot="conversation.input.activity"]:has(.vg-panel) {
+[data-slot="${SLOTS.composer}"]:has(.vg-panel) {
   position: static !important;
 }
 /* 面板自己带一套变量：浮条的 --vg-* 定义在 .vg-call 作用域里，面板不在
@@ -2707,7 +2763,7 @@ ${SETTINGS_CSS}`;
                 if (!active) {
                   if (typeof gate.dial === "function") void gate.dial(channel, {});
                   else void channel.start();
-                } else window.dispatchEvent(new Event("voice-global:show-window"));
+                } else bus.emit(BUS_EVENTS.showWindow);
               }
             },
             h(SidebarPhoneIcon),
@@ -2907,10 +2963,10 @@ ${SETTINGS_CSS}`;
           setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT);
           const unsubscribe = channel.subscribe(() => setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT));
           const onSettings = () => setSnapshot({ ...channel?.getSnapshot() ?? IDLE_SNAPSHOT });
-          window.addEventListener("voice-global:settings-changed", onSettings);
+          const offSettings = bus.on(BUS_EVENTS.settingsChanged, onSettings);
           return () => {
             unsubscribe();
-            window.removeEventListener("voice-global:settings-changed", onSettings);
+            offSettings();
           };
         }, [channel]);
         const phase = snapshot.phase;
@@ -3320,11 +3376,11 @@ ${SETTINGS_CSS}`;
         fallbackEnabled = true;
         update();
       };
-      window.addEventListener("voice-global:entry-failed", onEntryFailed);
+      const offEntryFailed = bus.on(BUS_EVENTS.entryFailed, onEntryFailed);
       document.body.appendChild(layer);
       const readWindowState = () => {
         try {
-          const raw = JSON.parse(localStorage.getItem(WINDOW_KEY) ?? "{}");
+          const raw = JSON.parse(localStorage.getItem(STORAGE.window) ?? "{}");
           return raw !== null && typeof raw === "object" ? raw : {};
         } catch {
           return {};
@@ -3332,7 +3388,7 @@ ${SETTINGS_CSS}`;
       };
       const writeWindowState = (patch) => {
         try {
-          localStorage.setItem(WINDOW_KEY, JSON.stringify({ ...readWindowState(), ...patch }));
+          localStorage.setItem(STORAGE.window, JSON.stringify({ ...readWindowState(), ...patch }));
         } catch {
         }
       };
@@ -3585,8 +3641,8 @@ ${SETTINGS_CSS}`;
       const onSkinChanged = () => {
         applySkin();
       };
-      window.addEventListener("voice-global:show-window", onShowWindow);
-      window.addEventListener("voice-global:skin-changed", onSkinChanged);
+      const offShowWindow = bus.on(BUS_EVENTS.showWindow, onShowWindow);
+      const offSkinChanged = bus.on(BUS_EVENTS.skinChanged, onSkinChanged);
       window.addEventListener("resize", onResize);
       const themeObserver = typeof MutationObserver === "function" ? new MutationObserver(() => {
         applySkin();
@@ -3613,9 +3669,9 @@ ${SETTINGS_CSS}`;
         unsubscribe();
         window.removeEventListener("keydown", onKey);
         window.removeEventListener("resize", onResize);
-        window.removeEventListener("voice-global:show-window", onShowWindow);
-        window.removeEventListener("voice-global:skin-changed", onSkinChanged);
-        window.removeEventListener("voice-global:entry-failed", onEntryFailed);
+        offShowWindow();
+        offSkinChanged();
+        offEntryFailed();
         themeObserver?.disconnect();
         themeQuery?.removeEventListener?.("change", onThemeQuery);
         seatObserver?.disconnect();
@@ -3849,8 +3905,8 @@ ${SETTINGS_CSS}`;
         const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
         const save = () => {
           setDraft(saveSettings(draft));
-          window.dispatchEvent(new Event("voice-global:skin-changed"));
-          window.dispatchEvent(new Event("voice-global:settings-changed"));
+          bus.emit(BUS_EVENTS.skinChanged);
+          bus.emit(BUS_EVENTS.settingsChanged);
           setNote(t("已保存", "Saved"));
           setTimeout(() => setNote(""), 1600);
         };
@@ -3907,7 +3963,7 @@ ${SETTINGS_CSS}`;
           h(
             "div",
             { className: "vg-set-head" },
-            h("h3", { className: "vg-set-title" }, t("语音频道", "Voice channel")),
+            h("h3", { className: "vg-set-title" }, t(VOICE_WORKSPACE_TITLE, "Voice channel")),
             h(
               "span",
               { className: "vg-set-badge", "data-state": badge.bad ? "bad" : "ok" },
@@ -4137,7 +4193,7 @@ ${SETTINGS_CSS}`;
               type: "button",
               className: "vg-set-btn",
               onClick: () => {
-                localStorage.removeItem(SETTINGS_KEY);
+                localStorage.removeItem(STORAGE.settings);
                 setDraft({ ...DEFAULT_SETTINGS });
                 setNote(t("已恢复默认，点保存生效", "Defaults restored — save to apply"));
               }
@@ -4183,7 +4239,7 @@ ${SETTINGS_CSS}`;
       autoMuted: false
     });
     function trace(message) {
-      if (globalThis.localStorage?.getItem("dsh.voice-global.debug") !== "1") return;
+      if (globalThis.localStorage?.getItem(STORAGE.debug) !== "1") return;
       globalThis.__vgTrace = globalThis.__vgTrace ?? [];
       globalThis.__vgTrace.push(message);
       console.info(`[voice-global] ${message}`);
@@ -4197,7 +4253,7 @@ ${SETTINGS_CSS}`;
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ["slots", "sessions", "remote", "remote.credentials"],
+      inject: [...CLIENT_INJECT],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
@@ -4206,7 +4262,7 @@ ${SETTINGS_CSS}`;
         trace("apply:start");
         const channels = /* @__PURE__ */ new Map();
         const globalChannel = new VoiceChannel(ctx);
-        if (globalThis.localStorage?.getItem("dsh.voice-global.debug") === "1") {
+        if (globalThis.localStorage?.getItem(STORAGE.debug) === "1") {
           globalThis.__vgChannel = globalChannel;
         }
         const channelFor = (sessionId) => {
@@ -4239,12 +4295,12 @@ ${SETTINGS_CSS}`;
           }
           await target.start(options);
         };
-        if (globalThis.localStorage?.getItem("dsh.voice-global.debug") === "1") {
+        if (globalThis.localStorage?.getItem(STORAGE.debug) === "1") {
           globalThis.__vgChannels = channels;
           globalThis.__vgDial = dial;
         }
-        ctx.effect(() => installStyles(), "voice-global: styles");
-        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), "voice-global: call window");
+        ctx.effect(() => installStyles(), `${LOG_TAG}: styles`);
+        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), `${LOG_TAG}: call window`);
         const SidebarEntry = makeSidebarEntry(globalChannel, { dial });
         const ComposerEntry = makeComposerEntry(() => null);
         let composerDispose = null;
@@ -4253,7 +4309,7 @@ ${SETTINGS_CSS}`;
           if (composerDispose !== null) return true;
           try {
             composerDispose = ctx.slots.register({
-              name: "conversation.input.activity",
+              name: SLOTS.composer,
               id: "voice-global",
               order: 120,
               // The seat is session-scoped: the renderer calls this factory
@@ -4279,7 +4335,7 @@ ${SETTINGS_CSS}`;
           }
         };
         ctx.effect(() => {
-          const stop = ctx.slots.inject("conversation.input.activity", () => {
+          const stop = ctx.slots.inject(SLOTS.composer, () => {
             if (mountComposerEntry()) return () => {
             };
             return () => {
@@ -4300,24 +4356,24 @@ ${SETTINGS_CSS}`;
             }
             composerDispose = null;
           };
-        }, "voice-global: composer entry");
+        }, `${LOG_TAG}: composer entry`);
         mountComposerEntry();
         let sidebarRegistered = false;
         const entryTimer = setTimeout(() => {
           if (sidebarRegistered) return;
           trace("sidebar:missing");
-          window.dispatchEvent(new Event("voice-global:entry-failed"));
+          bus.emit(BUS_EVENTS.entryFailed);
         }, 2500);
         const reportEntryFailure = (error) => {
           clearTimeout(entryTimer);
           trace(`sidebar:failed ${String(error?.message ?? error).slice(0, 80)}`);
-          window.dispatchEvent(new Event("voice-global:entry-failed"));
+          bus.emit(BUS_EVENTS.entryFailed);
         };
         try {
-          ctx.slots.inject("sidebar.session.action", () => {
+          ctx.slots.inject(SLOTS.sidebar, () => {
             try {
               const dispose = ctx.slots.register({
-                name: "sidebar.session.action",
+                name: SLOTS.sidebar,
                 id: "voice-global",
                 order: 120
               }, SidebarEntry);
@@ -4351,8 +4407,8 @@ ${SETTINGS_CSS}`;
           }
         }
         const SettingsPage = makeSettingsPage(ctx);
-        ctx.slots.inject("settings.section", () => ctx.slots.register({
-          name: "settings.section",
+        ctx.slots.inject(SLOTS.settings, () => ctx.slots.register({
+          name: SLOTS.settings,
           id: "voice-global",
           order: 30,
           label: () => "dsh-voice-global"

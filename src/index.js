@@ -6,11 +6,16 @@
  * is working in. Speech recognition and synthesis come from the speech plugin
  * that is already mounted in the profile (`ctx.remote.voiceSpeech`).
  */
+import { BUS_EVENTS as BUS, CLIENT_INJECT, LOG_TAG, SLOTS, STORAGE, VOICE_WORKSPACE_TITLE } from './shared/constants.js'
+import { createBus } from './bus.js'
+
 window.__ModuleLoader__.load({
   id: 'dsh-voice-global',
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    /** Typed wrapper over the four C6 window events. */
+    const bus = createBus()
 
     /** Speech namespace handed over by the optional inject stage; null until it lands. */
     const speechHolder = { service: null }
@@ -43,12 +48,6 @@ window.__ModuleLoader__.load({
      */
     const personalHolder = { service: null }
 
-    /** Workspace that groups the voice conversations in the sidebar. */
-    const VOICE_WORKSPACE_TITLE = '语音频道'
-    /** Window position/minimized state, remembered between page loads. */
-    const WINDOW_KEY = 'dsh.voice-global.window'
-    /** Where the call preferences are remembered between page loads. */
-    const SETTINGS_KEY = 'dsh.voice-global.settings'
     /**
      * Call preferences owned by this plugin. Defaults mirror the speech plugin's
      * shipped values, so an untouched install behaves exactly like the profile
@@ -56,7 +55,7 @@ window.__ModuleLoader__.load({
      */
     const DEFAULT_SETTINGS = {
       hotkey: 'Alt+V',
-      sessionTitle: '语音频道',
+      sessionTitle: VOICE_WORKSPACE_TITLE,
       // The composer phone button, the entry the retired `voice-call` plugin
       // used to own: one handler in every conversation, and it starts this
       // channel instead of that plugin's per-session call.
@@ -109,7 +108,7 @@ window.__ModuleLoader__.load({
      */
     function loadSettings() {
       try {
-        const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')
+        const stored = JSON.parse(localStorage.getItem(STORAGE.settings) ?? '{}')
         const settings = { ...DEFAULT_SETTINGS, ...(stored && typeof stored === 'object' ? stored : {}) }
         // Older builds shipped a default cap of 2 sentences and persisted it on
         // first read. Treat that legacy value as "no cap" so existing users do
@@ -132,7 +131,7 @@ window.__ModuleLoader__.load({
       const next = { ...loadSettings(), ...patch }
       // Mark the spoken cap as user-chosen so the legacy migration leaves it be.
       if ('maxSpokenSentences' in patch) next.spokenCapVersion = 2
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next))
+      localStorage.setItem(STORAGE.settings, JSON.stringify(next))
       return next
     }
 
@@ -349,7 +348,7 @@ window.__ModuleLoader__.load({
      */
     function unwrap(value) {
       if (value && typeof value === 'object' && 'ok' in value) {
-        if (!value.ok) throw new Error(`voice-global: ${String(value.error?.code ?? 'remote failure')}`)
+        if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? 'remote failure')}`)
         return value.value
       }
       return value
@@ -1359,7 +1358,7 @@ window.__ModuleLoader__.load({
        * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
        */
       sessionTitleForNow(summary = '') {
-        const base = this.settings?.sessionTitle || t('语音频道', 'Voice channel')
+        const base = this.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, 'Voice channel')
         const topic = String(summary || this.titleSummary || base).replace(/\s+/g, ' ').trim()
         return `${this.titleStamp()} · ${topic}`
       }
@@ -2951,7 +2950,7 @@ window.__ModuleLoader__.load({
 /* 通话中：宿主的 row 带 container-type:inline-size，座位又长在 display:contents
    的 anchor 里，父链宽度不可靠。面板因此绝对定位到输入卡片上，横向铺满，
    视觉与全局通话条同构；卡片本身由宿主撑高，不会遮住上面的内容。 */
-[data-slot="conversation.input.activity"]:has(.vg-panel) {
+[data-slot="${SLOTS.composer}"]:has(.vg-panel) {
   position: static !important;
 }
 /* 面板自己带一套变量：浮条的 --vg-* 定义在 .vg-call 作用域里，面板不在
@@ -3149,7 +3148,7 @@ window.__ModuleLoader__.load({
                 if (typeof gate.dial === 'function') void gate.dial(channel, {})
                 else void channel.start()
               }
-              else window.dispatchEvent(new Event('voice-global:show-window'))
+              else bus.emit(BUS.showWindow)
             },
           },
           h(SidebarPhoneIcon),
@@ -3429,10 +3428,10 @@ window.__ModuleLoader__.load({
           const unsubscribe = channel.subscribe(() => setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT))
           // The switch lives in the settings page; a save repaints the row.
           const onSettings = () => setSnapshot({ ...(channel?.getSnapshot() ?? IDLE_SNAPSHOT) })
-          window.addEventListener('voice-global:settings-changed', onSettings)
+          const offSettings = bus.on(BUS.settingsChanged, onSettings)
           return () => {
             unsubscribe()
-            window.removeEventListener('voice-global:settings-changed', onSettings)
+            offSettings()
           }
         }, [channel])
         const phase = snapshot.phase
@@ -3855,7 +3854,7 @@ window.__ModuleLoader__.load({
         fallbackEnabled = true
         update()
       }
-      window.addEventListener('voice-global:entry-failed', onEntryFailed)
+      const offEntryFailed = bus.on(BUS.entryFailed, onEntryFailed)
 
       document.body.appendChild(layer)
 
@@ -3863,7 +3862,7 @@ window.__ModuleLoader__.load({
       /** Read the remembered window geometry. */
       const readWindowState = () => {
         try {
-          const raw = JSON.parse(localStorage.getItem(WINDOW_KEY) ?? '{}')
+          const raw = JSON.parse(localStorage.getItem(STORAGE.window) ?? '{}')
           return raw !== null && typeof raw === 'object' ? raw : {}
         } catch {
           return {}
@@ -3871,7 +3870,7 @@ window.__ModuleLoader__.load({
       }
       /** Persist a partial window geometry patch. */
       const writeWindowState = patch => {
-        try { localStorage.setItem(WINDOW_KEY, JSON.stringify({ ...readWindowState(), ...patch })) } catch { /* storage is optional */ }
+        try { localStorage.setItem(STORAGE.window, JSON.stringify({ ...readWindowState(), ...patch })) } catch { /* storage is optional */ }
       }
       const stored = readWindowState()
 
@@ -4234,8 +4233,8 @@ window.__ModuleLoader__.load({
       }
       const onResize = () => { applyPosition() }
       const onSkinChanged = () => { applySkin() }
-      window.addEventListener('voice-global:show-window', onShowWindow)
-      window.addEventListener('voice-global:skin-changed', onSkinChanged)
+      const offShowWindow = bus.on(BUS.showWindow, onShowWindow)
+      const offSkinChanged = bus.on(BUS.skinChanged, onSkinChanged)
       window.addEventListener('resize', onResize)
 
       // Follow the host theme live: a skin set to `auto` should track DSH itself.
@@ -4271,9 +4270,9 @@ window.__ModuleLoader__.load({
         unsubscribe()
         window.removeEventListener('keydown', onKey)
         window.removeEventListener('resize', onResize)
-        window.removeEventListener('voice-global:show-window', onShowWindow)
-        window.removeEventListener('voice-global:skin-changed', onSkinChanged)
-        window.removeEventListener('voice-global:entry-failed', onEntryFailed)
+        offShowWindow()
+        offSkinChanged()
+        offEntryFailed()
         themeObserver?.disconnect()
         themeQuery?.removeEventListener?.('change', onThemeQuery)
         seatObserver?.disconnect()
@@ -4509,9 +4508,9 @@ window.__ModuleLoader__.load({
         const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
         const save = () => {
           setDraft(saveSettings(draft))
-          window.dispatchEvent(new Event('voice-global:skin-changed'))
+          bus.emit(BUS.skinChanged)
           // The composer phone button reads its own switch; tell it to repaint.
-          window.dispatchEvent(new Event('voice-global:settings-changed'))
+          bus.emit(BUS.settingsChanged)
           setNote(t('已保存', 'Saved'))
           setTimeout(() => setNote(''), 1600)
         }
@@ -4570,7 +4569,7 @@ window.__ModuleLoader__.load({
 
         return h('div', { className: 'vg-set' },
           h('div', { className: 'vg-set-head' },
-            h('h3', { className: 'vg-set-title' }, t('语音频道', 'Voice channel')),
+            h('h3', { className: 'vg-set-title' }, t(VOICE_WORKSPACE_TITLE, 'Voice channel')),
             h('span', { className: 'vg-set-badge', 'data-state': badge.bad ? 'bad' : 'ok' },
               h('i'), badge.text),
           ),
@@ -4681,7 +4680,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'vg-set-btn',
               onClick: () => {
-                localStorage.removeItem(SETTINGS_KEY)
+                localStorage.removeItem(STORAGE.settings)
                 setDraft({ ...DEFAULT_SETTINGS })
                 setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
               },
@@ -4726,7 +4725,7 @@ window.__ModuleLoader__.load({
     })
 
     function trace(message) {
-      if (globalThis.localStorage?.getItem('dsh.voice-global.debug') !== '1') return
+      if (globalThis.localStorage?.getItem(STORAGE.debug) !== '1') return
       globalThis.__vgTrace = globalThis.__vgTrace ?? []
       globalThis.__vgTrace.push(message)
       console.info(`[voice-global] ${message}`)
@@ -4741,7 +4740,7 @@ window.__ModuleLoader__.load({
        * package at the profile root, which is why voice-call's nested copy had
        * to be hoisted.
        */
-      inject: ['slots', 'sessions', 'remote', 'remote.credentials'],
+      inject: [...CLIENT_INJECT],
       /**
        * Register the dock and the settings section.
        * @param {any} ctx - client plugin context with every declared service.
@@ -4763,7 +4762,7 @@ window.__ModuleLoader__.load({
         // call already running.
         const channels = new Map()
         const globalChannel = new VoiceChannel(ctx)
-        if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+        if (globalThis.localStorage?.getItem(STORAGE.debug) === '1') {
           globalThis.__vgChannel = globalChannel
         }
         /** @returns {VoiceChannel} the channel bound to one conversation. */
@@ -4809,12 +4808,12 @@ window.__ModuleLoader__.load({
           }
           await target.start(options)
         }
-        if (globalThis.localStorage?.getItem('dsh.voice-global.debug') === '1') {
+        if (globalThis.localStorage?.getItem(STORAGE.debug) === '1') {
           globalThis.__vgChannels = channels
           globalThis.__vgDial = dial
         }
-        ctx.effect(() => installStyles(), 'voice-global: styles')
-        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), 'voice-global: call window')
+        ctx.effect(() => installStyles(), `${LOG_TAG}: styles`)
+        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), `${LOG_TAG}: call window`)
         const SidebarEntry = makeSidebarEntry(globalChannel, { dial })
         // The composer phone button, the place the retired voice-call plugin
         // used to put its call control. `conversation.input.activity` is a
@@ -4838,7 +4837,7 @@ window.__ModuleLoader__.load({
           if (composerDispose !== null) return true
           try {
             composerDispose = ctx.slots.register({
-              name: 'conversation.input.activity',
+              name: SLOTS.composer,
               id: 'voice-global',
               order: 120,
               // The seat is session-scoped: the renderer calls this factory
@@ -4868,7 +4867,7 @@ window.__ModuleLoader__.load({
         // Retry on the slot declaration, plus a bounded timer as a fallback for
         // registries that publish no declaration signal this context can see.
         ctx.effect(() => {
-          const stop = ctx.slots.inject('conversation.input.activity', () => {
+          const stop = ctx.slots.inject(SLOTS.composer, () => {
             if (mountComposerEntry()) return () => {}
             return () => {}
           })
@@ -4881,24 +4880,24 @@ window.__ModuleLoader__.load({
             try { composerDispose?.() } catch { /* already disposed */ }
             composerDispose = null
           }
-        }, 'voice-global: composer entry')
+        }, `${LOG_TAG}: composer entry`)
         mountComposerEntry()
         let sidebarRegistered = false
         const entryTimer = setTimeout(() => {
           if (sidebarRegistered) return
           trace('sidebar:missing')
-          window.dispatchEvent(new Event('voice-global:entry-failed'))
+          bus.emit(BUS.entryFailed)
         }, 2500)
         const reportEntryFailure = error => {
           clearTimeout(entryTimer)
           trace(`sidebar:failed ${String(error?.message ?? error).slice(0, 80)}`)
-          window.dispatchEvent(new Event('voice-global:entry-failed'))
+          bus.emit(BUS.entryFailed)
         }
         try {
-          ctx.slots.inject('sidebar.session.action', () => {
+          ctx.slots.inject(SLOTS.sidebar, () => {
             try {
               const dispose = ctx.slots.register({
-                name: 'sidebar.session.action',
+                name: SLOTS.sidebar,
                 id: 'voice-global',
                 order: 120,
               }, SidebarEntry)
@@ -4932,8 +4931,8 @@ window.__ModuleLoader__.load({
           }
         }
         const SettingsPage = makeSettingsPage(ctx)
-        ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
+        ctx.slots.inject(SLOTS.settings, () => ctx.slots.register({
+          name: SLOTS.settings,
           id: 'voice-global',
           order: 30,
           label: () => 'dsh-voice-global',
