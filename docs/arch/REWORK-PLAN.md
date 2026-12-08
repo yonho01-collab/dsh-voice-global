@@ -1,0 +1,142 @@
+# 返工方案 · dsh-voice-global
+
+配套评审：`docs/arch/ARCH-REVIEW-0.9.0.md`（编号 M1-M3 / S1-S10 在本文被引用）
+
+## 1. 目标与边界
+
+**目标**：让这个仓库能被多人同时改而不打架，让 `VoiceChannel` 能被读懂。功能一行不加。
+
+**不做**：不改任何用户可感知行为；不动对外契约（见 §3）；不重写 UI；不优化延迟（延迟是另一条线，见 `docs/ROUTE-REVIEW.md`）。
+
+**验收总纲**：`npm test` 的三个测试文件在重构期间**一行都不许改**，且必须一直全过。它们加载的是真实 `client.js`（`test/pipeline.mjs:20`），是这次返工唯一的护栏。
+
+## 2. 技术选型
+
+- **构建**：esbuild，单条命令产出 `client.js`。理由：产物形态已被 DSH loader 定死（一个文件 + `window.__ModuleLoader__.load`），esbuild 无需配置且 10ms 级，不为构建引入第二个工具链。
+- **语言**：保持 JS + JSDoc，不上 TypeScript。理由：现有代码已写满 JSDoc；引入 TS 会让这次返工从「拆文件」变成「迁语言」，两件事必须分开做。
+- **校验**：eslint（只开 `no-unused-vars` / `no-undef` / `no-dupe-class-members` 三类真会出错的规则）+ `node --check`。不引入格式化争议。
+
+## 3. 契约（先定死，再开工）
+
+### 3.1 对外冻结契约 —— 改任何一条都必须先发通知
+
+| # | 项 | 当前值 | 为什么不能动 |
+| --- | --- | --- | --- |
+| C1 | `package.json` → `dsh.client.inject` | `['@deepseek-ai/dsh-client-ui-layout', '@deepseek-ai/dsh-api-remotes', '@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-api-workspace-controller']` | 少一个客户端就不激活 |
+| C2 | `cordis.patch.yml` 四条 row id | `voice-speech-doubao` / `personal-agent` / `client-ui-voice-conversation` / `voice-global` | id 与 `voice-call` 对齐，改了就变成同一份语音服务挂两遍 |
+| C3 | localStorage key | `dsh.voice-global.settings` / `.window` / `.debug` | 改了用户偏好全丢 |
+| C4 | `DEFAULT_SETTINGS` 字段名 | 25 个字段 + `spokenCapVersion`（见 §4） | 改名 = 用户已存设置静默失效 |
+| C5 | Workspace 标题 | `语音频道` | 改了老会话不在同一目录，历史割裂 |
+| C6 | 4 个 window 事件名 | `voice-global:settings-changed` / `:entry-failed` / `:show-window` / `:skin-changed` | 三个 UI 根靠它联动，改名后是静默失效不是报错 |
+| C7 | 3 个槽位名 | `conversation.input.activity` / `sidebar.session.action` / `settings.section` | 宿主侧契约 |
+| C8 | 客户端 `inject` 声明 | `['slots', 'sessions', 'remote', 'remote.credentials']` | 少了拿不到服务 |
+
+### 3.2 内部模块契约 —— 返工要产出的边界
+
+产物仍是单文件 `client.js`（构建后）。源码目录：
+
+```
+src/
+  index.js              # 入口：__ModuleLoader__.load 包装、apply、inject 声明
+  shared/
+    constants.js        # C3/C5/C6/C7 全部常量，唯一来源（宿主 index.js 从这里 re-export）
+    settings.js         # DEFAULT_SETTINGS、loadSettings、saveSettings、迁移逻辑
+  audio/
+    context.js          # sharedAudioContext、resample、wavOf、wavOfFrames、loudness
+    capture.js          # openMicrophone：麦克风 → onFrame 回调
+    endpoint.js         # ★ 纯函数断点检测（见下）
+    speaker.js          # Speaker 播放队列（现有 461-568 原样搬出）
+  speech/
+    asr.js              # recognize + 投机识别（maybeSpeculate/dropSpeculation）
+    tts.js              # 分句、合成任务队列、pump/playJobs
+  text/sentences.js     # splitSentences / speakable / speakableSentence
+  session/
+    generation.js       # ★ 代际守卫（见下）
+    lifecycle.js        # openSession / attachSession / 改名 / workspace 解析
+  state/channel.js      # VoiceChannel：只剩状态 + 对外 API，不含音频/网络细节
+  ui/
+    styles.js           # 约 430 行 CSS 字符串
+    dock.js             # attachDock
+    composer.js         # makeComposerEntry
+    sidebar.js          # makeSidebarEntry
+    settings/           # makeSettingsPage / makeServiceSettingsPage
+  bus.js                # ★ 类型化事件总线（见下）
+scripts/build.mjs
+```
+
+**★ 三个新模块的接口必须先落，开发按签名写：**
+
+```js
+// src/audio/endpoint.js —— 纯函数，不碰 DOM/AudioContext，可单测
+export function createEndpointDetector(options)
+// options: { silenceMs, minSpeechMs, maxUtteranceMs, calibrationMs,
+//            onsetRatio, releaseRatio, bargeInRatio, noiseAlpha }
+// 返回 { push({ level, nowMs }) -> { event, voicedMs, silentMs, level },
+//        reset(nowMs), get noiseFloor() }
+// event ∈ 'none' | 'onset' | 'release' | 'endpoint' | 'barge-in' | 'max-length'
+// 现 onFrame()（client.js:1626-1722）里的 6 个阈值判断全部搬进来，
+// 外面只负责「收到 event 后做什么」。
+
+// src/session/generation.js —— 取代 19 行手写代际判断
+export function createGeneration()
+// 返回 { next() -> token, current, token.isStale() }
+// 用法：const token = gen.next(); ... await x; if (token.isStale()) return;
+
+// src/bus.js —— 取代散落的 window.addEventListener
+export const BUS = { settingsChanged: 'voice-global:settings-changed', /* …C6 四条 */ }
+export function createBus(target = window)
+// 返回 { emit(name, payload), on(name, listener) -> dispose }
+// 事件名必须是 C6 里的字符串，一个都不许改。
+```
+
+## 4. 数据模型
+
+唯一持久化数据在 `localStorage['dsh.voice-global.settings']`，一个平铺对象，25 个字段：
+
+| 分组 | 字段 | 类型 | 默认 |
+| --- | --- | --- | --- |
+| 入口 | `hotkey` / `composerEntry` / `sessionTitle` / `agentPreset` | string / bool / string / string | `Alt+V` / `true` / `语音频道` / `''` |
+| 断句 | `silenceMs` / `threshold` / `minSpeechMs` / `maxUtteranceMs` / `maxChars` | number ×5 | `400` / `0.012` / `200` / `14000` / `600` |
+| 提速 | `firstChunkChars` / `prefillSilenceMs` / `fillerDelayMs` | number ×3 | `10` / `250` / `2800` |
+| 播报 | `maxSpokenSentences` / `speaker` / `speechRate` / `pitch` / `style` / `volume` | number / string / number / number / string / number | `0` / `''` / `0` / `0` / `natural` / `1` |
+| 设备与外观 | `inputDevice` / `skin` / `autoMuteWhileThinking` | string / string / bool | `''` / `auto` / `true` |
+| 版本位 | `spokenCapVersion` | number | 缺省 |
+
+- 迁移规则（`client.js:105-109` 附近）：`spokenCapVersion !== 2 && maxSpokenSentences === 2` → 视为 `0`；用户手动改过该项后写 `spokenCapVersion = 2`，此后不再迁移。**这条规则原样保留**，返工不许顺手「简化」掉。
+- 窗口位置 `localStorage['dsh.voice-global.window']`：`{ x, y, minimized }`。
+- 无服务端数据，无数据库。
+
+## 5. 任务拆分（每个一个人能独立做完）
+
+| # | 任务 | 依赖 | 改动面 | 验收 |
+| --- | --- | --- | --- | --- |
+| **T1** | 加构建：`scripts/build.mjs`（esbuild 打 `src/index.js` → `client.js`）+ `npm run build` + `package-lock.json` + `.github/workflows/ci.yml`（install → build → 断言产物与提交一致 → `npm test`） | — | 新增 | `npm run build` 后 `git diff --exit-code client.js` 为空 |
+| **T2** | 把 `vendor/` 的手改还原成可复现 patch：重新生成 `patches/`（对 `vendor/dsh-client-ui-voice-conversation/lib/client.js` 的 `void VoiceConversation` 处），写清 base 版本 0.3.10；`THIRD_PARTY_NOTICES.md` 改成符合事实的表述；删掉带绝对路径的旧 patch | — | `patches/`、`THIRD_PARTY_NOTICES.md` | 干净 clone + `npm ci` + `npm run build` 得到与当前 vendor 一致的文件 |
+| **T3** | `shared/constants.js` + `bus.js`：C3/C5/C6/C7 收敛成常量；`src/index.js` 的 `inject` 与 `index.js`（宿主）共用 `VOICE_WORKSPACE_TITLE` | T1 | 小 | 全文 grep 不到裸字符串 `'语音频道'` 与 `'voice-global:` |
+| **T4** | `audio/endpoint.js`：把 `onFrame`（`client.js:1626-1722`）的阈值决策抽成纯函数 + 新增 `test/endpoint.mjs`（覆盖安静房/吵闹房/回声/超长） | T1 | 中 | 新测试全过，且 pipeline.mjs 的断点相关断言一行不改仍全过 |
+| **T5** | `audio/speaker.js` + `speech/tts.js`：Speaker 类原样搬出；合成队列（`speak`/`wakeJob`/`nextChunk`/`pumpSpeech`/`startJob`/`playJobs`）搬出 | T1 | 中 | pipeline.mjs 的「10~23 段音频入队」「打断后不再播」断言全过 |
+| **T6** | `session/generation.js` + `session/lifecycle.js`：19 行代际判断换 `token.isStale()`；会话开/挂/改名搬出 | T3 | 中 | 「挂断后仍在说」类断言全过；grep 不到 `callGeneration` |
+| **T7** | `state/channel.js` 瘦身：`VoiceChannel` 只留状态 + 对外 API（`start/stop/subscribe/getSnapshot/setMicMuted/setSpeakerMuted/setVolume/toggleMicMute`），所有采集/网络/播放细节改为调用上面几个模块 | T4,T5,T6 | 大 | `VoiceChannel` ≤ 800 行；pipeline.mjs 全过 |
+| **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`，`attachDock`/`makeComposerEntry`/`makeSidebarEntry`/两个设置页各自成文件 | T3 | 大 | `npm run test:ui` 全过；`client.js:2659-3085` 区间的 CSS 不再出现在源码里 |
+| **T9** | 状态单源：删 `this.state.recording` 与 `this.recording` 中的一份，统一从 snapshot 派生；删重复的 `this.interrupted = false`（`606`/`626`） | T7 | 小 | 定时器/静音相关断言全过 |
+| **T10** | 文档对齐：修 `README.md:191` 不存在的 `dsh.voice-global.session`；统一窗口尺寸口径；`docs/ROUTE-REVIEW.md` 的行号改成符号名 | — | 小 | 按 README 步骤不会走到死路 |
+
+**关键路径**：T1 → T3 → T6 → T7。T2、T10 全程可并行；T4/T5/T8 在 T1 之后可并行。
+
+**建议排期**：T1+T2+T10（第一批，一天）→ T3+T4+T5+T8（第二批）→ T6 → T7 → T9。
+
+## 6. 施工纪律
+
+1. **一个任务一个分支一个 PR**，分支名 `rework/T{编号}-{简述}`，从 `main` 切，合并前必须 rebase。
+2. **测试文件在 T1-T9 期间冻结**：`test/harness.mjs`、`test/pipeline.mjs`、`test/host.mjs` 只允许新增（`test/endpoint.mjs`），不允许修改断言。任何「为了让测试过而改测试」的 PR 直接打回。
+3. **每批提交必须说明「行为未变」的证据**：`npm test` 输出 + （UI 相关）`npm run test:ui` 输出。
+4. **T4 之后**，断点阈值的任何调整都必须先改 `test/endpoint.mjs` 的期望值再改实现，不许反过来。
+5. 对外契约 C1-C8 任何一条要改，必须在本文件里改档并通知全栈和测试，不许在代码里悄悄改。
+
+## 7. 附录：分支规约（团队协作）
+
+- `main` 受保护，只接受 PR，不直推。
+- 分支：`feat/<主题>`、`fix/<主题>`、`rework/T<n>-<主题>`、`docs/<主题>`。
+- 提交信息：`<type>: <一句话>`（type ∈ feat/fix/docs/refactor/test/chore），正文写「改了什么、为什么、怎么验证」。
+- 评审门禁（由架构师执行）：`npm test` 全过 + 契约 C1-C8 未被改动 + 没有为了让测试过而改测试。三条全满足才给「可合并」，否则「返工」。
+- 一版本一 tag（`v0.9.0` 起），tag 前必须跑一次 `test:ui` 和真机最小集（`docs/ACCEPTANCE.md`）。
