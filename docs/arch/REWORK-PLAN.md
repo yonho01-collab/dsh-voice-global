@@ -121,6 +121,15 @@ UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `
 1. **C9 不采用 —— 记录：决定不拆。** 麦克风 `NotAllowedError`（无权限）与 `NotFoundError`/`OverconstrainedError`（无设备）继续共用 `stage='microphone'`，只靠文案区分。理由：本次返工只搬家不改行为，拆状态属于新功能，单独排期。**后续谁再提这件事，先看这条记录，不要当成遗漏重新提。** 要拆的话节奏是：先改本文件 §3.3 和 C9，再改实现，最后加两条测试断言。
 2. **`catalog` 阶段：删文档，不补实现。** README 排错表从 4 行改成 3 行（`microphone` / `speech` / `session`），因为代码里只有这三处 `report()`（`client.js:1149/1193/1207/1933`），`catalog` 从未进过 `phase='error'`。归入 T10 执行。
 
+### 3.4 契约增量（0.10.0 功能期，需通知测试）
+
+0.10.0 的界面需求（R1 自检 / R2 单一保存 / R3 错误卡）**不需要改 C1-C8 任何一条**：语音服务走 `ctx.remote.namespaces` 表（`remoteService()`），不新增 inject；不新增 localStorage key（自检结果不持久化）；不新增设置项；不开新槽位。
+新增的三条是内部契约，详见 `docs/arch/PRD-REVIEW-0.10.0.md` §3：
+
+- **C10 语音错误码契约**：客户端必须保留远程失败的 `code` 与 `details`（DSH 信封字段是 `details`，不是 `data`），禁止现有 `unwrap()` 的拍平写法（`src/index.js:350-357`）。
+- **C11 凭据 ref 契约**：`DEEPSEEK_API_KEY` / `SPEECH_API_KEY` / `SPEECH_APP_ID` / `SPEECH_ACCESS_TOKEN` 作常量收进 `shared/constants.js`；前端只 `describe()` 读布尔，永不读值。
+- **C12 自检不得进入通话状态**：自检只写设置页本地 state，禁止调用 `channel.report()` 或改 `phase`/`error`。
+
 ## 4. 数据模型
 
 唯一持久化数据在 `localStorage['dsh.voice-global.settings']`，一个平铺对象，25 个字段：
@@ -149,7 +158,7 @@ UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `
 | **T5** | `audio/speaker.js` + `speech/tts.js`：Speaker 类原样搬出；合成队列（`speak`/`wakeJob`/`nextChunk`/`pumpSpeech`/`startJob`/`playJobs`）搬出 | T1 | 中 | pipeline.mjs 的「10~23 段音频入队」「打断后不再播」断言全过 |
 | **T6** | `session/generation.js` + `session/lifecycle.js`：19 行代际判断换 `token.isStale()`；会话开/挂/改名搬出 | T3 | 中 | 「挂断后仍在说」类断言全过；grep 不到 `callGeneration` |
 | **T7** | `state/channel.js` 瘦身：`VoiceChannel` 只留状态 + 对外 API（`start/stop/subscribe/getSnapshot/setMicMuted/setSpeakerMuted/setVolume/toggleMicMute`），所有采集/网络/播放细节改为调用上面几个模块 | T4,T5,T6 | 大 | `VoiceChannel` ≤ 800 行；pipeline.mjs 全过 |
-| **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`，`attachDock`/`makeComposerEntry`/`makeSidebarEntry`/两个设置页各自成文件 | T3 | 大 | `npm run test:ui` 全过；`client.js:2659-3085` 区间的 CSS 不再出现在源码里 |
+| **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`；`attachDock`/`makeComposerEntry`/`makeSidebarEntry` 各自成文件；设置页按**一张卡一个文件**拆（`ui/settings/page.js` + `cards/speech.js`/`params.js`/`vad.js`/`device.js`/`advanced.js`），dock 按 `ui/dock/bar.js`/`pill.js`/`error-card.js` 拆（**0.10.0 的 R1/R2/R3 只改这几个文件，拆不到这个粒度就要二次返工**） | T3 | 大 | `npm run test:ui` 全过；`src/index.js` 里 CSS 字面量消失；设置页与 dock 的文件边界与上面一致 |
 | **T9** | 状态单源：删 `this.state.recording` 与 `this.recording` 中的一份，统一从 snapshot 派生；删重复的 `this.interrupted = false`（`606`/`626`） | T7 | 小 | 定时器/静音相关断言全过 |
 | **T10** | 文档对齐：修 `README.md:191` 不存在的 `dsh.voice-global.session`；统一窗口尺寸口径；`docs/ROUTE-REVIEW.md` 行号改符号名；`README.md` 排错表 4 行 → 3 行（删 `catalog`） | — | 小 | 按 README 步骤不会走到死路；排错表与 `report()` 的实际阶段一致 |
 
