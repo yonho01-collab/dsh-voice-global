@@ -9,6 +9,20 @@
 import { BUS_EVENTS as BUS, CLIENT_INJECT, LOG_TAG, SLOTS, STORAGE, VOICE_WORKSPACE_TITLE } from './shared/constants.js'
 import { createBus } from './bus.js'
 import { createEndpointDetector } from './audio/endpoint.js'
+import { audioRuntime, loudness, sharedAudioContext, wavOfFrames } from './audio/context.js'
+import { Speaker } from './audio/speaker.js'
+import {
+  audioCache,
+  nextChunk as nextSpeechChunk,
+  playJobs as playSpeechJobs,
+  pumpSpeech as pumpSpeechQueue,
+  rememberPhrase,
+  speak as speakSentence,
+  startJob as startSynthesisJob,
+  wakeJob as wakeQueuedJob,
+} from './speech/tts.js'
+import { trace } from './shared/debug.js'
+import { unwrap } from './shared/remote.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-voice-global',
@@ -170,190 +184,10 @@ window.__ModuleLoader__.load({
      * threshold would open a turn on nothing and never close it.
      */
     const CALIBRATION_MS = 250
-    /** Slow adaptation of the learned room level while nobody is talking. */
-    const NOISE_TRACK_ALPHA = 0.02
     /** Shortest gap between two placeholders within one call. */
     const FILLER_MIN_INTERVAL_MS = 25000
 
-    /**
-     * Short synthesized phrases remembered across calls (fillers, greetings).
-     *
-     * A phone call repeats the same handful of placeholder lines; synthesizing
-     * them once at call start turns "say something while the model thinks" from
-     * a second of dead air into an instantly playable buffer.
-     */
-    const audioCache = new Map()
-    /** Longest text kept in the phrase cache; replies themselves are not cached. */
-    const CACHE_MAX_CHARS = 48
-    /** Upper bound on cached phrases so a long call cannot grow without limit. */
-    const CACHE_MAX_ENTRIES = 24
-    /** Monotonic identity for one speech job's scheduled audio. */
-    let speechJobSeq = 0
-    /**
-     * One AudioContext for the whole page. Creating one per call costs a device
-     * handshake and a resume before the first sound; reusing it makes a second
-     * call start audibly faster.
-     */
-    const audioRuntime = { context: null }
-
-    /**
-     * The page-wide AudioContext, created on first use.
-     * @returns {AudioContext} a running context.
-     */
-    function sharedAudioContext() {
-      if (audioRuntime.context === null || audioRuntime.context.state === 'closed') audioRuntime.context = new AudioContext()
-      if (audioRuntime.context.state === 'suspended') void audioRuntime.context.resume()
-      return audioRuntime.context
-    }
-
-    /**
-     * Remember one synthesized phrase for a later call.
-     * @param {string} key - voice and text identity.
-     * @param {object[]} chunks - audio chunks in playback order.
-     */
-    function rememberPhrase(key, chunks) {
-      if (chunks.length === 0) return
-      if (audioCache.has(key)) audioCache.delete(key)
-      audioCache.set(key, chunks)
-      while (audioCache.size > CACHE_MAX_ENTRIES) {
-        audioCache.delete(audioCache.keys().next().value)
-      }
-    }
-
     // ---------------------------------------------------------------- helpers
-
-    /**
-     * Decode canonical base64 into bytes.
-     * @param {string} value - base64 payload.
-     * @returns {Uint8Array} decoded bytes.
-     */
-    function bytesOf(value) {
-      const binary = atob(value)
-      const out = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i)
-      return out
-    }
-
-    /**
-     * Encode bytes as canonical base64, chunked to stay clear of argument limits.
-     * @param {Uint8Array} bytes - source bytes.
-     * @returns {string} base64 payload.
-     */
-    function base64Of(bytes) {
-      let binary = ''
-      const step = 0x8000
-      for (let i = 0; i < bytes.length; i += step) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step))
-      }
-      return btoa(binary)
-    }
-
-    /**
-     * Convert signed 16-bit PCM to normalized floats.
-     * @param {Uint8Array} bytes - little-endian PCM16 bytes.
-     * @returns {Float32Array} samples in [-1, 1].
-     */
-    function floatOfPcm16(bytes) {
-      const count = bytes.length >> 1
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      const out = new Float32Array(count)
-      for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true) / 0x8000
-      return out
-    }
-
-    /**
-     * Resample mono float samples with linear interpolation.
-     * @param {Float32Array} input - source samples.
-     * @param {number} from - source sample rate in Hz.
-     * @param {number} to - target sample rate in Hz.
-     * @returns {Float32Array} resampled samples.
-     */
-    function resample(input, from, to) {
-      if (from === to || input.length === 0) return input
-      const ratio = from / to
-      const length = Math.max(1, Math.round(input.length / ratio))
-      const out = new Float32Array(length)
-      for (let i = 0; i < length; i += 1) {
-        const position = i * ratio
-        const left = Math.floor(position)
-        const right = Math.min(input.length - 1, left + 1)
-        const weight = position - left
-        out[i] = input[left] * (1 - weight) + input[right] * weight
-      }
-      return out
-    }
-
-    /**
-     * Encode mono float samples as a 16 kHz PCM16 WAV, base64.
-     * @param {Float32Array} samples - audio at any rate.
-     * @param {number} rate - sample rate of `samples`.
-     * @returns {string} canonical base64 WAV.
-     */
-    function wavOf(samples, rate) {
-      const pcm = resample(samples, rate, 16000)
-      const bytes = new Uint8Array(44 + pcm.length * 2)
-      const view = new DataView(bytes.buffer)
-      const ascii = (offset, text) => {
-        for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i))
-      }
-      ascii(0, 'RIFF')
-      view.setUint32(4, 36 + pcm.length * 2, true)
-      ascii(8, 'WAVE')
-      ascii(12, 'fmt ')
-      view.setUint32(16, 16, true)
-      view.setUint16(20, 1, true)
-      view.setUint16(22, 1, true)
-      view.setUint32(24, 16000, true)
-      view.setUint32(28, 32000, true)
-      view.setUint16(32, 2, true)
-      view.setUint16(34, 16, true)
-      ascii(36, 'data')
-      view.setUint32(40, pcm.length * 2, true)
-      for (let i = 0; i < pcm.length; i += 1) {
-        const clamped = Math.max(-1, Math.min(1, pcm[i]))
-        view.setInt16(44 + i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true)
-      }
-      return base64Of(bytes)
-    }
-
-    /**
-     * Join recorded capture frames into one base64 WAV.
-     * @param {Float32Array[]} frames - consecutive capture frames.
-     * @param {number} rate - capture sample rate in Hz.
-     * @returns {string} canonical base64 16 kHz WAV.
-     */
-    function wavOfFrames(frames, rate) {
-      let total = 0
-      for (const frame of frames) total += frame.length
-      const samples = new Float32Array(total)
-      let offset = 0
-      for (const frame of frames) { samples.set(frame, offset); offset += frame.length }
-      return wavOf(samples, rate)
-    }
-
-    /**
-     * Root-mean-square loudness of one analysis frame.
-     * @param {Float32Array} frame - time-domain samples.
-     * @returns {number} normalized loudness.
-     */
-    function loudness(frame) {
-      let sum = 0
-      for (let i = 0; i < frame.length; i += 1) sum += frame[i] * frame[i]
-      return Math.sqrt(sum / frame.length)
-    }
-
-    /**
-     * Accept either a bare value or a Remote result envelope.
-     * @param {unknown} value - service return value.
-     * @returns {unknown} the unwrapped value.
-     */
-    function unwrap(value) {
-      if (value && typeof value === 'object' && 'ok' in value) {
-        if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? 'remote failure')}`)
-        return value.value
-      }
-      return value
-    }
 
     /**
      * Stable identity for one event-window entry, used to fold each entry once.
@@ -456,113 +290,6 @@ window.__ModuleLoader__.load({
     }
 
     // --------------------------------------------------------------- playback
-
-    /** Queued PCM player; one instance per active call. */
-    class Speaker {
-      constructor(volume) {
-        this.volume = volume
-        this.context = null
-        this.cursor = 0
-        this.sources = new Map()
-        /** Called once the last queued source ends, so the dock can settle. */
-        this.onIdle = null
-      }
-
-      /** @returns {AudioContext} a running context, created on first use. */
-      contextOf() {
-        this.context = sharedAudioContext()
-        return this.context
-      }
-
-      /**
-       * Append one base64 PCM16 chunk to the playback queue.
-       * @param {string} audio - base64 PCM16 mono audio.
-       * @param {number} rate - sample rate of the chunk.
-       * @param {number} [tag] - owning speech job, so it can be cut on its own.
-       */
-      append(audio, rate, tag = 0) {
-        const samples = floatOfPcm16(bytesOf(audio))
-        if (samples.length === 0) return
-        const context = this.contextOf()
-        const buffer = context.createBuffer(1, samples.length, rate)
-        buffer.copyToChannel(samples, 0)
-        const source = context.createBufferSource()
-        source.buffer = buffer
-        const gain = context.createGain()
-        gain.gain.value = this.volume
-        source.connect(gain)
-        gain.connect(context.destination)
-        // The first chunk of a turn starts almost immediately; later chunks
-        // follow the previous one so the sentence has no seam.
-        const start = Math.max(context.currentTime + 0.02, this.cursor)
-        source.start(start)
-        this.cursor = start + buffer.duration
-        this.sources.set(source, { source, gain, tag })
-        source.onended = () => {
-          this.sources.delete(source)
-          try { gain.disconnect() } catch { /* already detached */ }
-          if (this.sources.size === 0) this.onIdle?.()
-        }
-      }
-
-      /** @returns {boolean} whether audio is still queued or playing. */
-      get playing() {
-        return this.sources.size > 0
-      }
-
-      /** @returns {number} seconds of audio still queued or playing. */
-      get remaining() {
-        if (this.context === null) return 0
-        return Math.max(0, this.cursor - this.context.currentTime)
-      }
-
-      /**
-       * Drop only the audio scheduled for one speech job.
-       *
-       * A cached filler is appended in one burst, so by the time the real
-       * answer arrives the speaker queue no longer knows the job; the tag is
-       * what lets the placeholder stop while the previous turn's audio and the
-       * incoming answer stay untouched.
-       * @param {number} tag - speech job identity.
-       */
-      stopTag(tag) {
-        if (tag === 0) return
-        const now = this.context?.currentTime ?? 0
-        for (const [source, entry] of this.sources) {
-          if (entry.tag !== tag) continue
-          try {
-            entry.gain.gain.cancelScheduledValues(now)
-            entry.gain.gain.setValueAtTime(entry.gain.gain.value, now)
-            entry.gain.gain.linearRampToValueAtTime(0, now + 0.025)
-            source.stop(now + 0.03)
-          } catch { /* already ended */ }
-          this.sources.delete(source)
-        }
-      }
-
-      /** Drop everything queued, for barge-in or hang-up. */
-      stop() {
-        // A hard cut pops; a 25 ms ramp sounds like a person stopping to listen.
-        const now = this.context?.currentTime ?? 0
-        for (const { source, gain } of this.sources.values()) {
-          try {
-            gain.gain.cancelScheduledValues(now)
-            gain.gain.setValueAtTime(gain.gain.value, now)
-            gain.gain.linearRampToValueAtTime(0, now + 0.025)
-            source.stop(now + 0.03)
-          } catch { /* already ended */ }
-        }
-        this.sources.clear()
-        this.cursor = 0
-      }
-
-      /** Release playback resources; the page-wide context stays warm. */
-      dispose() {
-        this.stop()
-        this.onIdle = null
-        this.context = null
-      }
-    }
 
     // ------------------------------------------------------------------- call
 
@@ -2207,57 +1934,18 @@ window.__ModuleLoader__.load({
 
       /**
        * Queue one sentence for synthesis and playback.
-       *
-       * Synthesis requests start immediately, up to two sentences ahead of
-       * playback, while playback itself stays strictly ordered. A two-sentence
-       * answer therefore no longer pays for the second request only after the
-       * first has finished streaming. Short canonical phrases are served from
-       * the cache filled at call start.
        * @param {string} text - sentence to speak.
        * @param {'answer'|'filler'} [kind] - answer audio updates the latency
        *   readout; filler audio does not.
        * @returns {Promise<void>} resolves when this sentence played or was cut.
        */
-      speak(text, kind = 'answer') {
-        const trimmed = text.trim()
-        if (trimmed === '' || this.speaker === null) return Promise.resolve()
-        const key = this.phraseKey(trimmed)
-        const job = {
-          text: trimmed,
-          kind,
-          key,
-          cacheable: trimmed.length <= CACHE_MAX_CHARS,
-          tag: (speechJobSeq += 1),
-          generation: this.speakGeneration,
-          controller: new AbortController(),
-          chunks: [],
-          done: false,
-          failure: null,
-          producerStarted: false,
-          waiters: [],
-        }
-        job.promise = new Promise(resolve => { job.resolve = resolve })
-        this.jobs.push(job)
-        if (kind === 'filler') this.fillerJob = job
-        const cached = audioCache.get(key)
-        if (cached !== undefined) {
-          job.chunks = cached.slice()
-          job.done = true
-          trace('speech:cache-hit')
-        }
-        this.pumpSpeech()
-        return job.promise
-      }
+      speak(text, kind = 'answer') { return speakSentence(this, text, kind) }
 
       /**
        * Wake whoever waits on one job: the player, or the producer idle slot.
        * @param {object} job - queued sentence.
        */
-      wakeJob(job) {
-        const waiters = job.waiters
-        job.waiters = []
-        for (const resolve of waiters) resolve()
-      }
+      wakeJob(job) { wakeQueuedJob(job) }
 
       /**
        * Wait for the next chunk of one job or for its completion.
@@ -2265,149 +1953,19 @@ window.__ModuleLoader__.load({
        * @param {number} consumed - chunks of this job already played.
        * @returns {Promise<void>} resolved when more audio or completion is known.
        */
-      nextChunk(job, consumed) {
-        if (job.chunks.length > consumed || job.done) return Promise.resolve()
-        return new Promise(resolve => job.waiters.push(resolve))
-      }
+      nextChunk(job, consumed) { return nextSpeechChunk(job, consumed) }
 
       /** Start synthesis for the jobs close enough to playback to matter. */
-      pumpSpeech() {
-        for (let index = 0; index < this.jobs.length && index < 2; index += 1) {
-          this.startJob(this.jobs[index])
-        }
-        if (this.playerRunning) return
-        this.playerRunning = true
-        void this.playJobs()
-      }
+      pumpSpeech() { pumpSpeechQueue(this) }
 
       /**
        * Start the synthesis request for one job.
        * @param {object} job - queued sentence.
        */
-      startJob(job) {
-        if (job.producerStarted || job.done || this.speaker === null) return
-        job.producerStarted = true
-        const speech = this.speech()
-        if (speech === null) {
-          job.failure = new Error('no speech service')
-          job.done = true
-          this.wakeJob(job)
-          return
-        }
-        let stream
-        try {
-          // A stream method returns a stream handle, not a plain async iterable:
-          // unwrap a Remote result envelope before consuming the audio chunks.
-          stream = unwrap(speech.synthesize(this.synthesisRequest(job.text), job.controller.signal))
-        } catch (error) {
-          job.failure = error
-          job.done = true
-          this.wakeJob(job)
-          trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`)
-          return
-        }
-        void (async () => {
-          try {
-            for await (const chunk of stream) {
-              if (job.generation !== this.speakGeneration || job.controller.signal.aborted) break
-              if (!chunk?.audio) continue
-              job.chunks.push(chunk)
-              this.wakeJob(job)
-            }
-          } catch (error) {
-            if (job.generation === this.speakGeneration) {
-              job.failure = error
-              trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
-            }
-          } finally {
-            job.done = true
-            // Only complete phrases enter the cache; a cancelled attempt must
-            // not become the next turn's audio.
-            if (job.failure === null && job.cacheable && job.chunks.length > 0 && !job.controller.signal.aborted) {
-              rememberPhrase(job.key, job.chunks)
-            }
-            this.wakeJob(job)
-            // Starting the next request here overlaps its first audio with the
-            // tail of the sentence already playing.
-            this.pumpSpeech()
-          }
-        })()
-      }
+      startJob(job) { startSynthesisJob(this, job) }
 
       /** Play queued jobs in submit order while their producers run in parallel. */
-      async playJobs() {
-        const generation = this.callGeneration
-        try {
-          while (this.jobs.length > 0 && generation === this.callGeneration) {
-            const job = this.jobs[0]
-            if (job.generation !== this.speakGeneration || this.speaker === null) {
-              this.jobs.shift()
-              continue
-            }
-            this.startJob(job)
-            this.enterSpeaking()
-            let index = 0
-            try {
-              while (
-                job.generation === this.speakGeneration
-                && generation === this.callGeneration
-                && this.speaker !== null
-              ) {
-                if (index < job.chunks.length) {
-                  const chunk = job.chunks[index]
-                  index += 1
-                  try {
-                    this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24000), job.tag)
-                  } catch (error) {
-                    // A malformed provider chunk must drop this sentence, not
-                    // wedge the queue or surface as an unhandled rejection.
-                    job.failure = error
-                    trace(`playback:dropped ${String(error?.message ?? error).slice(0, 120)}`)
-                    break
-                  }
-                  // The echo canceller needs a moment to converge after our own
-                  // audio starts; frames inside this window never barge in.
-                  this.lastPlaybackAt = Date.now()
-                  if (index === 1) this.playbackGuardUntil = Date.now() + 150
-                  if (job.kind === 'answer') this.markFirstAudio()
-                  this.scheduleSettle()
-                  continue
-                }
-                if (job.done) break
-                // A provider stream that never yields would otherwise hold the
-                // call in "speaking" until the user hangs up.
-                const stalled = await this.withDeadline(this.nextChunk(job, index), 20000, 'timeout')
-                if (stalled === 'timeout') {
-                  job.failure = new Error('tts stall')
-                  trace('speak:stalled')
-                  break
-                }
-              }
-            } finally {
-              // A barge-in clears the queue; only remove this job when the queue
-              // still starts with it, or a fresh turn would lose its first job.
-              if (this.jobs[0] === job) this.jobs.shift()
-              if (!job.done) {
-                try { job.controller.abort() } catch { /* already gone */ }
-              }
-              job.resolve?.()
-            }
-            this.pumpSpeech()
-          }
-        } finally {
-          this.playerRunning = false
-          // A hang-up runs stop() first and leaves a null speaker; a late
-          // continuation must never publish `listening` over the idle card.
-          if (
-            generation === this.callGeneration
-            && this.speaker !== null
-            && !this.awaiting
-            && !this.speaker.playing
-          ) {
-            this.update({ phase: 'listening' })
-          }
-        }
-      }
+      playJobs() { return playSpeechJobs(this) }
 
       /**
        * Change playback volume and persist it.
@@ -4610,23 +4168,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /**
-     * Record an activation step for diagnostics when the debug flag is set.
-     * @param {string} message - step description.
-     */
     /** The snapshot shape every consumer expects from a channel that is idle. */
     const IDLE_SNAPSHOT = Object.freeze({
       phase: 'idle', level: 0, userText: '', assistantText: '', error: null,
       sessionId: null, duration: 0, recording: false, stage: '', activity: '',
       agentActive: false, agentMs: 0, waitedMs: 0, micMuted: false, speakerMuted: false, autoMuted: false,
     })
-
-    function trace(message) {
-      if (globalThis.localStorage?.getItem(STORAGE.debug) !== '1') return
-      globalThis.__vgTrace = globalThis.__vgTrace ?? []
-      globalThis.__vgTrace.push(message)
-      console.info(`[voice-global] ${message}`)
-    }
 
     return {
       /**

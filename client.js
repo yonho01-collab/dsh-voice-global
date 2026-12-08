@@ -196,6 +196,375 @@ function createEndpointDetector(options = {}) {
   };
 }
 
+// src/audio/context.js
+var audioRuntime = { context: null };
+function sharedAudioContext() {
+  if (audioRuntime.context === null || audioRuntime.context.state === "closed") audioRuntime.context = new AudioContext();
+  if (audioRuntime.context.state === "suspended") void audioRuntime.context.resume();
+  return audioRuntime.context;
+}
+function bytesOf(value) {
+  const binary = atob(value);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+function base64Of(bytes) {
+  let binary = "";
+  const step = 32768;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+function floatOfPcm16(bytes) {
+  const count = bytes.length >> 1;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true) / 32768;
+  return out;
+}
+function resample(input, from, to) {
+  if (from === to || input.length === 0) return input;
+  const ratio = from / to;
+  const length = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const position = i * ratio;
+    const left = Math.floor(position);
+    const right = Math.min(input.length - 1, left + 1);
+    const weight = position - left;
+    out[i] = input[left] * (1 - weight) + input[right] * weight;
+  }
+  return out;
+}
+function wavOf(samples, rate) {
+  const pcm = resample(samples, rate, 16e3);
+  const bytes = new Uint8Array(44 + pcm.length * 2);
+  const view = new DataView(bytes.buffer);
+  const ascii = (offset, text) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  ascii(0, "RIFF");
+  view.setUint32(4, 36 + pcm.length * 2, true);
+  ascii(8, "WAVE");
+  ascii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16e3, true);
+  view.setUint32(28, 32e3, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  ascii(36, "data");
+  view.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, pcm[i]));
+    view.setInt16(44 + i * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
+  }
+  return base64Of(bytes);
+}
+function wavOfFrames(frames, rate) {
+  let total = 0;
+  for (const frame of frames) total += frame.length;
+  const samples = new Float32Array(total);
+  let offset = 0;
+  for (const frame of frames) {
+    samples.set(frame, offset);
+    offset += frame.length;
+  }
+  return wavOf(samples, rate);
+}
+function loudness(frame) {
+  let sum = 0;
+  for (let i = 0; i < frame.length; i += 1) sum += frame[i] * frame[i];
+  return Math.sqrt(sum / frame.length);
+}
+
+// src/audio/speaker.js
+var Speaker = class {
+  /**
+   * @param {number} volume - initial playback volume, 0 through 1.
+   */
+  constructor(volume) {
+    this.volume = volume;
+    this.context = null;
+    this.cursor = 0;
+    this.sources = /* @__PURE__ */ new Map();
+    this.onIdle = null;
+  }
+  /** @returns {AudioContext} a running context, created on first use. */
+  contextOf() {
+    this.context = sharedAudioContext();
+    return this.context;
+  }
+  /**
+   * Append one base64 PCM16 chunk to the playback queue.
+   * @param {string} audio - base64 PCM16 mono audio.
+   * @param {number} rate - sample rate of the chunk.
+   * @param {number} [tag] - owning speech job, so it can be cut on its own.
+   */
+  append(audio, rate, tag = 0) {
+    const samples = floatOfPcm16(bytesOf(audio));
+    if (samples.length === 0) return;
+    const context = this.contextOf();
+    const buffer = context.createBuffer(1, samples.length, rate);
+    buffer.copyToChannel(samples, 0);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const gain = context.createGain();
+    gain.gain.value = this.volume;
+    source.connect(gain);
+    gain.connect(context.destination);
+    const start = Math.max(context.currentTime + 0.02, this.cursor);
+    source.start(start);
+    this.cursor = start + buffer.duration;
+    this.sources.set(source, { source, gain, tag });
+    source.onended = () => {
+      this.sources.delete(source);
+      try {
+        gain.disconnect();
+      } catch {
+      }
+      if (this.sources.size === 0) this.onIdle?.();
+    };
+  }
+  /** @returns {boolean} whether audio is still queued or playing. */
+  get playing() {
+    return this.sources.size > 0;
+  }
+  /** @returns {number} seconds of audio still queued or playing. */
+  get remaining() {
+    if (this.context === null) return 0;
+    return Math.max(0, this.cursor - this.context.currentTime);
+  }
+  /**
+   * Drop only the audio scheduled for one speech job.
+   *
+   * A cached filler is appended in one burst, so by the time the real answer
+   * arrives the speaker queue no longer knows the job; the tag is what lets
+   * the placeholder stop while the previous turn's audio and the incoming
+   * answer stay untouched.
+   * @param {number} tag - speech job identity.
+   */
+  stopTag(tag) {
+    if (tag === 0) return;
+    const now = this.context?.currentTime ?? 0;
+    for (const [source, entry] of this.sources) {
+      if (entry.tag !== tag) continue;
+      try {
+        entry.gain.gain.cancelScheduledValues(now);
+        entry.gain.gain.setValueAtTime(entry.gain.gain.value, now);
+        entry.gain.gain.linearRampToValueAtTime(0, now + 0.025);
+        source.stop(now + 0.03);
+      } catch {
+      }
+      this.sources.delete(source);
+    }
+  }
+  /** Drop everything queued, for barge-in or hang-up. */
+  stop() {
+    const now = this.context?.currentTime ?? 0;
+    for (const { source, gain } of this.sources.values()) {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.025);
+        source.stop(now + 0.03);
+      } catch {
+      }
+    }
+    this.sources.clear();
+    this.cursor = 0;
+  }
+  /** Release playback resources; the page-wide context stays warm. */
+  dispose() {
+    this.stop();
+    this.onIdle = null;
+    this.context = null;
+  }
+};
+
+// src/shared/debug.js
+function trace(message) {
+  if (globalThis.localStorage?.getItem(STORAGE.debug) !== "1") return;
+  globalThis.__vgTrace = globalThis.__vgTrace ?? [];
+  globalThis.__vgTrace.push(message);
+  console.info(`[${LOG_TAG}] ${message}`);
+}
+
+// src/shared/remote.js
+function unwrap(value) {
+  if (value && typeof value === "object" && "ok" in value) {
+    if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? "remote failure")}`);
+    return value.value;
+  }
+  return value;
+}
+
+// src/speech/tts.js
+var audioCache = /* @__PURE__ */ new Map();
+var CACHE_MAX_CHARS = 48;
+var CACHE_MAX_ENTRIES = 24;
+var speechJobSeq = 0;
+function rememberPhrase(key, chunks) {
+  if (chunks.length === 0) return;
+  if (audioCache.has(key)) audioCache.delete(key);
+  audioCache.set(key, chunks);
+  while (audioCache.size > CACHE_MAX_ENTRIES) {
+    audioCache.delete(audioCache.keys().next().value);
+  }
+}
+function speak(channel, text, kind = "answer") {
+  const trimmed = text.trim();
+  if (trimmed === "" || channel.speaker === null) return Promise.resolve();
+  const key = channel.phraseKey(trimmed);
+  const job = {
+    text: trimmed,
+    kind,
+    key,
+    cacheable: trimmed.length <= CACHE_MAX_CHARS,
+    tag: speechJobSeq += 1,
+    generation: channel.speakGeneration,
+    controller: new AbortController(),
+    chunks: [],
+    done: false,
+    failure: null,
+    producerStarted: false,
+    waiters: []
+  };
+  job.promise = new Promise((resolve) => {
+    job.resolve = resolve;
+  });
+  channel.jobs.push(job);
+  if (kind === "filler") channel.fillerJob = job;
+  const cached = audioCache.get(key);
+  if (cached !== void 0) {
+    job.chunks = cached.slice();
+    job.done = true;
+    trace("speech:cache-hit");
+  }
+  pumpSpeech(channel);
+  return job.promise;
+}
+function wakeJob(job) {
+  const waiters = job.waiters;
+  job.waiters = [];
+  for (const resolve of waiters) resolve();
+}
+function nextChunk(job, consumed) {
+  if (job.chunks.length > consumed || job.done) return Promise.resolve();
+  return new Promise((resolve) => job.waiters.push(resolve));
+}
+function pumpSpeech(channel) {
+  for (let index = 0; index < channel.jobs.length && index < 2; index += 1) {
+    startJob(channel, channel.jobs[index]);
+  }
+  if (channel.playerRunning) return;
+  channel.playerRunning = true;
+  void playJobs(channel);
+}
+function startJob(channel, job) {
+  if (job.producerStarted || job.done || channel.speaker === null) return;
+  job.producerStarted = true;
+  const speech = channel.speech();
+  if (speech === null) {
+    job.failure = new Error("no speech service");
+    job.done = true;
+    wakeJob(job);
+    return;
+  }
+  let stream;
+  try {
+    stream = unwrap(speech.synthesize(channel.synthesisRequest(job.text), job.controller.signal));
+  } catch (error) {
+    job.failure = error;
+    job.done = true;
+    wakeJob(job);
+    trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`);
+    return;
+  }
+  void (async () => {
+    try {
+      for await (const chunk of stream) {
+        if (job.generation !== channel.speakGeneration || job.controller.signal.aborted) break;
+        if (!chunk?.audio) continue;
+        job.chunks.push(chunk);
+        wakeJob(job);
+      }
+    } catch (error) {
+      if (job.generation === channel.speakGeneration) {
+        job.failure = error;
+        trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`);
+      }
+    } finally {
+      job.done = true;
+      if (job.failure === null && job.cacheable && job.chunks.length > 0 && !job.controller.signal.aborted) {
+        rememberPhrase(job.key, job.chunks);
+      }
+      wakeJob(job);
+      pumpSpeech(channel);
+    }
+  })();
+}
+async function playJobs(channel) {
+  const generation = channel.callGeneration;
+  try {
+    while (channel.jobs.length > 0 && generation === channel.callGeneration) {
+      const job = channel.jobs[0];
+      if (job.generation !== channel.speakGeneration || channel.speaker === null) {
+        channel.jobs.shift();
+        continue;
+      }
+      startJob(channel, job);
+      channel.enterSpeaking();
+      let index = 0;
+      try {
+        while (job.generation === channel.speakGeneration && generation === channel.callGeneration && channel.speaker !== null) {
+          if (index < job.chunks.length) {
+            const chunk = job.chunks[index];
+            index += 1;
+            try {
+              channel.speaker.append(chunk.audio, Number(chunk.sampleRate ?? channel.catalog?.sampleRate ?? 24e3), job.tag);
+            } catch (error) {
+              job.failure = error;
+              trace(`playback:dropped ${String(error?.message ?? error).slice(0, 120)}`);
+              break;
+            }
+            channel.lastPlaybackAt = Date.now();
+            if (index === 1) channel.playbackGuardUntil = Date.now() + 150;
+            if (job.kind === "answer") channel.markFirstAudio();
+            channel.scheduleSettle();
+            continue;
+          }
+          if (job.done) break;
+          const stalled = await channel.withDeadline(nextChunk(job, index), 2e4, "timeout");
+          if (stalled === "timeout") {
+            job.failure = new Error("tts stall");
+            trace("speak:stalled");
+            break;
+          }
+        }
+      } finally {
+        if (channel.jobs[0] === job) channel.jobs.shift();
+        if (!job.done) {
+          try {
+            job.controller.abort();
+          } catch {
+          }
+        }
+        job.resolve?.();
+      }
+      pumpSpeech(channel);
+    }
+  } finally {
+    channel.playerRunning = false;
+    if (generation === channel.callGeneration && channel.speaker !== null && !channel.awaiting && !channel.speaker.playing) {
+      channel.update({ phase: "listening" });
+    }
+  }
+}
+
 // src/index.js
 window.__ModuleLoader__.load({
   id: "dsh-voice-global",
@@ -300,110 +669,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_MAX_TEXT = 600;
     const PREROLL_MS = 320;
     const CALIBRATION_MS = 250;
-    const NOISE_TRACK_ALPHA = 0.02;
     const FILLER_MIN_INTERVAL_MS = 25e3;
-    const audioCache = /* @__PURE__ */ new Map();
-    const CACHE_MAX_CHARS = 48;
-    const CACHE_MAX_ENTRIES = 24;
-    let speechJobSeq = 0;
-    const audioRuntime = { context: null };
-    function sharedAudioContext() {
-      if (audioRuntime.context === null || audioRuntime.context.state === "closed") audioRuntime.context = new AudioContext();
-      if (audioRuntime.context.state === "suspended") void audioRuntime.context.resume();
-      return audioRuntime.context;
-    }
-    function rememberPhrase(key, chunks) {
-      if (chunks.length === 0) return;
-      if (audioCache.has(key)) audioCache.delete(key);
-      audioCache.set(key, chunks);
-      while (audioCache.size > CACHE_MAX_ENTRIES) {
-        audioCache.delete(audioCache.keys().next().value);
-      }
-    }
-    function bytesOf(value) {
-      const binary = atob(value);
-      const out = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
-      return out;
-    }
-    function base64Of(bytes) {
-      let binary = "";
-      const step = 32768;
-      for (let i = 0; i < bytes.length; i += step) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
-      }
-      return btoa(binary);
-    }
-    function floatOfPcm16(bytes) {
-      const count = bytes.length >> 1;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const out = new Float32Array(count);
-      for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true) / 32768;
-      return out;
-    }
-    function resample(input, from, to) {
-      if (from === to || input.length === 0) return input;
-      const ratio = from / to;
-      const length = Math.max(1, Math.round(input.length / ratio));
-      const out = new Float32Array(length);
-      for (let i = 0; i < length; i += 1) {
-        const position = i * ratio;
-        const left = Math.floor(position);
-        const right = Math.min(input.length - 1, left + 1);
-        const weight = position - left;
-        out[i] = input[left] * (1 - weight) + input[right] * weight;
-      }
-      return out;
-    }
-    function wavOf(samples, rate) {
-      const pcm = resample(samples, rate, 16e3);
-      const bytes = new Uint8Array(44 + pcm.length * 2);
-      const view = new DataView(bytes.buffer);
-      const ascii = (offset, text) => {
-        for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
-      };
-      ascii(0, "RIFF");
-      view.setUint32(4, 36 + pcm.length * 2, true);
-      ascii(8, "WAVE");
-      ascii(12, "fmt ");
-      view.setUint32(16, 16, true);
-      view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
-      view.setUint32(24, 16e3, true);
-      view.setUint32(28, 32e3, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
-      ascii(36, "data");
-      view.setUint32(40, pcm.length * 2, true);
-      for (let i = 0; i < pcm.length; i += 1) {
-        const clamped = Math.max(-1, Math.min(1, pcm[i]));
-        view.setInt16(44 + i * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
-      }
-      return base64Of(bytes);
-    }
-    function wavOfFrames(frames, rate) {
-      let total = 0;
-      for (const frame of frames) total += frame.length;
-      const samples = new Float32Array(total);
-      let offset = 0;
-      for (const frame of frames) {
-        samples.set(frame, offset);
-        offset += frame.length;
-      }
-      return wavOf(samples, rate);
-    }
-    function loudness(frame) {
-      let sum = 0;
-      for (let i = 0; i < frame.length; i += 1) sum += frame[i] * frame[i];
-      return Math.sqrt(sum / frame.length);
-    }
-    function unwrap(value) {
-      if (value && typeof value === "object" && "ok" in value) {
-        if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? "remote failure")}`);
-        return value.value;
-      }
-      return value;
-    }
     function entryKey(entry) {
       if (entry.type === "transient") {
         const data = entry.event?.data ?? {};
@@ -467,105 +733,6 @@ window.__ModuleLoader__.load({
         }
         rest = text.slice(cut);
         if (rest.trim().length === 0 && !flush) return { sentences, rest };
-      }
-    }
-    class Speaker {
-      constructor(volume) {
-        this.volume = volume;
-        this.context = null;
-        this.cursor = 0;
-        this.sources = /* @__PURE__ */ new Map();
-        this.onIdle = null;
-      }
-      /** @returns {AudioContext} a running context, created on first use. */
-      contextOf() {
-        this.context = sharedAudioContext();
-        return this.context;
-      }
-      /**
-       * Append one base64 PCM16 chunk to the playback queue.
-       * @param {string} audio - base64 PCM16 mono audio.
-       * @param {number} rate - sample rate of the chunk.
-       * @param {number} [tag] - owning speech job, so it can be cut on its own.
-       */
-      append(audio, rate, tag = 0) {
-        const samples = floatOfPcm16(bytesOf(audio));
-        if (samples.length === 0) return;
-        const context = this.contextOf();
-        const buffer = context.createBuffer(1, samples.length, rate);
-        buffer.copyToChannel(samples, 0);
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        const gain = context.createGain();
-        gain.gain.value = this.volume;
-        source.connect(gain);
-        gain.connect(context.destination);
-        const start = Math.max(context.currentTime + 0.02, this.cursor);
-        source.start(start);
-        this.cursor = start + buffer.duration;
-        this.sources.set(source, { source, gain, tag });
-        source.onended = () => {
-          this.sources.delete(source);
-          try {
-            gain.disconnect();
-          } catch {
-          }
-          if (this.sources.size === 0) this.onIdle?.();
-        };
-      }
-      /** @returns {boolean} whether audio is still queued or playing. */
-      get playing() {
-        return this.sources.size > 0;
-      }
-      /** @returns {number} seconds of audio still queued or playing. */
-      get remaining() {
-        if (this.context === null) return 0;
-        return Math.max(0, this.cursor - this.context.currentTime);
-      }
-      /**
-       * Drop only the audio scheduled for one speech job.
-       *
-       * A cached filler is appended in one burst, so by the time the real
-       * answer arrives the speaker queue no longer knows the job; the tag is
-       * what lets the placeholder stop while the previous turn's audio and the
-       * incoming answer stay untouched.
-       * @param {number} tag - speech job identity.
-       */
-      stopTag(tag) {
-        if (tag === 0) return;
-        const now = this.context?.currentTime ?? 0;
-        for (const [source, entry] of this.sources) {
-          if (entry.tag !== tag) continue;
-          try {
-            entry.gain.gain.cancelScheduledValues(now);
-            entry.gain.gain.setValueAtTime(entry.gain.gain.value, now);
-            entry.gain.gain.linearRampToValueAtTime(0, now + 0.025);
-            source.stop(now + 0.03);
-          } catch {
-          }
-          this.sources.delete(source);
-        }
-      }
-      /** Drop everything queued, for barge-in or hang-up. */
-      stop() {
-        const now = this.context?.currentTime ?? 0;
-        for (const { source, gain } of this.sources.values()) {
-          try {
-            gain.gain.cancelScheduledValues(now);
-            gain.gain.setValueAtTime(gain.gain.value, now);
-            gain.gain.linearRampToValueAtTime(0, now + 0.025);
-            source.stop(now + 0.03);
-          } catch {
-          }
-        }
-        this.sources.clear();
-        this.cursor = 0;
-      }
-      /** Release playback resources; the page-wide context stays warm. */
-      dispose() {
-        this.stop();
-        this.onIdle = null;
-        this.context = null;
       }
     }
     class VoiceChannel {
@@ -2067,57 +2234,20 @@ window.__ModuleLoader__.load({
       }
       /**
        * Queue one sentence for synthesis and playback.
-       *
-       * Synthesis requests start immediately, up to two sentences ahead of
-       * playback, while playback itself stays strictly ordered. A two-sentence
-       * answer therefore no longer pays for the second request only after the
-       * first has finished streaming. Short canonical phrases are served from
-       * the cache filled at call start.
        * @param {string} text - sentence to speak.
        * @param {'answer'|'filler'} [kind] - answer audio updates the latency
        *   readout; filler audio does not.
        * @returns {Promise<void>} resolves when this sentence played or was cut.
        */
       speak(text, kind = "answer") {
-        const trimmed = text.trim();
-        if (trimmed === "" || this.speaker === null) return Promise.resolve();
-        const key = this.phraseKey(trimmed);
-        const job = {
-          text: trimmed,
-          kind,
-          key,
-          cacheable: trimmed.length <= CACHE_MAX_CHARS,
-          tag: speechJobSeq += 1,
-          generation: this.speakGeneration,
-          controller: new AbortController(),
-          chunks: [],
-          done: false,
-          failure: null,
-          producerStarted: false,
-          waiters: []
-        };
-        job.promise = new Promise((resolve) => {
-          job.resolve = resolve;
-        });
-        this.jobs.push(job);
-        if (kind === "filler") this.fillerJob = job;
-        const cached = audioCache.get(key);
-        if (cached !== void 0) {
-          job.chunks = cached.slice();
-          job.done = true;
-          trace("speech:cache-hit");
-        }
-        this.pumpSpeech();
-        return job.promise;
+        return speak(this, text, kind);
       }
       /**
        * Wake whoever waits on one job: the player, or the producer idle slot.
        * @param {object} job - queued sentence.
        */
       wakeJob(job) {
-        const waiters = job.waiters;
-        job.waiters = [];
-        for (const resolve of waiters) resolve();
+        wakeJob(job);
       }
       /**
        * Wait for the next chunk of one job or for its completion.
@@ -2126,122 +2256,22 @@ window.__ModuleLoader__.load({
        * @returns {Promise<void>} resolved when more audio or completion is known.
        */
       nextChunk(job, consumed) {
-        if (job.chunks.length > consumed || job.done) return Promise.resolve();
-        return new Promise((resolve) => job.waiters.push(resolve));
+        return nextChunk(job, consumed);
       }
       /** Start synthesis for the jobs close enough to playback to matter. */
       pumpSpeech() {
-        for (let index = 0; index < this.jobs.length && index < 2; index += 1) {
-          this.startJob(this.jobs[index]);
-        }
-        if (this.playerRunning) return;
-        this.playerRunning = true;
-        void this.playJobs();
+        pumpSpeech(this);
       }
       /**
        * Start the synthesis request for one job.
        * @param {object} job - queued sentence.
        */
       startJob(job) {
-        if (job.producerStarted || job.done || this.speaker === null) return;
-        job.producerStarted = true;
-        const speech = this.speech();
-        if (speech === null) {
-          job.failure = new Error("no speech service");
-          job.done = true;
-          this.wakeJob(job);
-          return;
-        }
-        let stream;
-        try {
-          stream = unwrap(speech.synthesize(this.synthesisRequest(job.text), job.controller.signal));
-        } catch (error) {
-          job.failure = error;
-          job.done = true;
-          this.wakeJob(job);
-          trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`);
-          return;
-        }
-        void (async () => {
-          try {
-            for await (const chunk of stream) {
-              if (job.generation !== this.speakGeneration || job.controller.signal.aborted) break;
-              if (!chunk?.audio) continue;
-              job.chunks.push(chunk);
-              this.wakeJob(job);
-            }
-          } catch (error) {
-            if (job.generation === this.speakGeneration) {
-              job.failure = error;
-              trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`);
-            }
-          } finally {
-            job.done = true;
-            if (job.failure === null && job.cacheable && job.chunks.length > 0 && !job.controller.signal.aborted) {
-              rememberPhrase(job.key, job.chunks);
-            }
-            this.wakeJob(job);
-            this.pumpSpeech();
-          }
-        })();
+        startJob(this, job);
       }
       /** Play queued jobs in submit order while their producers run in parallel. */
-      async playJobs() {
-        const generation = this.callGeneration;
-        try {
-          while (this.jobs.length > 0 && generation === this.callGeneration) {
-            const job = this.jobs[0];
-            if (job.generation !== this.speakGeneration || this.speaker === null) {
-              this.jobs.shift();
-              continue;
-            }
-            this.startJob(job);
-            this.enterSpeaking();
-            let index = 0;
-            try {
-              while (job.generation === this.speakGeneration && generation === this.callGeneration && this.speaker !== null) {
-                if (index < job.chunks.length) {
-                  const chunk = job.chunks[index];
-                  index += 1;
-                  try {
-                    this.speaker.append(chunk.audio, Number(chunk.sampleRate ?? this.catalog?.sampleRate ?? 24e3), job.tag);
-                  } catch (error) {
-                    job.failure = error;
-                    trace(`playback:dropped ${String(error?.message ?? error).slice(0, 120)}`);
-                    break;
-                  }
-                  this.lastPlaybackAt = Date.now();
-                  if (index === 1) this.playbackGuardUntil = Date.now() + 150;
-                  if (job.kind === "answer") this.markFirstAudio();
-                  this.scheduleSettle();
-                  continue;
-                }
-                if (job.done) break;
-                const stalled = await this.withDeadline(this.nextChunk(job, index), 2e4, "timeout");
-                if (stalled === "timeout") {
-                  job.failure = new Error("tts stall");
-                  trace("speak:stalled");
-                  break;
-                }
-              }
-            } finally {
-              if (this.jobs[0] === job) this.jobs.shift();
-              if (!job.done) {
-                try {
-                  job.controller.abort();
-                } catch {
-                }
-              }
-              job.resolve?.();
-            }
-            this.pumpSpeech();
-          }
-        } finally {
-          this.playerRunning = false;
-          if (generation === this.callGeneration && this.speaker !== null && !this.awaiting && !this.speaker.playing) {
-            this.update({ phase: "listening" });
-          }
-        }
+      playJobs() {
+        return playJobs(this);
       }
       /**
        * Change playback volume and persist it.
@@ -4301,12 +4331,6 @@ ${SETTINGS_CSS}`;
       speakerMuted: false,
       autoMuted: false
     });
-    function trace(message) {
-      if (globalThis.localStorage?.getItem(STORAGE.debug) !== "1") return;
-      globalThis.__vgTrace = globalThis.__vgTrace ?? [];
-      globalThis.__vgTrace.push(message);
-      console.info(`[voice-global] ${message}`);
-    }
     return {
       /**
        * Static declaration: the dynamic client runner activates a plugin only
