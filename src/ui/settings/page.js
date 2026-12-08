@@ -21,6 +21,8 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [microphones, setMicrophones] = React.useState([])
         /** Latest in-memory self-check result from the speech card. */
         const [serviceCheck, setServiceCheck] = React.useState(null)
+        /** 610 panel group tab: service / general / advanced. */
+        const [tab, setTab] = React.useState('service')
 
         React.useEffect(() => {
           navigator.mediaDevices?.enumerateDevices?.().then(devices => {
@@ -71,39 +73,65 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
 
         const controls = createControls({ h, draft, set })
 
-        return h('div', { className: 'vg-set' },
-          h('div', { className: 'vg-set-head' },
-            h('h3', { className: 'vg-set-title' }, t(VOICE_WORKSPACE_TITLE, 'Voice channel')),
-            h('span', { className: 'vg-set-badge', 'data-state': badge.bad ? 'bad' : 'ok' },
-              h('i'), badge.text),
+        const theme = typeof document !== 'undefined'
+          && (document.documentElement?.dataset?.theme === 'dark'
+            || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? '')))
+          ? 'dark'
+          : 'light'
+        const tabs = [
+          ['service', t('语音服务', 'Speech service')],
+          ['general', t('通用', 'General')],
+          ['advanced', t('高级', 'Advanced')],
+        ]
+        const tabButton = ([id, label]) => h('button', {
+          key: id,
+          type: 'button',
+          className: 'sp-tab',
+          role: 'tab',
+          'aria-selected': String(tab === id),
+          onClick: () => setTab(id),
+        }, label)
+
+        return h('div', {
+          className: 'sp vg-set',
+          'data-dir': 'a',
+          'data-theme': theme,
+          role: 'region',
+          'aria-label': t(VOICE_WORKSPACE_TITLE, 'Voice channel'),
+        },
+          h('header', { className: 'sp-head' },
+            h('h2', { className: 'sp-title' }, t(VOICE_WORKSPACE_TITLE, 'Voice channel')),
+            h('span', { className: 'sp-status', 'data-state': badge.bad ? 'failed' : 'unverified', role: 'status' },
+              note || badge.text),
+            h('div', { className: 'sp-save' },
+              h('button', { type: 'button', className: 'sp-btn primary', onClick: save }, t('保存', 'Save')),
+            ),
           ),
-
-          h(cards.speech, { key: 'service', onCheck: setServiceCheck }),
-
-          h(cards.params, { key: 'params', controls, draft, set }),
-
-          h(cards.vad, { key: 'vad', controls, draft, set }),
-
-          h(cards.device, { key: 'device', controls, draft, set, status, microphones }),
-
-          h(cards.advanced, { key: 'advanced', controls, draft, set }),
-
-
-
-
-
-          h('div', { className: 'vg-set-actions' },
-            h('button', { type: 'button', className: 'vg-set-btn primary', onClick: save }, t('保存', 'Save')),
-            h('button', {
-              type: 'button',
-              className: 'vg-set-btn',
-              onClick: () => {
-                localStorage.removeItem(STORAGE.settings)
-                setDraft({ ...DEFAULT_SETTINGS })
-                setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
-              },
-            }, t('恢复默认', 'Restore defaults')),
-            note ? h('span', { className: 'vg-set-val', style: { marginLeft: 4 } }, note) : null,
+          h('nav', { className: 'sp-tabs', role: 'tablist', 'aria-label': t('设置分组', 'Settings groups') },
+            ...tabs.map(tabButton),
+          ),
+          h('div', { className: 'sp-body' },
+            tab === 'service' ? h(cards.speech, { key: 'service', onCheck: setServiceCheck }) : null,
+            tab === 'general'
+              ? h('div', { className: 'vg-set' },
+                h(cards.params, { key: 'params', controls, draft, set }),
+                h(cards.vad, { key: 'vad', controls, draft, set }),
+                h(cards.device, { key: 'device', controls, draft, set, status, microphones }))
+              : null,
+            tab === 'advanced'
+              ? h('div', { className: 'vg-set' },
+                h(cards.advanced, { key: 'advanced', controls, draft, set }),
+                h('div', { className: 'vg-set-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'vg-set-btn',
+                    onClick: () => {
+                      localStorage.removeItem(STORAGE.settings)
+                      setDraft({ ...DEFAULT_SETTINGS })
+                      setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
+                    },
+                  }, t('恢复默认', 'Restore defaults'))))
+              : null,
           ),
         )
     }

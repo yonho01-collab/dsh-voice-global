@@ -5,6 +5,8 @@
  * the R1/R2/R3 UI work touch a card or the dock without scrolling past it.
  */
 import { SLOTS } from '../shared/constants.js'
+import { PANEL } from './design/panel.js'
+import { TOKENS } from './design/tokens.js'
 
 /** Stylesheet id shared by the sidebar entry and the call window. */
 export const STYLE_ID = 'dsh-voice-global/ui'
@@ -447,7 +449,7 @@ export function installStyles() {
   const style = document.createElement('style')
   style.dataset.plugin = 'dsh-voice-global'
   style.dataset.pluginCss = STYLE_ID
-  style.textContent = `${SIDEBAR_CSS}\n${CALL_CSS}\n${COMPOSER_CSS}\n${SETTINGS_CSS}`
+  style.textContent = `${TOKENS}\n${PANEL}\n${SIDEBAR_CSS}\n${CALL_CSS}\n${COMPOSER_CSS}\n${SETTINGS_CSS}`
   document.head.appendChild(style)
   return () => style.remove()
 }
