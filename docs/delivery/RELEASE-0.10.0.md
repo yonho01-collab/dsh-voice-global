@@ -10,7 +10,7 @@
 | 不改版本号到 `0.10.0` | 除非用户明确确认 |
 | 不打 tag | 包括 `v0.10.0`、`rc` 之类的 tag |
 | 不建 GitHub Release | 公开仓库，一建就是对外动作 |
-| 不写安装引导 | README 的安装段这一版不动 |
+| 不写安装引导 | 不新增发布引导；README 里指向旧 tarball 的那条已按 D13 换成「从仓库本地安装」 |
 | 不推远端 | 本次交付只提交到 `delivery/0.10.0-rc` 分支 |
 
 ## 1. 版本号怎么改（确认后才做）
@@ -90,7 +90,7 @@ shasum -a 256 dist/*.tgz
 | 门禁（PRD §6） | 命令 | 当前状态 |
 | --- | --- | --- |
 | `npm test` | `npm test` | **main 全绿**：171 项 ok，退出码 0（2026-12-08 实测） |
-| `test:ui` | `npm run test:ui` | **只能 skip**：仓库没有 `playwright` 依赖，脚本打印 `skipped:` 后退出 0 |
+| `test:ui` | `npm run test:ui` | **真跑**：`playwright@1.65.2` 锁在 devDependencies，本机 65 项 ok、退出码 0。CI 里出现 `skipped:` 直接判失败 |
 | M2 四类失败注入 | 测试分支 `test/0.10.0-gate` | 未验证（不是交付的活） |
 | 设计稿与实现 1:1 | 人工核对 | 未验证（D8） |
 | 真机「无 Key 失败路径」 | 手工 | 未验证（D10） |
@@ -99,11 +99,11 @@ shasum -a 256 dist/*.tgz
 
 ## 5. 阻塞项：现在还不能发
 
-1. **`test:ui` 是假绿。** `test/ui-smoke.mjs` 在拿不到 Playwright 时打印 `skipped:` 并 `exit 0`，所以「`npm test && npm run test:ui` 都过」在今天什么也没证明。`playwright` 不在 `devDependencies`，脚本还硬编码了 macOS 路径（`VG_PLAYWRIGHT` 默认指向 `/Users/yonhochen/...`）。
-   → 解法：把 `playwright` 加进 devDependencies，CI 里用 `npx playwright install chromium` 并显式设 `VG_PLAYWRIGHT` / `VG_CHROME`。CI 已经写好这条路径（`.github/workflows/ci.yml` 的 `ui` job），缺的只是这个依赖。
-2. **0.10.0 的代码还不在 `main` 上。** 返工在 `rework/T1-build`（构建层、vendor patch、状态契约）。在 `main` 上跑出来的绿，不能代表 0.10.0。
-3. **没有可回滚的上一版。** GitHub Release 只有 `v0.4.2`、`v0.5.0` 两个 tarball，`v0.9.0` 没有。要能「退回去」，得先给 `v0.9.0` 补一个 Release 资产 —— 对外动作，要用户确认。见 [ROLLBACK.md](ROLLBACK.md)。
-4. **三条验收没有结论**（M2 注入 / 设计 1:1 / 真机无 Key 路径）。交付不出这个结论，也不替它写「通过」。
+> `test:ui` 假绿这条已按 **D12** 修掉：`playwright@1.65.2` 用 `--save-exact` 锁进 devDependencies（lockfile 不漂移），`test/ui-smoke.mjs` 的路径解析改成 env → require.resolve → npx 缓存 / ms-playwright 缓存，CI 里出现 `skipped:` 直接判失败。**不再是阻塞。**
+
+1. **0.10.0 的代码还不在 `main` 上。** 返工在 `rework/T1-build`（构建层、vendor patch、状态契约）。在 `main` 上跑出来的绿，不能代表 0.10.0。门禁要在那条分支上重跑。
+2. **没有可回滚的上一版。** GitHub Release 只有 `v0.4.2`、`v0.5.0` 两个 tarball，`v0.9.0` 没有。要能「退回去」，得先给 `v0.9.0` 补一个 Release 资产 —— 对外动作，要用户确认。见 [ROLLBACK.md](ROLLBACK.md)。
+3. **三条验收没有结论**（M2 注入 / 设计 1:1 / 真机无 Key 路径）。交付不出这个结论，也不替它写「通过」。
 
 ## 6. 真正发布时的动作（等用户确认，交付不代做）
 

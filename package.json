@@ -50,8 +50,11 @@
     "test:ui": "node test/ui-smoke.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-voice-speech-doubao": "file:vendor/dsh-voice-speech-doubao",
+    "@deepseek-ai/dsh-client-ui-voice-conversation": "file:vendor/dsh-client-ui-voice-conversation",
     "@deepseek-ai/dsh-personal-agent": "file:vendor/dsh-personal-agent",
-    "@deepseek-ai/dsh-client-ui-voice-conversation": "file:vendor/dsh-client-ui-voice-conversation"
+    "@deepseek-ai/dsh-voice-speech-doubao": "file:vendor/dsh-voice-speech-doubao"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
   }
 }

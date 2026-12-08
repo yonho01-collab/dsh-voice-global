@@ -15,7 +15,7 @@
 | 项 | 状态 |
 | --- | --- |
 | `npm test`（契约 / 链路 / Host） | ✅ main 全绿，171 项 ok，退出码 0 |
-| `npm run test:ui`（Playwright 通话窗口） | ⚠️ **只能 skip**：仓库没有 `playwright` 依赖，脚本打印 `skipped:` 后退出 0 —— 假绿 |
+| `npm run test:ui`（Playwright 通话窗口） | ✅ **真跑**：`playwright@1.65.2` 锁在 devDependencies，本机 65 项 ok / 0 失败；跳过时汇总单列 5 项且 CI 判失败 |
 | CI | ✅ `.github/workflows/ci.yml`：PR + push main，两个 job（core / ui），ui 跳过会显式告警而不是装通过 |
 | 0.10.0 版本号 | 未改，仍是 `0.9.0`（D9） |
 | tag / Release | 未打、未建（D9） |

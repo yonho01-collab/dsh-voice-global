@@ -51,13 +51,18 @@
 github:yonho01-collab/dsh-voice-global
 ```
 
-也可以用发布包里附带的预构建 tarball（版本号以当前 Release 为准）：
+也可以把仓库拉下来，用本地路径安装（不依赖任何已发布的 Release 资产）：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/download/v0.5.0/dsh-voice-global-0.5.0.tgz
+git clone https://github.com/yonho01-collab/dsh-voice-global.git
+cd dsh-voice-global
+dsh plugin --profile desktop add "$PWD"
 ```
 
-**从本地目录（开发）**
+> 目前**没有可用的发布包**：GitHub 上的 Release 资产停在旧版本，装它会拿到几版之前的代码。
+> 正式发布之后，这里会换成指向那个 Release 安装包的固定命令。
+
+**在 DSH 界面里装本地目录**
 
 在 DSH 里：**插件 → 添加插件 → 本地目录**，选这个仓库的目录。
 

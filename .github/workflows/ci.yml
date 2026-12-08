@@ -56,7 +56,7 @@ jobs:
         run: npm test
 
   ui:
-    name: 通话窗口冒烟（Playwright，可跳过）
+    name: 通话窗口冒烟（Playwright）
     needs: core
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,53 +68,55 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: 装依赖
+      - name: 装依赖（含 devDependencies，playwright 锁在 1.65.2）
         run: npm ci --no-audit --no-fund
 
-      - name: 探测 Playwright
-        id: probe
+      - name: Playwright 必须可用（CI 不允许跳过）
         run: |
           MODULE="$(node -e "try{console.log(require.resolve('playwright'))}catch(e){process.exit(1)}" 2>/dev/null || true)"
           if [ -z "$MODULE" ]; then
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Playwright 未安装，UI 冒烟本次跳过"
-            exit 0
+            echo "::error title=test:ui 无法执行::CI 里找不到 playwright。它已锁在 devDependencies（1.65.2），检查 npm ci 是否装上了 dev 依赖。"
+            exit 1
           fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
           echo "VG_PLAYWRIGHT=$MODULE" >> "$GITHUB_ENV"
           echo "Playwright: $MODULE"
 
       - name: 装 Chromium
-        if: steps.probe.outputs.available == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: 指定浏览器可执行文件
-        if: steps.probe.outputs.available == 'true'
         run: |
           CHROME="$(node -e "console.log(require('playwright').chromium.executablePath())")"
+          if [ ! -x "$CHROME" ]; then
+            echo "::error title=Chromium 不可执行::$CHROME"
+            exit 1
+          fi
           echo "VG_CHROME=$CHROME" >> "$GITHUB_ENV"
           echo "Chromium: $CHROME"
 
-      - name: 跑 test:ui
-        if: steps.probe.outputs.available == 'true'
+      - name: 跑 test:ui（skip 直接判失败）
         run: |
           set -o pipefail
           npm run test:ui 2>&1 | tee ui.log
-          # 探测到浏览器却仍然 skip，说明环境不对，不能当通过
+
+          # CI 里跳过就是失败：跳过意味着这些检查项一条都没验证
           if grep -q '^skipped:' ui.log; then
-            echo "::error::探到 Playwright 但 test:ui 仍然跳过，按失败处理"
+            echo "::error title=test:ui 被跳过::CI 环境下 test:ui 报 skip，按失败处理"
+            sed -n '/^skipped:/,$p' ui.log >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-      - name: test:ui 未执行（明确标注，不算通过）
-        if: steps.probe.outputs.available != 'true'
-        run: |
-          echo "::warning title=test:ui 未执行::仓库没有 playwright 依赖，UI 冒烟本次没有跑，不代表通过"
+          # 一条断言都没跑，同样不能算绿
+          OK="$(grep -c '^ok' ui.log)" || OK=0
+          FAILED="$(grep -c '^FAIL' ui.log)" || FAILED=0
+          if [ "$OK" -lt 1 ]; then
+            echo "::error title=没有断言执行::test:ui 输出里没有任何 ok 行"
+            exit 1
+          fi
           {
-            echo "### ⚠️ test:ui 没有执行"
+            echo "### test:ui"
             echo ""
-            echo "仓库里没有 \`playwright\` 依赖，UI 冒烟本次**跳过**，**不代表通过**。"
-            echo ""
-            echo "要让它真正进门禁：把 \`playwright\` 加进 devDependencies（见 docs/delivery/RELEASE-0.10.0.md「阻塞项」）。"
-            echo "在当前状态下，0.10.0 发布门禁里的「\`test:ui\` 全过」这一条无法被满足。"
+            echo "- 通过：$OK 项"
+            echo "- 失败：$FAILED 项"
+            echo "- 跳过：0 项"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,8 @@
 | Node | **26**（见 `.nvmrc`） | CI 用 `actions/setup-node` 读 `.nvmrc`；本地 26.13.1 |
 | npm | 11.x | 用 `npm ci`（有 lockfile）/ `npm pack` |
 | 编译步骤 | **0.10.0 起有** | `src/index.js` 经 esbuild 产出单文件 `client.js`；`main`（0.9.0）上还没有这层 |
-| OS | Linux（CI）/ macOS（开发） | `scripts/verify-release.sh` 两种都跑得动 |
+| 浏览器测试 | `playwright` **1.65.2**（devDependencies，`--save-exact`） | `npm run test:ui` 需要；CI 里再跑 `npx playwright install --with-deps chromium` |
+| OS | Linux（CI）/ macOS（开发） | `scripts/verify-release.sh` 和 `test:ui` 两种都跑得动 |
 
 装依赖 + 构建：
 
@@ -61,8 +62,19 @@ npm run check          # 语法检查，同上
 
 ## 仅测试用的环境变量
 
-`test:ui`（`test/ui-smoke.mjs`）需要真实浏览器，**CI 不跑**，只在本地手动跑：
+`test:ui`（`test/ui-smoke.mjs`）需要真实浏览器。CI 里会跑；本地没装浏览器时允许 skip，但 skip 的条目在汇总里逐条列出，CI 里 skip 直接判失败。
 
-`VG_URL`、`VG_COOKIE`、`VG_PRESET`、`VG_TURNS`、`VG_CHROME`、`VG_PLAYWRIGHT`、`VG_CLIENT`
+浏览器解析顺序（`test/ui-smoke.mjs` 内实现，不再依赖任何机器的绝对路径）：
 
-`VG_CLIENT` 在 `test/pipeline.mjs` 里用来对比旧版 `client.js`。
+| 要找的东西 | 顺序 |
+| --- | --- |
+| Playwright 模块 | `VG_PLAYWRIGHT` → 本仓库 `node_modules`（`require.resolve`）→ `~/.npm/_npx/*/node_modules/playwright` |
+| Chromium | `VG_CHROME` → Playwright 自带 `chromium.executablePath()` → `ms-playwright` 缓存（macOS `~/Library/Caches/ms-playwright`，Linux `~/.cache/ms-playwright`） |
+
+其他变量：`VG_URL`、`VG_COOKIE`、`VG_PRESET`、`VG_TURNS`、`VG_CLIENT`（`VG_CLIENT` 在 `test/pipeline.mjs` 里用来对比旧版 `client.js`）。
+
+装浏览器：
+
+```sh
+npx playwright install chromium
+```

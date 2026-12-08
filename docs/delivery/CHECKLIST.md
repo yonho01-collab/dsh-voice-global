@@ -6,7 +6,7 @@
 
 - [ ] `main` 干净：`git status --short` 为空
 - [ ] **`npm test` 退出码 0**（2026-12-08 实测：main 上 171 项 ok）
-- [ ] **`npm run test:ui` 真的跑了**，输出里没有 `skipped:`（当前跑不了，见 [RELEASE-0.10.0.md](RELEASE-0.10.0.md) §5）
+- [ ] **`npm run test:ui` 真的跑了**，输出里没有 `skipped:`（`playwright@1.65.2` 已锁进 devDependencies；本机 65 项 ok）
 - [ ] 0.10.0 有构建层时：`npm run build` 后 `git diff --exit-code -- client.js` 为空
 - [ ] 版本号与 `CHANGELOG.md` 新增条目一致
 - [ ] 版本号符合 semver：行为变更 → minor；纯修复 → patch
