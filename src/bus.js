@@ -54,3 +54,6 @@ export function createBus(target = globalThis.window) {
     },
   }
 }
+
+/** The page-wide bus shared by the dock, the composer and the settings page. */
+export const appBus = createBus()

@@ -1,0 +1,102 @@
+/**
+ * Settings page: the header, the five cards and the save actions.
+ */
+import { appBus as bus, BUS } from '../../bus.js'
+import { STORAGE, VOICE_WORKSPACE_TITLE } from '../../shared/constants.js'
+import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../../shared/settings.js'
+import { t } from '../../shared/i18n.js'
+import { unwrap } from '../../shared/remote.js'
+import { createControls } from './controls.js'
+
+    /**
+     * Settings page for the call preferences this plugin owns.
+     * @param {any} ctx - client plugin context.
+     * @returns {Function} React component.
+     */
+export function createSettingsPage({ h, React, cards, speechOf }) {
+  return function VoiceGlobalSettings() {
+        const [draft, setDraft] = React.useState(() => loadSettings())
+        const [status, setStatus] = React.useState(null)
+        const [note, setNote] = React.useState('')
+        const [microphones, setMicrophones] = React.useState([])
+
+        React.useEffect(() => {
+          navigator.mediaDevices?.enumerateDevices?.().then(devices => {
+            setMicrophones(devices.filter(device => device.kind === 'audioinput' && device.deviceId))
+          }).catch(() => {})
+        }, [])
+
+        React.useEffect(() => {
+          let cancelled = false
+          const speech = speechOf()
+          if (!speech) {
+            setStatus({ available: false })
+            return
+          }
+          void (async () => {
+            try {
+              const catalog = unwrap(await speech.catalog(new AbortController().signal))
+              if (!cancelled) setStatus({ available: true, catalog })
+            } catch (error) {
+              if (!cancelled) setStatus({ available: false, error: String(error?.message ?? error) })
+            }
+          })()
+          return () => { cancelled = true }
+        }, [])
+
+        /** Write one setting into the local draft. */
+        const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
+        const save = () => {
+          setDraft(saveSettings(draft))
+          bus.emit(BUS.skinChanged)
+          // The composer phone button reads its own switch; tell it to repaint.
+          bus.emit(BUS.settingsChanged)
+          setNote(t('已保存', 'Saved'))
+          setTimeout(() => setNote(''), 1600)
+        }
+
+        const badge = status?.available
+          ? { text: t('可用', 'Ready'), bad: false }
+          : status === null
+            ? { text: t('检查中…', 'Checking…'), bad: false }
+            : { text: t('不可用', 'Unavailable'), bad: true }
+
+        const controls = createControls({ h, draft, set })
+
+        return h('div', { className: 'vg-set' },
+          h('div', { className: 'vg-set-head' },
+            h('h3', { className: 'vg-set-title' }, t(VOICE_WORKSPACE_TITLE, 'Voice channel')),
+            h('span', { className: 'vg-set-badge', 'data-state': badge.bad ? 'bad' : 'ok' },
+              h('i'), badge.text),
+          ),
+
+          h(cards.speech, { key: 'service' }),
+
+          h(cards.params, { key: 'params', controls, draft, set }),
+
+          h(cards.vad, { key: 'vad', controls, draft, set }),
+
+          h(cards.device, { key: 'device', controls, draft, set, status, microphones }),
+
+          h(cards.advanced, { key: 'advanced', controls, draft, set }),
+
+
+
+
+
+          h('div', { className: 'vg-set-actions' },
+            h('button', { type: 'button', className: 'vg-set-btn primary', onClick: save }, t('保存', 'Save')),
+            h('button', {
+              type: 'button',
+              className: 'vg-set-btn',
+              onClick: () => {
+                localStorage.removeItem(STORAGE.settings)
+                setDraft({ ...DEFAULT_SETTINGS })
+                setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
+              },
+            }, t('恢复默认', 'Restore defaults')),
+            note ? h('span', { className: 'vg-set-val', style: { marginLeft: 4 } }, note) : null,
+          ),
+        )
+    }
+}

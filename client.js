@@ -20,6 +20,7 @@ var CLIENT_INJECT = ["slots", "sessions", "remote", "remote.credentials"];
 var LOG_TAG = "voice-global";
 
 // src/bus.js
+var BUS = BUS_EVENTS;
 function createBus(target = globalThis.window) {
   return {
     /**
@@ -55,6 +56,7 @@ function createBus(target = globalThis.window) {
     }
   };
 }
+var appBus = createBus();
 
 // src/audio/endpoint.js
 var DEFAULTS = {
@@ -565,13 +567,2105 @@ async function playJobs(channel) {
   }
 }
 
+// src/shared/settings.js
+var DEFAULT_SETTINGS = {
+  hotkey: "Alt+V",
+  sessionTitle: VOICE_WORKSPACE_TITLE,
+  // The composer phone button, the entry the retired `voice-call` plugin
+  // used to own: one handler in every conversation, and it starts this
+  // channel instead of that plugin's per-session call.
+  composerEntry: true,
+  volume: 1,
+  // Short enough to feel responsive, long enough not to cut a hesitation.
+  silenceMs: 400,
+  threshold: 0.012,
+  minSpeechMs: 200,
+  maxUtteranceMs: 14e3,
+  maxChars: 600,
+  // A voice reply can start on its first clause instead of its first full
+  // stop. The comma cut usually sends the first synthesis request a second
+  // earlier, which is most of the delay a listener notices. 0 waits for the
+  // punctuation, the old behaviour.
+  firstChunkChars: 10,
+  // While the end-of-speech timer is still running, recognition can already
+  // be asked to transcribe the audio captured so far. If speaking resumes
+  // the guess is thrown away; if it does not, the transcript is ready by the
+  // time the utterance closes. 0 disables the speculative request.
+  prefillSilenceMs: 250,
+  // A slow model gets a short spoken placeholder after this long. The clip
+  // is synthesized at call start and cached, so the filler itself adds no
+  // delay to first sound. It is deliberately rarer than the old 1.5 s:
+  // hearing the same acknowledgement every turn felt mechanical. 0 disables.
+  fillerDelayMs: 2800,
+  // While the agent is thinking or running tools, drop microphone frames so
+  // a side conversation cannot interrupt the turn. The mic reopens when the
+  // turn ends or when the agent explicitly asks the user something.
+  autoMuteWhileThinking: true,
+  // auto follows the Host theme (the default: the bar should look like DSH);
+  // night / paper force one surface regardless of it.
+  skin: "auto",
+  /** 0 speaks the whole reply; a positive number caps it. */
+  maxSpokenSentences: 0,
+  inputDevice: "",
+  // Empty: the voice session uses the normal agent, and the Host's own call
+  // prompt (opened through personalAgent.call) supplies the spoken style.
+  agentPreset: "",
+  /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
+  speaker: "",
+  speechRate: 0,
+  pitch: 0,
+  style: "natural"
+};
+function loadSettings() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE.settings) ?? "{}");
+    const settings = { ...DEFAULT_SETTINGS, ...stored && typeof stored === "object" ? stored : {} };
+    if (stored?.spokenCapVersion !== 2 && settings.maxSpokenSentences === 2) {
+      settings.maxSpokenSentences = 0;
+    }
+    return settings;
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+function saveSettings(patch) {
+  const next = { ...loadSettings(), ...patch };
+  if ("maxSpokenSentences" in patch) next.spokenCapVersion = 2;
+  localStorage.setItem(STORAGE.settings, JSON.stringify(next));
+  return next;
+}
+
+// src/shared/i18n.js
+var ZH = typeof navigator !== "undefined" && /^zh/i.test(navigator.language || "");
+var t = (zh, en) => ZH ? zh : en;
+
+// src/ui/format.js
+function clockText(total) {
+  const seconds = Math.max(0, Math.floor(Number(total) || 0));
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+// src/ui/styles.js
+var STYLE_ID = "dsh-voice-global/ui";
+var SETTINGS_CSS = `
+/* D 稿设置页：分组卡片 + 行内控件，全部沿用 DSH 的卡片语言 */
+[data-slot="main"] .vg-set, .vg-set {
+  --vgs-line: var(--dsw-alias-border-subtle, rgba(0, 0, 0, .10));
+  --vgs-soft: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
+  --vgs-ink: inherit;
+  --vgs-muted: var(--dsw-alias-text-tertiary, #5f636b);
+  --vgs-head-bg: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
+  --vgs-btn: var(--dsw-alias-text-primary, #111214);
+  --vgs-btn-fg: var(--dsw-alias-bg-elevated, #fff);
+  display: flex; flex-direction: column; gap: 14px; max-width: 640px; padding: 2px 0 24px;
+  font: inherit; color: var(--vgs-ink); text-align: left;
+}
+.vg-set-head { display: flex; align-items: center; gap: 8px; }
+.vg-set-title { margin: 0; font-size: 16px; font-weight: 500; }
+.vg-set-badge {
+  height: 22px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px;
+  border-radius: 6px; background: var(--vgs-soft); font-size: 12px; color: var(--vgs-ink);
+}
+.vg-set-badge i { width: 6px; height: 6px; border-radius: 50%; background: #2f9e6f; }
+.vg-set-badge[data-state="bad"] i { background: #c2363d; }
+.vg-set-card {
+  border: 1px solid var(--vgs-line); border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-elevated, #fff); overflow: hidden;
+}
+.vg-set-card-head {
+  height: 40px; padding: 0 14px; display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--vgs-line); font-size: 13px; font-weight: 500;
+}
+.vg-set-card-head .sub { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--vgs-muted, #5f636b); }
+.vg-set-row {
+  min-height: 46px; padding: 8px 14px; display: flex; align-items: center; gap: 12px;
+}
+.vg-set-row + .vg-set-row { border-top: 1px solid var(--vgs-line); }
+.vg-set-key { width: 132px; flex: none; font-size: 13px; }
+.vg-set-key small { display: block; margin-top: 2px; font-size: 12px; color: var(--vgs-muted, #5f636b); }
+.vg-set-ctl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.vg-set-val { margin-left: auto; font-size: 12px; color: var(--vgs-muted, #5f636b); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vg-set-seg { height: 28px; padding: 2px; display: inline-flex; gap: 2px; border-radius: 8px; background: var(--vgs-soft); }
+.vg-set-seg button {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+  font: inherit; font-size: 12px; color: var(--vgs-muted); cursor: pointer; white-space: nowrap;
+}
+.vg-set-seg button[aria-pressed="true"] { background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
+.vg-set-input, .vg-set-select {
+  height: 30px; padding: 0 10px; box-sizing: border-box; border-radius: 8px; font: inherit; font-size: 13px;
+  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
+}
+.vg-set-input { flex: 1; min-width: 0; }
+.vg-set-input.num { flex: 0 0 96px; font-variant-numeric: tabular-nums; }
+.vg-set-select { flex: 1; min-width: 0; }
+.vg-set-range { flex: 1; min-width: 0; accent-color: var(--vgs-btn); height: 18px; }
+.vg-set-check { width: 16px; height: 16px; accent-color: var(--vgs-btn); cursor: pointer; }
+.vg-set-switch {
+  position: relative; width: 30px; height: 18px; flex: none; border-radius: 999px; border: 0;
+  background: var(--vgs-line); cursor: pointer; padding: 0;
+}
+.vg-set-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .24); transition: left .15s ease;
+}
+.vg-set-switch[aria-checked="true"] { background: var(--vgs-btn); }
+.vg-set-switch[aria-checked="true"]::after { left: 14px; background: var(--vgs-btn-fg); }
+.vg-set-creds { display: grid; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--vgs-line); background: var(--vgs-soft); }
+.vg-set-creds .vg-set-input { flex: none; width: 100%; }
+.vg-set-creds .vg-set-key { width: auto; display: block; margin: 2px 0 0; }
+.vg-set-note { margin: 0; padding: 0 14px 12px; font-size: 12px; line-height: 1.5; color: var(--vgs-muted); }
+.vg-set-actions { display: flex; align-items: center; gap: 8px; }
+.vg-set-btn {
+  height: 30px; padding: 0 14px; border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
+}
+.vg-set-btn.primary { border-color: transparent; background: var(--vgs-btn); color: var(--vgs-btn-fg); font-weight: 500; }
+.vg-set-btn:disabled { opacity: .55; cursor: default; }
+.vg-set-error { padding: 8px 14px; font-size: 12px; color: #c2363d; }
+.vg-set-details { border-top: 1px solid var(--vgs-line); }
+.vg-set-details summary {
+  height: 40px; padding: 0 14px; display: flex; align-items: center; cursor: pointer;
+  font-size: 13px; font-weight: 500; list-style: none;
+}
+.vg-set-details summary::-webkit-details-marker { display: none; }
+.vg-set-details summary::after { content: "⌄"; margin-left: auto; opacity: .5; }
+.vg-set-details[open] summary::after { content: "⌃"; }
+`;
+var SIDEBAR_CSS = `
+  .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
+  .vg-side-row { display: flex; width: 100%; min-width: 0; }
+  .vg-side-entry {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px;
+    padding: 0 9px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
+    color: var(--dsw-alias-label-secondary, #6a6a72); font: inherit; font-size: 13px; line-height: 1;
+    cursor: pointer; text-align: left; transition: background .12s ease, color .12s ease;
+  }
+  .vg-side-entry:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
+  .vg-side-entry:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
+  .vg-side-entry svg { flex: none; width: 16px; height: 16px; }
+  .vg-side-entry .vg-side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vg-side-entry .vg-side-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--dsw-alias-label-tertiary, #9a9aa2); }
+  .vg-side-entry.rail { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  .vg-side-entry.live { color: var(--dsw-alias-brand-primary, #2f6fed); }
+  .vg-side-entry.live .vg-side-time { color: var(--dsw-alias-brand-primary, #2f6fed); }
+  .vg-side-dot { width: 6px; height: 6px; border-radius: 3px; background: currentColor; box-shadow: 0 0 0 4px rgba(47,111,237,.12); flex: none; }
+`;
+var CALL_CSS = `
+/* DSH 原生通话条：浅色卡片语言，两档尺寸（compact 一条 / full 带对话），跟随宿主深浅色 */
+.vg-call-layer {
+  position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+  font-family: inherit; line-height: 1.5; text-align: left;
+}
+.vg-call, .vg-pill, .vg-fallback {
+  box-sizing: border-box; margin: 0; padding: 0; font-family: inherit; line-height: 1.5; text-align: left;
+}
+.vg-call {
+  --vg-bg: rgba(255, 255, 255, .97);
+  --vg-solid: #ffffff;
+  --vg-text: #1d1d20;
+  --vg-muted: #5f636b;
+  --vg-faint: #8a8f98;
+  --vg-line: rgba(0, 0, 0, .10);
+  --vg-hover: rgba(0, 0, 0, .05);
+  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
+  --vg-green: #1f7a58;
+  --vg-amber: #a15c00;
+  --vg-red: #c2363d;
+  --vg-btn: #111214;
+  --vg-btn-fg: #ffffff;
+  position: absolute; box-sizing: border-box; width: 300px; min-height: 82px; pointer-events: auto;
+  border: 1px solid var(--vg-line); border-radius: 12px; overflow: hidden;
+  display: flex; flex-direction: column;
+  color: var(--vg-text); background: var(--vg-bg);
+  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 14px 32px -10px rgba(15, 17, 21, .20);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  font-family: inherit; font-size: 13px; line-height: 1.5;
+  animation: vgIn .18s ease-out;
+}
+.vg-call[data-skin="night"] {
+  --vg-blue: var(--dsw-alias-brand-primary-dark, #86a8ff);
+  --vg-bg: rgba(33, 33, 36, .97);
+  --vg-solid: #232326;
+  --vg-text: #f5f5f6;
+  --vg-muted: #a8adb5;
+  --vg-faint: #8e939c;
+  --vg-line: rgba(255, 255, 255, .13);
+  --vg-hover: rgba(255, 255, 255, .07);
+  --vg-blue: var(--dsw-alias-brand-primary, #86a8ff);
+  --vg-green: #6fd2a6;
+  --vg-amber: #e0a94a;
+  --vg-red: #ff8f93;
+  --vg-btn: #f5f5f6;
+  --vg-btn-fg: #1d1d20;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 32px -8px rgba(0, 0, 0, .55);
+}
+@keyframes vgIn { from { opacity: 0; transform: translateY(6px) scale(.99); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .vg-call { animation: none; } }
+.vg-call[hidden], .vg-pill[hidden] { display: none; }
+
+/* 顶部一条：状态点、标题、状态、计时、图钉、收起、挂断，整条可拖动 */
+.vg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px 0 12px; box-sizing: border-box; cursor: grab; touch-action: none; user-select: none; }
+.vg-bar:active { cursor: grabbing; }
+.vg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
+.vg-call[data-mode="recording"] .vg-dot { background: var(--vg-green); }
+.vg-call[data-mode="speaking"] .vg-dot { background: var(--vg-green); }
+.vg-call[data-mode="thinking"] .vg-dot { background: var(--vg-amber); }
+.vg-call[data-mode="error"] .vg-dot { background: var(--vg-red); }
+.vg-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
+.vg-call[data-size="compact"] .vg-status { max-width: 96px; }
+.vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+.vg-timer { flex: none; font-size: 12px; color: var(--vg-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
+.vg-icon-btn {
+  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 6px;
+  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
+  cursor: pointer; transition: background .12s ease, color .12s ease;
+}
+.vg-icon-btn:hover { background: var(--vg-hover); color: var(--vg-text); }
+.vg-icon-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-icon-btn svg { width: 15px; height: 15px; display: block; }
+.vg-icon-btn.on { color: var(--vg-blue); }
+.vg-icon-btn.hang { color: var(--vg-red); }
+.vg-icon-btn.hang:hover { background: rgba(194, 54, 61, .10); }
+.vg-call[data-pinned="false"] .vg-pin { color: var(--vg-faint); }
+
+/* 对话：只在 full 档出现，默认展示最近两句 */
+.vg-scene { flex: 0 1 auto; min-height: 0; max-height: 196px; overflow: auto; padding: 4px 14px 12px; display: grid; align-content: start; gap: 6px; scrollbar-width: thin; }
+.vg-row { display: none; grid-template-columns: 22px 1fr; gap: 8px; }
+.vg-row.has-text { display: grid; }
+.vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
+.vg-row.ai .vg-who { color: var(--vg-text); }
+.vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
+.vg-call[data-size="compact"] .vg-scene { display: none; }
+.vg-call[data-size="full"] { min-height: 300px; }
+.vg-call[data-size="full"] .vg-scene { flex: 0 1 auto; border-top: 1px solid var(--vg-line); padding-top: 10px; }
+
+/* 底部一格：麦克风 / 音量 / 挂断 */
+.vg-controls { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 10px; }
+.vg-call[data-size="full"] .vg-controls { border-top: 1px solid var(--vg-line); padding-top: 10px; }
+.vg-action {
+  height: 30px; flex: 1 1 0; min-width: 0; padding: 0 8px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--vg-line); border-radius: 8px; background: var(--vg-solid);
+  font: inherit; font-size: 12px; color: var(--vg-text); cursor: pointer; white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease;
+}
+.vg-action:hover { background: var(--vg-hover); }
+.vg-action:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-action svg { width: 14px; height: 14px; flex: none; }
+.vg-action.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 40%, var(--vg-line)); }
+.vg-action.hang { flex: 0 0 auto; color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 35%, var(--vg-line)); }
+.vg-action.hang:hover { background: rgba(194, 54, 61, .08); }
+
+/* 收起后的胶囊：和通话条同一套语言，只是更小 */
+.vg-pill {
+  --vg-text: #1d1d20;
+  --vg-muted: #5f636b;
+  --vg-line: rgba(0, 0, 0, .10);
+  --vg-bg: rgba(255, 255, 255, .97);
+  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
+  --vg-red: #c2363d;
+  position: absolute; box-sizing: border-box; height: 38px; padding: 0 5px 0 11px;
+  border-radius: 999px; pointer-events: auto; display: flex; align-items: center; gap: 6px;
+  color: var(--vg-text); background: var(--vg-bg); border: 1px solid var(--vg-line);
+  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 12px 26px -10px rgba(15, 17, 21, .22);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  font-family: inherit; font-size: 12px; cursor: pointer; animation: vgIn .18s ease-out;
+}
+.vg-pill[data-skin="night"] {
+  --vg-text: #f5f5f6;
+  --vg-muted: #a8adb5;
+  --vg-line: rgba(255, 255, 255, .13);
+  --vg-bg: rgba(33, 33, 36, .97);
+  --vg-red: #ff8f93;
+  background: var(--vg-bg); color: var(--vg-text); border-color: var(--vg-line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 14px 28px -8px rgba(0, 0, 0, .5);
+}
+.vg-pill:focus-visible { outline: 2px solid var(--vg-blue, #2f6fed); outline-offset: 2px; }
+.vg-pill .vg-dot { background: var(--vg-blue); }
+.vg-pill.is-error .vg-dot { background: var(--vg-red); }
+.vg-pill-time { font-size: 12px; color: inherit; opacity: .82; font-variant-numeric: tabular-nums; }
+.vg-pill-name { font-size: 12px; color: inherit; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 76px; }
+.vg-pill-hang {
+  width: 28px; height: 28px; margin-left: 2px; flex: none; border: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer;
+  background: color-mix(in srgb, var(--vg-red) 12%, transparent); color: var(--vg-red);
+}
+.vg-pill-hang:hover { background: color-mix(in srgb, var(--vg-red) 20%, transparent); }
+.vg-pill-hang svg { width: 15px; height: 15px; display: block; }
+
+/* 侧栏入口占不到时兜底 */
+.vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
+  height: 32px; padding: 0 12px; border: 1px solid rgba(0, 0, 0, .12); border-radius: 8px; background: #fff; color: #1d1d20; font: inherit;
+  font-size: 13px; cursor: pointer; box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 10px 24px -12px rgba(15, 17, 21, .2); }
+.vg-fallback:hover { background: rgba(0, 0, 0, .04); }
+.vg-fallback[hidden] { display: none; }
+.vg-fallback svg { width: 16px; height: 16px; }
+`;
+var COMPOSER_CSS = `
+/* 空闲：输入框尾部的电话按钮，28px，和模型名一带的控件同档 */
+.vg-entry { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: none; }
+.vg-entry-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 28px; min-width: 28px; padding: 0 6px; box-sizing: border-box;
+  border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
+  color: var(--dsw-alias-label-secondary, #6a6a72);
+  font: inherit; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums;
+  cursor: pointer; transition: background .12s ease, color .12s ease;
+}
+.vg-entry-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
+.vg-entry-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
+.vg-entry-btn:disabled { opacity: .5; cursor: default; }
+.vg-entry-ico { display: grid; place-items: center; flex: none; }
+.vg-entry-ico svg { width: 18px; height: 18px; display: block; }
+@keyframes vg-entry-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .vg-entry[data-phase="starting"] .vg-entry-ico { animation: none; } }
+
+/* 通话中：宿主把这一行让给通话面板。宿主的 trailing 是 flex:0 0 auto，
+   隐藏工具栏后只剩我们，因此必须由面板自己把这条链撑满整行。 */
+/* 通话中：宿主的 row 带 container-type:inline-size，座位又长在 display:contents
+   的 anchor 里，父链宽度不可靠。面板因此绝对定位到输入卡片上，横向铺满，
+   视觉与全局通话条同构；卡片本身由宿主撑高，不会遮住上面的内容。 */
+[data-slot="${SLOTS.composer}"]:has(.vg-panel) {
+  position: static !important;
+}
+/* 面板自己带一套变量：浮条的 --vg-* 定义在 .vg-call 作用域里，面板不在
+   那棵树上，取不到就会让边框、底色、分隔线整条失效。 */
+.vg-panel {
+  --vg-text: var(--dsw-alias-label-primary, #1d1d20);
+  --vg-muted: var(--dsw-alias-label-secondary, #5f636b);
+  --vg-faint: var(--dsw-alias-label-tertiary, #8a8f98);
+  --vg-line: var(--dsw-alias-border-secondary, rgba(0, 0, 0, .10));
+  --vg-hover: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, .05));
+  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
+  --vg-green: #1f7a58;
+  --vg-amber: #a15c00;
+  --vg-red: #c2363d;
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  /* 贴着卡片底部向上长：卡片高度由宿主按内容决定，贴底才不会被裁 */
+  bottom: 8px;
+  z-index: 2;
+  box-sizing: border-box;
+  /* 与浮条同一套内边距节奏，让三段结构看起来是一家人 */
+  padding: 6px 8px 8px;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-elevated, #fff);
+  border: 1px solid var(--vg-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 拖出来之后：收窄成一张浮卡，压在内容之上，输入框重新露出来 */
+.vg-panel.floating {
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  z-index: 40;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
+  will-change: transform;
+}
+.vg-panel.floating .vg-panel-scene { max-height: 160px; }
+.vg-panel-dock {
+  flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
+  font-size: 12px; cursor: pointer;
+}
+.vg-panel-dock:hover { background: var(--vg-hover); color: var(--vg-text); }
+/* 标题栏是拖动把手 */
+.vg-panel-head { cursor: grab; touch-action: none; user-select: none; }
+.vg-panel.floating .vg-panel-head { cursor: grab; }
+.vg-panel-head:active { cursor: grabbing; }
+.vg-panel-head {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 26px; padding: 0 4px;
+}
+.vg-panel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
+.vg-panel-dot-listening, .vg-panel-dot-speaking { background: var(--vg-green); }
+.vg-panel-dot-thinking { background: var(--vg-amber); }
+.vg-panel-dot-error { background: var(--vg-red); }
+.vg-panel-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
+.vg-panel-status {
+  flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--vg-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.vg-panel-time { flex: none; font-size: 13px; color: var(--vg-muted); font-variant-numeric: tabular-nums; }
+
+/* 中间：你 / AI。说话人靠颜色和字重区分——「你」是次要色，「AI」是正文色
+   加一点字重，和浮条 .vg-row.ai .vg-who 同一规则。 */
+.vg-panel-scene {
+  display: grid; align-content: start; gap: 6px; min-width: 0;
+  max-height: 118px; overflow: auto; padding: 8px 4px 2px;
+  border-top: 1px solid var(--vg-line);
+  scrollbar-width: thin;
+}
+.vg-panel-row { display: grid; grid-template-columns: 26px 1fr; gap: 8px; min-width: 0; align-items: start; }
+.vg-panel-who {
+  font-size: 12px; line-height: 1.6; color: var(--vg-muted); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vg-panel-row.ai .vg-panel-who { color: var(--vg-text); font-weight: 600; }
+.vg-panel-text {
+  font-size: 13px; line-height: 1.6; color: var(--vg-muted);
+  word-break: break-word; white-space: pre-wrap; min-width: 0;
+}
+/* AI 的发言是正文：更深的颜色，读起来是一段回答而不是旁白 */
+.vg-panel-row.ai .vg-panel-text { color: var(--vg-text); }
+
+/* 深色主题：浮条靠 [data-theme] 切换，面板跟随同一套信号 */
+:is([data-theme="dark"], .dsh-dark, html[class*="dark"]) .vg-panel {
+  --vg-text: var(--dsw-alias-label-primary, #f5f5f6);
+  --vg-muted: var(--dsw-alias-label-secondary, #a8adb5);
+  --vg-faint: var(--dsw-alias-label-tertiary, #8a8f98);
+  --vg-line: var(--dsw-alias-border-secondary, rgba(255, 255, 255, .13));
+  --vg-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, .07));
+  --vg-green: #4ade80;
+  --vg-amber: #fbbf24;
+  --vg-red: #f87171;
+}
+.vg-panel-hint { margin: 0; padding: 10px 4px 4px; font-size: 12px; color: var(--vg-muted); border-top: 1px solid var(--vg-line); }
+
+/* 底部一格：静音 / 播放 / 挂断——铺满整行、平分宽度，与浮条 .vg-controls 同构 */
+.vg-panel-controls {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 4px 0; border-top: 1px solid var(--vg-line);
+}
+.vg-panel-btn {
+  /* 三个按钮平分一行，但内容居中成一簇，不跟着宽度被拉开 */
+  flex: 1 1 0; min-width: 0; max-width: 168px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 10px; box-sizing: border-box;
+  border: 0; border-radius: var(--dsw-radius-md, 8px);
+  background: transparent; color: var(--vg-text);
+  font: inherit; font-size: 13px; cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
+}
+.vg-panel-btn:hover:not(:disabled) { background: var(--vg-hover); }
+.vg-panel-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-panel-btn.on { background: var(--vg-hover); }
+/* Agent-driven mute: the mic is closed but not by you, so it reads as amber
+   rather than the neutral manual-mute state. */
+.vg-panel-btn.auto { background: color-mix(in srgb, var(--vg-amber) 12%, transparent); color: var(--vg-amber); }
+.vg-panel-btn.hang { color: var(--vg-red); }
+.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vg-red) 10%, transparent); }
+.vg-panel-btn:disabled { opacity: .5; cursor: default; }.vg-panel-btn:disabled { opacity: .5; cursor: default; }
+.vg-panel-btn.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 38%, var(--vg-line)); }
+.vg-panel-btn.hang { color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 34%, var(--vg-line)); }
+.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vg-red) 8%, transparent); }
+.vg-panel-btn.hang .vg-panel-ico svg { transform: rotate(135deg); }
+.vg-panel-ico { display: grid; place-items: center; flex: none; }
+.vg-panel-ico svg { width: 16px; height: 16px; display: block; }
+`;
+function installStyles() {
+  if (typeof document === "undefined" || !document.head) return () => {
+  };
+  if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return () => {
+  };
+  const style = document.createElement("style");
+  style.dataset.plugin = "dsh-voice-global";
+  style.dataset.pluginCss = STYLE_ID;
+  style.textContent = `${SIDEBAR_CSS}
+${CALL_CSS}
+${COMPOSER_CSS}
+${SETTINGS_CSS}`;
+  document.head.appendChild(style);
+  return () => style.remove();
+}
+
+// src/ui/dom.js
+var SVG_NS = "http://www.w3.org/2000/svg";
+var PHONE_PATH = "M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z";
+var el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== void 0) node.textContent = text;
+  return node;
+};
+var icon = (d, options = {}) => {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  if (options.stroke === false) {
+    svg.setAttribute("fill", "currentColor");
+  } else {
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.7");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+  }
+  for (const part of Array.isArray(d) ? d : [d]) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", part);
+    if (options.transform) path.setAttribute("transform", options.transform);
+    svg.appendChild(path);
+  }
+  return svg;
+};
+var MIC_ICON = ["M9 3.5h6v10a3 3 0 0 1-6 0z", "M5.5 11.5a6.5 6.5 0 0 0 13 0", "M12 18v3"];
+var SPEAKER_ICON = ["M4 9.5h3l4-3v11l-4-3H4z", "M15.5 9a4 4 0 0 1 0 6"];
+var PIN_ICON = ["M12 16v5", "M9.5 4h5l-1 6 3 3v1h-9v-1l3-3z"];
+var MINUS_ICON = ["M5 12h14"];
+var CHEVRON_ICON = { down: ["M6 9l6 6 6-6"], up: ["M6 15l6-6 6 6"] };
+
+// src/ui/dock/error-card.js
+var statusFor = (state, compactStatus = false) => {
+  if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
+  if (state.phase === "starting") return t("连接中…", "Connecting…");
+  if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
+    return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
+  }
+  if (state.recording) return t("正在听你说…", "Listening to you…");
+  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
+  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
+  const activity = String(state.activity || "");
+  if (state.agentActive === true || state.phase === "thinking") {
+    if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
+    if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
+    return t(
+      `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
+      `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
+    );
+  }
+  if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
+  return compactStatus ? t("在听", "Listening") : t("在听 · 直接说话", "Listening · just talk");
+};
+
+// src/ui/dock/bar.js
+function createBar() {
+  const bar = el("div", "vg-bar");
+  bar.appendChild(el("span", "vg-dot"));
+  bar.appendChild(el("span", "vg-title", t("语音通话", "Voice call")));
+  const status = el("div", "vg-status", t("连接中…", "Connecting…"));
+  bar.appendChild(status);
+  const timer = el("span", "vg-timer", "00:00");
+  bar.appendChild(timer);
+  const pinButton = el("button", "vg-icon-btn vg-pin");
+  pinButton.type = "button";
+  pinButton.title = t("固定在右下角", "Pin to the corner");
+  pinButton.setAttribute("aria-pressed", "false");
+  pinButton.appendChild(icon(PIN_ICON));
+  bar.appendChild(pinButton);
+  const sizeButton = el("button", "vg-icon-btn vg-size");
+  sizeButton.type = "button";
+  sizeButton.title = t("展开对话", "Show transcript");
+  sizeButton.setAttribute("aria-expanded", "false");
+  const sizeGlyph = icon(CHEVRON_ICON.down);
+  sizeButton.appendChild(sizeGlyph);
+  bar.appendChild(sizeButton);
+  const minButton = el("button", "vg-icon-btn vg-min");
+  minButton.type = "button";
+  minButton.title = t("收起为小胶囊", "Collapse to pill");
+  minButton.appendChild(icon(MINUS_ICON));
+  bar.appendChild(minButton);
+  const hang = el("button", "vg-icon-btn hang vg-hang");
+  hang.type = "button";
+  hang.title = t("挂断", "Hang up");
+  hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
+  bar.appendChild(hang);
+  return { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang };
+}
+
+// src/ui/dock/pill.js
+function createPill() {
+  const pill = el("div", "vg-pill");
+  pill.hidden = true;
+  pill.setAttribute("role", "button");
+  pill.setAttribute("aria-label", t("展开语音通话窗口", "Expand the call window"));
+  pill.tabIndex = 0;
+  pill.appendChild(el("span", "vg-dot"));
+  const pillTime = el("span", "vg-pill-time", "00:00");
+  pill.appendChild(pillTime);
+  const pillName = el("span", "vg-pill-name", t("通话中", "In call"));
+  pill.appendChild(pillName);
+  const pillHang = el("button", "vg-pill-hang");
+  pillHang.type = "button";
+  pillHang.title = t("挂断", "Hang up");
+  pillHang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
+  pill.appendChild(pillHang);
+  return { pill, pillTime, pillName, pillHang };
+}
+
+// src/ui/dock/index.js
+function attachDock(ctx, channel, gate = {}, helpers = {}) {
+  const matchesHotkey = helpers.matchesHotkey ?? (() => false);
+  if (typeof document === "undefined" || document.body === void 0) return () => {
+  };
+  let seatObserver = null;
+  if (!channel || typeof channel.getSnapshot !== "function") return () => {
+  };
+  const layer = el("div", "vg-call-layer");
+  const call = el("div", "vg-call");
+  call.hidden = true;
+  call.setAttribute("role", "dialog");
+  call.setAttribute("aria-label", t("语音通话", "Voice call"));
+  const { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang } = createBar();
+  const scene = el("div", "vg-scene");
+  const row = (className, who) => {
+    const node = el("div", `vg-row${className === "" ? "" : ` ${className}`}`);
+    node.appendChild(el("span", "vg-who", who));
+    const text = el("span", "vg-text");
+    node.appendChild(text);
+    scene.appendChild(node);
+    return { node, text };
+  };
+  const meRow = row("", t("你", "You"));
+  const aiRow = row("ai", "AI");
+  const controls = el("div", "vg-controls");
+  const action = (paths, label, extra = "") => {
+    const button = el("button", `vg-action${extra === "" ? "" : ` ${extra}`}`);
+    button.type = "button";
+    button.appendChild(icon(paths, extra === "hang" ? { stroke: false, transform: "rotate(135 12 12)" } : {}));
+    const labelNode = el("span", "vg-action-label", label);
+    button.appendChild(labelNode);
+    controls.appendChild(button);
+    return { button, label: labelNode };
+  };
+  const micControl = action(MIC_ICON, t("静音", "Mute"));
+  const speakerControl = action(SPEAKER_ICON, t("播放", "Speaker"));
+  const hangControl = action(PHONE_PATH, t("挂断", "Hang up"), "hang");
+  call.appendChild(bar);
+  call.appendChild(scene);
+  call.appendChild(controls);
+  layer.appendChild(call);
+  const { pill, pillTime, pillName, pillHang } = createPill();
+  layer.appendChild(pill);
+  const fallback = el("button", "vg-fallback");
+  fallback.type = "button";
+  fallback.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(-8 12 12)" }));
+  fallback.appendChild(el("span", "", t("语音通话", "Voice call")));
+  fallback.hidden = true;
+  fallback.addEventListener("click", () => {
+    if (typeof gate.dial === "function") void gate.dial(channel, {});
+    else void channel.start();
+  });
+  layer.appendChild(fallback);
+  let fallbackEnabled = false;
+  const onEntryFailed = () => {
+    fallbackEnabled = true;
+    update();
+  };
+  const offEntryFailed = appBus.on(BUS.entryFailed, onEntryFailed);
+  document.body.appendChild(layer);
+  const readWindowState = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE.window) ?? "{}");
+      return raw !== null && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  };
+  const writeWindowState = (patch) => {
+    try {
+      localStorage.setItem(STORAGE.window, JSON.stringify({ ...readWindowState(), ...patch }));
+    } catch {
+    }
+  };
+  const stored = readWindowState();
+  const CALL_SIZES = {
+    compact: { width: 300, height: 82 },
+    full: { width: 300, height: 300 }
+  };
+  const PILL_WIDTH = 176;
+  const PILL_HEIGHT = 38;
+  const toSize = (value) => Object.hasOwn(CALL_SIZES, value) ? value : "compact";
+  const storedNumber = (value, fallback2) => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback2;
+  let size = toSize(stored.size);
+  let pinned = stored.pinned !== false;
+  let minimized = stored.minimized === true;
+  let manualPosition = {
+    x: Number.isFinite(stored.x) ? stored.x : null,
+    y: Number.isFinite(stored.y) ? stored.y : null
+  };
+  let position = {
+    x: storedNumber(stored.x, 0),
+    y: storedNumber(stored.y, 0)
+  };
+  const clampRect = (x, y, width, height) => {
+    const margin = 8;
+    const maxX = Math.max(margin, window.innerWidth - width - margin);
+    const maxY = Math.max(margin, window.innerHeight - Math.min(height, window.innerHeight - 2 * margin) - margin);
+    return {
+      x: Math.min(Math.max(margin, x), maxX),
+      y: Math.min(Math.max(margin, y), maxY)
+    };
+  };
+  const dockSize = () => {
+    const box = CALL_SIZES[size];
+    return {
+      width: Math.min(box.width, window.innerWidth - 16),
+      height: Math.min(box.height, window.innerHeight - 24)
+    };
+  };
+  const cornerPosition = (width, height) => ({
+    x: Math.max(8, window.innerWidth - width - 24),
+    y: Math.max(8, window.innerHeight - height - 24)
+  });
+  const applyPosition = () => {
+    const { width, height } = dockSize();
+    call.dataset.size = size;
+    call.dataset.pinned = String(pinned);
+    const anchor = pinned ? cornerPosition(width, height) : {
+      x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
+      y: manualPosition.y ?? 52
+    };
+    call.style.left = "0px";
+    call.style.top = "0px";
+    const rendered = call.getBoundingClientRect();
+    const liveHeight = rendered.height > 0 ? rendered.height : height;
+    position = clampRect(anchor.x, anchor.y, width, liveHeight);
+    call.style.left = `${position.x}px`;
+    call.style.top = `${position.y}px`;
+    sizeButton.title = size === "full" ? t("收起对话", "Hide transcript") : t("展开对话", "Show transcript");
+    sizeButton.setAttribute("aria-expanded", size === "full" ? "true" : "false");
+    sizeGlyph.replaceChildren(icon(CHEVRON_ICON[size === "full" ? "up" : "down"]));
+    const pillPosition = clampRect(position.x, position.y, PILL_WIDTH, PILL_HEIGHT);
+    pill.style.left = `${pillPosition.x}px`;
+    pill.style.top = `${pillPosition.y}px`;
+  };
+  const persistGeometry = () => {
+    writeWindowState({ size, pinned, x: manualPosition.x, y: manualPosition.y });
+  };
+  const hostIsDark = () => {
+    const root = document.documentElement;
+    const theme = root?.dataset?.theme ?? root?.getAttribute?.("data-theme");
+    if (theme === "dark") return true;
+    if (theme === "light") return false;
+    const className = String(root?.className ?? "");
+    if (/(^|\s)dark(\s|$)/.test(className)) return true;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
+  };
+  const resolveSkin = () => {
+    const chosen = loadSettings().skin || "auto";
+    if (chosen === "night" || chosen === "paper") return chosen === "night" ? "night" : "day";
+    return hostIsDark() ? "night" : "day";
+  };
+  let paintedSkin = resolveSkin();
+  const applySkin = () => {
+    paintedSkin = resolveSkin();
+    call.dataset.skin = paintedSkin;
+    pill.dataset.skin = paintedSkin;
+  };
+  let snapshot = channel.getSnapshot();
+  let previousPhase = snapshot.phase;
+  const shortText = (text) => {
+    const value = String(text ?? "").replace(/\s+/g, " ").trim();
+    return value.length > 180 ? `${value.slice(0, 180)}…` : value;
+  };
+  const update = () => {
+    snapshot = channel.getSnapshot();
+    const active = snapshot.phase !== "idle";
+    if (snapshot.phase === "starting" && previousPhase === "idle") minimized = false;
+    if (snapshot.phase === "error") minimized = false;
+    previousPhase = snapshot.phase;
+    call.hidden = !active || minimized;
+    pill.hidden = !active || !minimized;
+    fallback.hidden = active || !fallbackEnabled;
+    if (!active) return;
+    applyPosition();
+    applySkin();
+    const mode = snapshot.phase === "error" ? "error" : snapshot.recording ? "recording" : snapshot.phase === "speaking" ? "speaking" : snapshot.phase === "thinking" ? "thinking" : "listening";
+    call.dataset.mode = mode;
+    status.textContent = statusFor(snapshot, size === "compact");
+    const clock = clockText(snapshot.duration);
+    timer.textContent = clock;
+    pillTime.textContent = clock;
+    pillName.textContent = snapshot.phase === "error" ? t("出错", "Error") : snapshot.recording ? t("在听你说…", "Listening") : snapshot.phase === "thinking" ? snapshot.stage === "queued" ? t("等上一轮", "Queued") : snapshot.stage === "transcribing" ? t("识别中", "Transcribing") : t("思考中", "Thinking") : snapshot.phase === "speaking" ? t("AI 说话中", "AI speaking") : snapshot.phase === "starting" ? t("连接中", "Connecting") : t("在听", "Listening");
+    call.setAttribute("aria-label", `${t("语音通话", "Voice call")} · ${status.textContent}`);
+    const user = shortText(snapshot.userText);
+    const ai = shortText(snapshot.assistantText);
+    meRow.text.textContent = user;
+    meRow.node.classList.toggle("has-text", user !== "");
+    if (ai === "" && mode === "thinking") {
+      aiRow.text.textContent = t("正在想…", "Thinking…");
+      aiRow.node.classList.add("has-text");
+    } else {
+      aiRow.text.textContent = ai;
+      aiRow.node.classList.toggle("has-text", ai !== "");
+    }
+    scene.scrollTop = scene.scrollHeight;
+    const micMuted = snapshot.micMuted === true || snapshot.autoMuted === true;
+    micControl.button.classList.toggle("on", micMuted);
+    micControl.button.title = snapshot.autoMuted === true && snapshot.micMuted !== true ? t("AI 思考中已自动静音，点一下开麦", "Auto-muted while the agent works; tap to open") : snapshot.micMuted ? t("取消静音", "Unmute") : t("静音", "Mute");
+    micControl.label.textContent = snapshot.micMuted === true ? t("取消静音", "Unmute") : snapshot.autoMuted === true ? t("自动静音", "Auto-muted") : t("静音", "Mute");
+    const speakerMuted = snapshot.speakerMuted === true;
+    speakerControl.button.classList.toggle("on", speakerMuted);
+    speakerControl.label.textContent = speakerMuted ? t("静音", "Muted") : t("播放", "Speaker");
+    speakerControl.button.title = speakerMuted ? t("恢复播放", "Unmute the reply") : t("静音播放", "Mute the reply");
+    pinButton.setAttribute("aria-pressed", pinned ? "true" : "false");
+    pinButton.classList.toggle("on", pinned);
+    pinButton.title = pinned ? t("已固定在右下角", "Pinned to the corner") : t("固定在右下角", "Pin to the corner");
+    pill.classList.toggle("is-error", snapshot.phase === "error");
+  };
+  const collapse = () => {
+    minimized = true;
+    writeWindowState({ minimized: true });
+    update();
+  };
+  const expand = () => {
+    minimized = false;
+    writeWindowState({ minimized: false });
+    update();
+  };
+  minButton.addEventListener("click", collapse);
+  pill.addEventListener("click", (event) => {
+    if (event.target.closest("button")) return;
+    expand();
+  });
+  pill.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    expand();
+  });
+  micControl.button.addEventListener("click", () => {
+    channel.toggleMicMute();
+  });
+  speakerControl.button.addEventListener("click", () => {
+    channel.toggleSpeakerMute();
+  });
+  hang.addEventListener("click", () => void channel.stop());
+  hangControl.button.addEventListener("click", () => void channel.stop());
+  pillHang.addEventListener("click", (event) => {
+    event.stopPropagation();
+    void channel.stop();
+  });
+  sizeButton.addEventListener("click", () => {
+    size = size === "full" ? "compact" : "full";
+    persistGeometry();
+    update();
+  });
+  pinButton.addEventListener("click", () => {
+    if (pinned) {
+      pinned = false;
+      manualPosition = { x: position.x, y: position.y };
+    } else {
+      pinned = true;
+    }
+    persistGeometry();
+    update();
+  });
+  let drag = null;
+  const startDrag = (event) => {
+    if (event.button !== void 0 && event.button !== 0) return;
+    if (event.target.closest("button")) return;
+    const rect = call.getBoundingClientRect();
+    drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, pointerId: event.pointerId };
+    if (pinned) {
+      pinned = false;
+      manualPosition = { x: rect.left, y: rect.top };
+    }
+    call.style.transition = "none";
+    document.body.style.userSelect = "none";
+    try {
+      call.setPointerCapture(event.pointerId);
+    } catch {
+    }
+    event.preventDefault();
+  };
+  const moveDrag = (event) => {
+    if (drag === null || event.pointerId !== drag.pointerId) return;
+    manualPosition = { x: event.clientX - drag.dx, y: event.clientY - drag.dy };
+    applyPosition();
+  };
+  const endDrag = (event) => {
+    if (drag === null || event.pointerId !== void 0 && event.pointerId !== drag.pointerId) return;
+    drag = null;
+    call.style.transition = "";
+    document.body.style.userSelect = "";
+    persistGeometry();
+  };
+  bar.addEventListener("pointerdown", startDrag);
+  call.addEventListener("pointermove", moveDrag);
+  call.addEventListener("pointerup", endDrag);
+  call.addEventListener("pointercancel", endDrag);
+  const onShowWindow = () => {
+    minimized = false;
+    writeWindowState({ minimized: false });
+    update();
+  };
+  const onResize = () => {
+    applyPosition();
+  };
+  const onSkinChanged = () => {
+    applySkin();
+  };
+  const offShowWindow = appBus.on(BUS.showWindow, onShowWindow);
+  const offSkinChanged = appBus.on(BUS.skinChanged, onSkinChanged);
+  window.addEventListener("resize", onResize);
+  const themeObserver = typeof MutationObserver === "function" ? new MutationObserver(() => {
+    applySkin();
+  }) : null;
+  themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  const themeQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const onThemeQuery = () => {
+    applySkin();
+  };
+  themeQuery?.addEventListener?.("change", onThemeQuery);
+  const onKey = (event) => {
+    if (!matchesHotkey(event, loadSettings().hotkey)) return;
+    if (channel.getSnapshot().phase === "idle") {
+      if (typeof gate.dial === "function") void gate.dial(channel, {});
+      else void channel.start();
+    } else {
+      void channel.stop();
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  const unsubscribe = channel.subscribe(update);
+  update();
+  return () => {
+    unsubscribe();
+    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("resize", onResize);
+    offShowWindow();
+    offSkinChanged();
+    offEntryFailed();
+    themeObserver?.disconnect();
+    themeQuery?.removeEventListener?.("change", onThemeQuery);
+    seatObserver?.disconnect();
+    seatObserver = null;
+    layer.remove();
+    void channel.stop();
+  };
+}
+
+// src/ui/sidebar.js
+function createSidebarEntry({ h, React }) {
+  return function makeSidebarEntry(channel, gate = {}) {
+    function SidebarPhoneIcon() {
+      return h("svg", {
+        viewBox: "0 0 24 24",
+        "aria-hidden": true,
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 1.7,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      }, h("path", {
+        d: "M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
+      }));
+    }
+    return function VoiceSidebarEntry({ children = null, wide = true } = {}) {
+      const [snapshot, setSnapshot] = React.useState(() => channel.getSnapshot());
+      React.useEffect(() => {
+        const unsubscribe = channel.subscribe(() => setSnapshot(channel.getSnapshot()));
+        return unsubscribe;
+      }, []);
+      const active = snapshot.phase !== "idle";
+      const seconds = Math.max(0, Math.floor(Number(snapshot.duration) || 0));
+      const title = active ? t("打开语音通话窗口", "Open the call window") : t("开始语音通话", "Start a voice call");
+      const label = active ? `${clockText(seconds)} · ${t("通话中", "In call")}` : t("语音通话", "Voice call");
+      const classes = ["vg-side-entry", wide ? "" : "rail", active ? "live" : ""].filter(Boolean).join(" ");
+      return h(
+        "div",
+        { style: { display: "grid", gap: 4, width: "100%", minWidth: 0 } },
+        h("div", { style: { display: "flex", width: "100%", minWidth: 0 } }, children),
+        h(
+          "button",
+          {
+            type: "button",
+            className: classes,
+            title,
+            "aria-label": title,
+            "data-testid": "voice-global-sidebar-entry",
+            onClick: () => {
+              if (!active) {
+                if (typeof gate.dial === "function") void gate.dial(channel, {});
+                else void channel.start();
+              } else appBus.emit(BUS.showWindow);
+            }
+          },
+          h(SidebarPhoneIcon),
+          wide ? h("span", { className: "vg-side-label" }, t("语音通话", "Voice call")) : null,
+          wide && active ? h("span", { className: "vg-side-time" }, clockText(seconds)) : null,
+          active ? h("span", { className: "vg-side-dot" }) : null
+        )
+      );
+    };
+  };
+}
+
+// src/shared/channel-state.js
+var IDLE_SNAPSHOT = Object.freeze({
+  phase: "idle",
+  level: 0,
+  userText: "",
+  assistantText: "",
+  error: null,
+  sessionId: null,
+  duration: 0,
+  recording: false,
+  stage: "",
+  activity: "",
+  agentActive: false,
+  agentMs: 0,
+  waitedMs: 0,
+  micMuted: false,
+  speakerMuted: false,
+  autoMuted: false
+});
+
+// src/ui/composer.js
+function createComposerEntry({ h, React }) {
+  function phoneIcon(down) {
+    return h("svg", {
+      viewBox: "0 0 24 24",
+      width: 18,
+      height: 18,
+      "aria-hidden": true,
+      style: { display: "block", transform: down ? "rotate(135deg)" : "none" }
+    }, h("path", {
+      fill: "currentColor",
+      d: "M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
+    }));
+  }
+  return function makeComposerEntry(getChannel) {
+    const statusOf = (state) => {
+      if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
+      if (state.phase === "starting") return t("连接中…", "Connecting…");
+      if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
+        return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
+      }
+      if (state.recording) return t("正在听你说…", "Listening to you…");
+      const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
+      const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
+      const activity = String(state.activity || "");
+      if (state.agentActive === true || state.phase === "thinking") {
+        if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
+        if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
+        return t(
+          `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
+          `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
+        );
+      }
+      if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
+      return t("在听 · 直接说话", "Listening · just talk");
+    };
+    const panel = (rows, status, state, locked, live, mic, spot, dragPanel, resetPanelSpot, panelRef) => h(
+      "div",
+      {
+        ref: panelRef,
+        className: `vg-panel${spot === null ? "" : " floating"}`,
+        "data-testid": "voice-global-composer-panel",
+        style: spot === null ? void 0 : { transform: `translate(${spot.dx}px, ${spot.dy}px)` }
+      },
+      h(
+        "div",
+        {
+          className: "vg-panel-head",
+          // Drag anywhere on the header. A draggable gutter lets the user push
+          // the panel aside and type into the composer while the reply is read
+          // aloud, without hanging up.
+          onPointerDown: (event) => dragPanel(event),
+          onDoubleClick: () => resetPanelSpot(),
+          title: t("拖动可移到别处，空出输入框；双击回到原位", "Drag to move it aside and free the composer; double-click to restore")
+        },
+        h("span", { className: `vg-panel-dot vg-panel-dot-${state.phase === "error" ? "error" : state.recording ? "live" : state.phase}` }),
+        h("span", { className: "vg-panel-title" }, t("语音通话", "Voice call")),
+        h("span", { className: "vg-panel-status", role: "status" }, status),
+        h("span", { className: "vg-panel-time" }, clockText(state.duration)),
+        spot === null ? null : h("button", {
+          key: "dock",
+          type: "button",
+          className: "vg-panel-dock",
+          title: t("收回输入框", "Put it back in the composer"),
+          "aria-label": t("收回输入框", "Put it back in the composer"),
+          onClick: resetPanelSpot,
+          onMouseDown: (event) => event.stopPropagation()
+        }, h("span", { "aria-hidden": true }, "▣"))
+      ),
+      rows.length === 0 ? h("p", { className: "vg-panel-hint" }, t("直接说话，说完停一下就自动发送", "Just talk; a pause sends it")) : h("div", { className: "vg-panel-scene" }, ...rows.map((row) => h(
+        "div",
+        { className: `vg-panel-row${row.ai ? " ai" : ""}`, key: row.key },
+        h("span", { className: "vg-panel-who" }, row.who),
+        h("span", { className: "vg-panel-text" }, row.text)
+      ))),
+      h(
+        "div",
+        { className: "vg-panel-controls" },
+        h(
+          "button",
+          {
+            type: "button",
+            // Auto-mute (the Agent is working) silences the microphone just like
+            // the manual switch does, so the control has to look muted either way
+            // — otherwise the icon claims the mic is live while it is not.
+            className: `vg-panel-btn${mic.muted ? " on" : ""}${mic.auto ? " auto" : ""}`,
+            "aria-pressed": mic.muted ? "true" : "false",
+            "data-auto-muted": mic.auto ? "true" : "false",
+            disabled: locked,
+            title: mic.auto ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : mic.muted ? t("取消静音", "Unmute") : t("静音", "Mute"),
+            onClick: () => live.toggleMicMute(),
+            onMouseDown: (event) => event.preventDefault()
+          },
+          h("span", { className: "vg-panel-ico" }, h(MicGlyph, { muted: mic.muted || mic.auto, auto: mic.auto })),
+          h("span", null, mic.label)
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: `vg-panel-btn${state.speakerMuted === true ? " on" : ""}`,
+            "aria-pressed": state.speakerMuted === true ? "true" : "false",
+            disabled: locked,
+            title: state.speakerMuted ? t("恢复播放", "Unmute the reply") : t("静音播放", "Mute the reply"),
+            onClick: () => live.toggleSpeakerMute(),
+            onMouseDown: (event) => event.preventDefault()
+          },
+          h("span", { className: "vg-panel-ico" }, h(SpeakerGlyph)),
+          h("span", null, state.speakerMuted ? t("恢复播放", "Unmute") : t("播放", "Speaker"))
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "vg-panel-btn hang",
+            disabled: locked,
+            title: t("挂断", "Hang up"),
+            onClick: () => void live.stop(),
+            onMouseDown: (event) => event.preventDefault()
+          },
+          h("span", { className: "vg-panel-ico" }, h(PhoneGlyph, { hangup: true })),
+          h("span", null, t("挂断", "Hang up"))
+        )
+      )
+    );
+    return function VoiceComposerEntry({ locked = false, onActiveChange, channel: scoped, startCall } = {}) {
+      const channel = scoped ?? getChannel() ?? null;
+      const [snapshot, setSnapshot] = React.useState(() => channel?.getSnapshot() ?? IDLE_SNAPSHOT);
+      const [lastUtterance, setLastUtterance] = React.useState("");
+      const [spot, setSpot] = React.useState(null);
+      const dragRef = React.useRef(null);
+      const panelRef = React.useRef(null);
+      const moveTo = (dx, dy) => {
+        const node = panelRef.current;
+        const box = node?.getBoundingClientRect() ?? { left: 0, top: 0, width: 360, height: 140 };
+        const baseLeft = box.left - (spot?.dx ?? 0);
+        const baseTop = box.top - (spot?.dy ?? 0);
+        const maxDx = Math.max(0, window.innerWidth - baseLeft - box.width - 8);
+        const minDx = -(baseLeft - 8);
+        const maxDy = Math.max(0, window.innerHeight - baseTop - box.height - 8);
+        const minDy = -(baseTop - 8);
+        setSpot({
+          dx: Math.round(Math.min(Math.max(minDx, dx), maxDx)),
+          dy: Math.round(Math.min(Math.max(minDy, dy), maxDy))
+        });
+      };
+      const dragPanel = (event) => {
+        if (event.button !== void 0 && event.button !== 0) return;
+        if (event.target?.closest?.("button")) return;
+        const panel2 = event.currentTarget?.closest?.(".vg-panel");
+        if (panel2 === null || panel2 === void 0) return;
+        const box = panel2.getBoundingClientRect();
+        dragRef.current = { offsetX: event.clientX - box.left, offsetY: event.clientY - box.top, moved: false, box };
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const startDx = spot?.dx ?? 0;
+        const startDy = spot?.dy ?? 0;
+        const onMove = (move) => {
+          const drag = dragRef.current;
+          if (drag === null) return;
+          const dx = move.clientX - startX;
+          const dy = move.clientY - startY;
+          if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+          drag.moved = true;
+          moveTo(startDx + dx, startDy + dy);
+        };
+        const onUp = () => {
+          dragRef.current = null;
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        if (event.detail === 0 || event.pointerType === "mouse") {
+          try {
+            window.getSelection()?.removeAllRanges();
+          } catch {
+          }
+        }
+      };
+      const resetPanelSpot = () => setSpot(null);
+      const enabled = loadSettings().composerEntry !== false;
+      React.useEffect(() => {
+        if (channel === null) {
+          setSnapshot(IDLE_SNAPSHOT);
+          return () => {
+          };
+        }
+        setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT);
+        const unsubscribe = channel.subscribe(() => setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT));
+        const onSettings = () => setSnapshot({ ...channel?.getSnapshot() ?? IDLE_SNAPSHOT });
+        const offSettings = appBus.on(BUS.settingsChanged, onSettings);
+        return () => {
+          unsubscribe();
+          offSettings();
+        };
+      }, [channel]);
+      const phase = snapshot.phase;
+      const active = phase !== "idle" && phase !== "error";
+      React.useEffect(() => {
+        const text = String(snapshot.userText ?? "").trim();
+        if (text !== "") setLastUtterance(text);
+        else if (!active) setLastUtterance("");
+      }, [snapshot.userText, active]);
+      const expanded = active || phase === "error";
+      React.useEffect(() => {
+        if (typeof onActiveChange !== "function") return;
+        onActiveChange(expanded);
+        return () => onActiveChange(false);
+      }, [expanded]);
+      if (!enabled) return null;
+      const micMuted = snapshot.micMuted === true;
+      const autoMuted = snapshot.autoMuted === true && snapshot.micMuted !== true;
+      const micLabel = micMuted ? t("取消静音", "Unmute") : autoMuted ? t("自动静音", "Auto-muted") : t("静音", "Mute");
+      const rows = [];
+      const user = String(snapshot.userText ?? "").trim();
+      const shown = user !== "" ? user : lastUtterance;
+      if (shown !== "") rows.push({ key: "me", who: t("你", "You"), text: shown, ai: false });
+      if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel, { muted: micMuted, auto: autoMuted, label: micLabel }, spot, dragPanel, resetPanelSpot, panelRef);
+      const label = t("开始语音通话", "Start a voice call");
+      return h(
+        "div",
+        { className: "vg-entry", "data-phase": phase },
+        h("button", {
+          type: "button",
+          className: "vg-entry-btn",
+          title: label,
+          "aria-label": label,
+          "data-testid": "voice-global-composer-entry",
+          disabled: locked,
+          onClick: () => {
+            if (typeof startCall === "function") void startCall();
+            else void channel?.start();
+          },
+          onMouseDown: (event) => event.preventDefault()
+        }, h("span", { className: "vg-entry-ico" }, h(PhoneGlyph)))
+      );
+    };
+  };
+  function MicGlyph({ muted = false, auto = false } = {}) {
+    return h(
+      "svg",
+      {
+        viewBox: "0 0 24 24",
+        width: 16,
+        height: 16,
+        "aria-hidden": true,
+        focusable: "false",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 1.6,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      },
+      h("path", { d: "M9 3.5h6v10a3 3 0 0 1-6 0z" }),
+      h("path", { d: "M5.5 11.5a6.5 6.5 0 0 0 13 0" }),
+      h("path", { d: "M12 18v3" }),
+      muted ? h("path", { d: "M4 4l16 16" }) : null,
+      // A small dot in the corner: muted, but by the Agent rather than by hand.
+      auto ? [
+        h("circle", { key: "dot-bg", cx: 18.5, cy: 5.5, r: 3.6, fill: "currentColor", stroke: "none", opacity: 0.18 }),
+        h("circle", { key: "dot", cx: 18.5, cy: 5.5, r: 1.7, fill: "currentColor", stroke: "none" })
+      ] : null
+    );
+  }
+  function SpeakerGlyph() {
+    return h(
+      "svg",
+      {
+        viewBox: "0 0 24 24",
+        width: 16,
+        height: 16,
+        "aria-hidden": true,
+        focusable: "false",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 1.6,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      },
+      h("path", { d: "M4 9.5h3l4-3v11l-4-3H4z" }),
+      h("path", { d: "M15.5 9a4 4 0 0 1 0 6" })
+    );
+  }
+  function PhoneGlyph() {
+    return h("svg", {
+      viewBox: "0 0 24 24",
+      width: 18,
+      height: 18,
+      "aria-hidden": true,
+      focusable: "false",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.5,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }, h("path", {
+      d: "M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
+    }));
+  }
+  const styles = {
+    layer: {
+      position: "fixed",
+      inset: "0",
+      pointerEvents: "none",
+      zIndex: 2147483600
+    },
+    root: {
+      position: "absolute",
+      right: "24px",
+      bottom: "110px",
+      margin: 0
+    },
+    // Idle control
+    startButton: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 8,
+      height: 40,
+      padding: "0 16px 0 12px",
+      borderRadius: 20,
+      border: "1px solid rgba(47,111,237,.55)",
+      background: "#2f6fed",
+      color: "#fff",
+      font: "inherit",
+      fontSize: 13,
+      fontWeight: 600,
+      cursor: "pointer",
+      boxShadow: "0 4px 14px rgba(47,111,237,.35)"
+    },
+    startIcon: { display: "grid", placeItems: "center", width: 18, height: 18 },
+    // Active call card
+    callCard: {
+      width: 236,
+      borderRadius: 18,
+      padding: "12px 14px 10px",
+      background: "var(--dsw-alias-bg-elevated, #fff)",
+      color: "var(--dsw-alias-text-primary, #111)",
+      border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.10))",
+      boxShadow: "0 12px 36px rgba(0,0,0,.18)",
+      font: "inherit",
+      pointerEvents: "auto"
+    },
+    callHeader: { display: "flex", alignItems: "center", gap: 8 },
+    callStatusDot: (speaking, phase) => ({
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      background: phase === "error" ? "#d9534f" : speaking ? "#2f9e6e" : "#3b82f6",
+      boxShadow: `0 0 0 4px ${phase === "error" ? "rgba(217,83,79,.15)" : speaking ? "rgba(47,158,110,.15)" : "rgba(59,130,246,.15)"}`
+    }),
+    callStatusText: { flex: 1, fontSize: 13, fontWeight: 600 },
+    callTimer: {
+      fontSize: 13,
+      fontVariantNumeric: "tabular-nums",
+      opacity: 0.6,
+      letterSpacing: 0.3
+    },
+    callBody: { display: "grid", gap: 8, justifyItems: "center", padding: "10px 0 6px" },
+    wave: { display: "flex", alignItems: "center", gap: 4, height: 34 },
+    waveBar: {
+      display: "block",
+      width: 4,
+      borderRadius: 2,
+      background: "#2f6fed",
+      transition: "height .12s ease-out"
+    },
+    callHint: { fontSize: 11.5, opacity: 0.62, textAlign: "center" },
+    callError: {
+      fontSize: 11.5,
+      color: "#c0392b",
+      textAlign: "center",
+      wordBreak: "break-word",
+      maxWidth: 200
+    },
+    transcript: {
+      width: "100%",
+      display: "grid",
+      gap: 4,
+      maxHeight: 92,
+      overflow: "auto",
+      padding: "6px 8px",
+      borderRadius: 10,
+      background: "var(--dsw-alias-bg-subtle, rgba(127,127,127,.07))"
+    },
+    transcriptRow: { display: "flex", gap: 6, fontSize: 11.5, alignItems: "baseline" },
+    transcriptRole: { opacity: 0.5, minWidth: 20 },
+    transcriptText: { flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-word" },
+    callActions: { display: "flex", alignItems: "center", justifyContent: "center", gap: 14, paddingTop: 4 },
+    circleButton: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      cursor: "pointer",
+      border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
+      background: "transparent",
+      color: "inherit",
+      fontSize: 15,
+      display: "grid",
+      placeItems: "center",
+      opacity: 0.7
+    },
+    hangupButton: {
+      width: 46,
+      height: 34,
+      borderRadius: 17,
+      cursor: "pointer",
+      border: "none",
+      background: "#e5484d",
+      color: "#fff",
+      display: "grid",
+      placeItems: "center",
+      boxShadow: "0 4px 12px rgba(229,72,77,.35)"
+    },
+    sheet: {
+      display: "grid",
+      gap: 8,
+      marginTop: 8,
+      paddingTop: 8,
+      borderTop: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.08))"
+    },
+    sheetRow: { display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 },
+    sheetLabel: { opacity: 0.6, minWidth: 28 },
+    sheetSlider: { flex: 1 },
+    sheetButton: {
+      padding: "6px 10px",
+      borderRadius: 8,
+      cursor: "pointer",
+      fontSize: 12,
+      border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
+      background: "transparent",
+      color: "inherit"
+    },
+    // Settings page (unchanged shapes, kept names)
+    page: { display: "grid", gap: 10, maxWidth: 560, padding: "4px 0 16px" },
+    h3: { margin: 0, fontSize: 15 },
+    hint: { margin: 0, opacity: 0.65, fontSize: 12, lineHeight: 1.5 },
+    statusBox: {
+      display: "grid",
+      gap: 4,
+      padding: 10,
+      borderRadius: 10,
+      border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
+      background: "var(--dsw-alias-bg-subtle, rgba(127,127,127,.06))"
+    },
+    statusLine: { display: "flex", gap: 8, alignItems: "baseline" },
+    field: { display: "grid", gap: 4 },
+    fieldLabel: { fontSize: 12, opacity: 0.7, minWidth: 96 },
+    input: {
+      padding: "6px 8px",
+      borderRadius: 8,
+      fontSize: 13,
+      border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.16))",
+      background: "var(--dsw-alias-bg-elevated, #fff)",
+      color: "inherit"
+    },
+    text: { flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 96, overflow: "auto" },
+    error: { color: "#c0392b" },
+    actions: { display: "flex", gap: 8, alignItems: "center", marginTop: 4 },
+    primary: {
+      padding: "6px 14px",
+      borderRadius: 8,
+      cursor: "pointer",
+      fontSize: 13,
+      border: "1px solid transparent",
+      background: "#2f6fed",
+      color: "#fff"
+    },
+    ghost: { border: "none", background: "transparent", cursor: "pointer", color: "inherit", opacity: 0.6, padding: "4px 6px" }
+  };
+}
+
+// src/ui/settings/controls.js
+function createControls({ h, draft, set }) {
+  const row = (key, label, subLabel, control, value) => h(
+    "div",
+    { className: "vg-set-row" },
+    h("span", { className: "vg-set-key" }, label, subLabel ? h("small", null, subLabel) : null),
+    h("div", { className: "vg-set-ctl" }, control),
+    value !== void 0 && value !== null ? h("span", { className: "vg-set-val" }, value) : null
+  );
+  const numberInput = (key, options, extra) => h("input", {
+    type: "number",
+    className: `vg-set-input num${extra === void 0 ? "" : ` ${extra}`}`,
+    value: draft[key],
+    ...options,
+    onChange: (event) => set(key, Number(event.target.value))
+  });
+  const range = (key, options) => h("input", {
+    type: "range",
+    className: "vg-set-range",
+    value: draft[key],
+    ...options,
+    onChange: (event) => set(key, Number(event.target.value))
+  });
+  const toggle = (key) => h("button", {
+    type: "button",
+    className: "vg-set-switch",
+    role: "switch",
+    "aria-checked": String(draft[key] !== false),
+    "aria-label": key,
+    onClick: () => {
+      set(key, draft[key] === false);
+    }
+  });
+  const select = (key, options) => h("select", {
+    className: "vg-set-select",
+    value: draft[key] ?? "",
+    onChange: (event) => set(key, event.target.value)
+  }, ...options);
+  const segment = (key, values) => h(
+    "div",
+    { className: "vg-set-seg", role: "group" },
+    ...values.map(([value, label]) => h("button", {
+      key: value,
+      type: "button",
+      "aria-pressed": String((draft[key] ?? "") === value),
+      onClick: () => set(key, value)
+    }, label))
+  );
+  function skinSegment(draft2, set2) {
+    const values = [
+      ["auto", t("跟随 DSH 主题", "Follow DSH")],
+      ["paper", t("始终浅色", "Always light")],
+      ["night", t("始终深色", "Always dark")]
+    ];
+    return h(
+      "div",
+      { className: "vg-set-seg", role: "group" },
+      ...values.map(([value, label]) => h("button", {
+        key: value,
+        type: "button",
+        "aria-pressed": String((draft2.skin ?? "auto") === value),
+        onClick: () => set2("skin", value)
+      }, label))
+    );
+  }
+  return { row, numberInput, range, toggle, select, segment, skinSegment };
+}
+
+// src/ui/settings/page.js
+function createSettingsPage({ h, React, cards, speechOf }) {
+  return function VoiceGlobalSettings() {
+    const [draft, setDraft] = React.useState(() => loadSettings());
+    const [status, setStatus] = React.useState(null);
+    const [note, setNote] = React.useState("");
+    const [microphones, setMicrophones] = React.useState([]);
+    React.useEffect(() => {
+      navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
+        setMicrophones(devices.filter((device) => device.kind === "audioinput" && device.deviceId));
+      }).catch(() => {
+      });
+    }, []);
+    React.useEffect(() => {
+      let cancelled = false;
+      const speech = speechOf();
+      if (!speech) {
+        setStatus({ available: false });
+        return;
+      }
+      void (async () => {
+        try {
+          const catalog = unwrap(await speech.catalog(new AbortController().signal));
+          if (!cancelled) setStatus({ available: true, catalog });
+        } catch (error) {
+          if (!cancelled) setStatus({ available: false, error: String(error?.message ?? error) });
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, []);
+    const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
+    const save = () => {
+      setDraft(saveSettings(draft));
+      appBus.emit(BUS.skinChanged);
+      appBus.emit(BUS.settingsChanged);
+      setNote(t("已保存", "Saved"));
+      setTimeout(() => setNote(""), 1600);
+    };
+    const badge = status?.available ? { text: t("可用", "Ready"), bad: false } : status === null ? { text: t("检查中…", "Checking…"), bad: false } : { text: t("不可用", "Unavailable"), bad: true };
+    const controls = createControls({ h, draft, set });
+    return h(
+      "div",
+      { className: "vg-set" },
+      h(
+        "div",
+        { className: "vg-set-head" },
+        h("h3", { className: "vg-set-title" }, t(VOICE_WORKSPACE_TITLE, "Voice channel")),
+        h(
+          "span",
+          { className: "vg-set-badge", "data-state": badge.bad ? "bad" : "ok" },
+          h("i"),
+          badge.text
+        )
+      ),
+      h(cards.speech, { key: "service" }),
+      h(cards.params, { key: "params", controls, draft, set }),
+      h(cards.vad, { key: "vad", controls, draft, set }),
+      h(cards.device, { key: "device", controls, draft, set, status, microphones }),
+      h(cards.advanced, { key: "advanced", controls, draft, set }),
+      h(
+        "div",
+        { className: "vg-set-actions" },
+        h("button", { type: "button", className: "vg-set-btn primary", onClick: save }, t("保存", "Save")),
+        h("button", {
+          type: "button",
+          className: "vg-set-btn",
+          onClick: () => {
+            localStorage.removeItem(STORAGE.settings);
+            setDraft({ ...DEFAULT_SETTINGS });
+            setNote(t("已恢复默认，点保存生效", "Defaults restored — save to apply"));
+          }
+        }, t("恢复默认", "Restore defaults")),
+        note ? h("span", { className: "vg-set-val", style: { marginLeft: 4 } }, note) : null
+      )
+    );
+  };
+}
+
+// src/ui/settings/cards/speech.js
+function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
+  return function VoiceServiceSettings() {
+    const [catalog, setCatalog] = React.useState(null);
+    const [credentials, setCredentials] = React.useState(null);
+    const [formState, setFormState] = React.useState(null);
+    const [providers, setProviders] = React.useState({ asrProvider: "", ttsProvider: "" });
+    const [draft, setDraft] = React.useState({ apiKey: "", appId: "", accessToken: "" });
+    const [failure, setFailure] = React.useState("");
+    const [note, setNote] = React.useState("");
+    const [busy, setBusy] = React.useState(false);
+    const formRef = React.useRef(null);
+    const load = React.useCallback(async () => {
+      setFailure("");
+      const speech = speechOf() ?? remoteService(ctx, "voiceSpeech");
+      if (!speech) {
+        setFailure(t(
+          "语音服务还没挂载：重启一次应用，或检查插件是否启用。",
+          "The speech service is not mounted: restart the app or check the plugin."
+        ));
+        return;
+      }
+      try {
+        const next = unwrap(await speech.catalog(new AbortController().signal));
+        setCatalog(next);
+        const defaults = {
+          asrProvider: next.asrProvider ?? "deepseek",
+          ttsProvider: next.ttsProvider ?? "deepseek"
+        };
+        const forms = ctx.get?.("configForms");
+        let saved2 = null;
+        let snapshot = null;
+        if (forms && next.settingsNamespace) {
+          const form = forms.get(next.settingsNamespace);
+          formRef.current = form;
+          snapshot = form.getSnapshot();
+          setFormState(snapshot);
+          if (snapshot.status === "ready" && snapshot.value) {
+            saved2 = {
+              asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
+              ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
+              speaker: snapshot.value.speaker ?? next.voice?.speaker ?? ""
+            };
+          }
+        }
+        setProviders(saved2 ?? defaults);
+        const remote = ctx.remote;
+        if (next.credentialRefs && remote?.credentials) {
+          try {
+            const response = await remote.credentials.describe(Object.values(next.credentialRefs));
+            if (response?.ok) {
+              const infos = response.value;
+              setCredentials({
+                apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
+                appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
+                accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] }
+              });
+            } else {
+              setCredentials(null);
+            }
+          } catch {
+            setCredentials(null);
+          }
+        }
+      } catch (error) {
+        setCatalog(null);
+        setFailure(String(error?.message ?? error));
+      }
+    }, []);
+    React.useEffect(() => {
+      void load();
+    }, [load]);
+    const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken);
+    const save = async () => {
+      if (busy) return;
+      setNote("");
+      setBusy(true);
+      try {
+        const remote = ctx.remote;
+        const refs = catalog?.credentialRefs;
+        if (saved && remote?.credentials && refs) {
+          const entries = [];
+          if (draft.apiKey) entries.push([refs.apiKey, draft.apiKey]);
+          if (draft.appId) entries.push([refs.appId, draft.appId]);
+          if (draft.accessToken) entries.push([refs.accessToken, draft.accessToken]);
+          for (const [ref, value] of entries) {
+            await remote.credentials.set(ref, value);
+          }
+        }
+        const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? "") || providers.ttsProvider !== (formState?.value?.ttsProvider ?? "");
+        if (changed && formRef.current?.update) {
+          const accepted = await formRef.current.update({
+            ...formState?.value ?? {},
+            asrProvider: providers.asrProvider,
+            ttsProvider: providers.ttsProvider
+          });
+          if (!accepted) throw new Error(t("语音服务拒绝了这组设置", "The speech service refused these settings"));
+        }
+        setDraft({ apiKey: "", appId: "", accessToken: "" });
+        setNote(t("已应用", "Applied"));
+        await load();
+        setTimeout(() => setNote(""), 1600);
+      } catch (error) {
+        setFailure(String(error?.message ?? error));
+      } finally {
+        setBusy(false);
+      }
+    };
+    const provider = (key, label) => h(
+      "div",
+      { className: "vg-set-seg", role: "group", "aria-label": label },
+      h("button", {
+        type: "button",
+        "aria-pressed": String(providers[key] === "doubao"),
+        onClick: () => setProviders({ ...providers, [key]: "doubao" })
+      }, t("豆包", "Doubao")),
+      h("button", {
+        type: "button",
+        "aria-pressed": String(providers[key] === "deepseek"),
+        onClick: () => setProviders({ ...providers, [key]: "deepseek" })
+      }, t("DeepSeek", "DeepSeek"))
+    );
+    const credential = (key, label, nowConfigured) => h("input", {
+      key,
+      type: "password",
+      className: "vg-set-input",
+      value: draft[key],
+      autoComplete: "off",
+      placeholder: nowConfigured ? t("已配置（留空保留）", "Configured (leave empty to keep)") : t("未填写", "Not configured"),
+      onChange: (event) => setDraft({ ...draft, [key]: event.target.value })
+    });
+    const ready = catalog !== null && failure === "";
+    return h(
+      "div",
+      { className: "vg-set-card" },
+      h(
+        "div",
+        { className: "vg-set-card-head" },
+        t("语音服务", "Speech service"),
+        h("span", { className: "sub" }, catalog ? t("豆包 · 已连接", "Doubao · connected") : failure ? t("不可用", "Unavailable") : t("检查中…", "Checking…"))
+      ),
+      h(
+        "div",
+        { className: "vg-set-row" },
+        h("span", { className: "vg-set-key" }, t("识别", "Recognition"), h("small", null, t("你在说什么", "What you say"))),
+        h("div", { className: "vg-set-ctl" }, provider("asrProvider", t("识别", "Recognition"))),
+        h("span", { className: "vg-set-val" }, ready ? t("可用", "Ready") : failure ? t("不可用", "Down") : "—")
+      ),
+      h(
+        "div",
+        { className: "vg-set-row" },
+        h("span", { className: "vg-set-key" }, t("合成", "Synthesis"), h("small", null, t("它用什么声音", "How it sounds"))),
+        h("div", { className: "vg-set-ctl" }, provider("ttsProvider", t("合成", "Synthesis")))
+      ),
+      failure ? h("div", { className: "vg-set-error" }, failure) : null,
+      h(
+        "details",
+        { className: "vg-set-details", open: !(credentials?.apiKey?.configured ?? false) },
+        h("summary", null, t("豆包凭据", "Doubao credentials")),
+        h(
+          "div",
+          { className: "vg-set-creds" },
+          h("div", { className: "vg-set-key" }, t("豆包 API Key", "Doubao API key")),
+          credential("apiKey", "apiKey", credentials?.apiKey?.configured === true),
+          h("div", { className: "vg-set-key", style: { marginTop: 4 } }, t("旧控制台 App ID", "Legacy App ID")),
+          credential("appId", "appId", credentials?.appId?.configured === true),
+          h("div", { className: "vg-set-key" }, t("旧控制台 Access Token", "Legacy access token")),
+          credential("accessToken", "accessToken", credentials?.accessToken?.configured === true)
+        ),
+        h(
+          "p",
+          { className: "vg-set-note" },
+          t(
+            "API Key 优先；也可以填旧控制台的 App ID + Access Token。凭据保存在宿主凭据库，不会回显。",
+            "The API key takes priority; the legacy App ID + Access token also works. Credentials are stored by the Host and never echoed."
+          )
+        )
+      ),
+      h(
+        "div",
+        { className: "vg-set-row", style: { justifyContent: "flex-end" } },
+        note ? h("span", { className: "vg-set-val", style: { marginLeft: 0, marginRight: "auto" } }, note) : null,
+        h(
+          "button",
+          { type: "button", className: "vg-set-btn primary", disabled: busy, onClick: () => void save() },
+          busy ? t("保存中…", "Saving…") : t("应用", "Apply")
+        )
+      )
+    );
+  };
+}
+
+// src/ui/settings/cards/params.js
+function createParamsCard({ h }) {
+  return function ParamsCard({ controls, draft, set, status, microphones }) {
+    const { row, skinSegment, toggle, range } = controls;
+    return h(
+      "section",
+      { className: "vg-set-card" },
+      h(
+        "div",
+        { className: "vg-set-card-head" },
+        t("通话参数", "Call preferences"),
+        h("span", { className: "sub" }, t("存在本机浏览器", "Stored in this browser"))
+      ),
+      row(
+        "skin",
+        t("外观皮肤", "Skin"),
+        null,
+        skinSegment(draft, set),
+        null
+      ),
+      row(
+        "composerEntry",
+        t("对话里的电话按钮", "Phone button in conversations"),
+        t("输入框右侧，替代原语音通话插件", "Composer toolbar; replaces the voice-call plugin"),
+        toggle("composerEntry"),
+        draft.composerEntry !== false ? t("开", "On") : t("关", "Off")
+      ),
+      row(
+        "hotkey",
+        t("快捷键", "Shortcut"),
+        t("开始 / 挂断", "Start / hang up"),
+        h("input", {
+          type: "text",
+          className: "vg-set-input",
+          value: draft.hotkey,
+          placeholder: "Alt+V",
+          onChange: (event) => set("hotkey", event.target.value)
+        })
+      ),
+      row(
+        "volume",
+        t("播放音量", "Playback volume"),
+        null,
+        range("volume", { min: 0, max: 1, step: 0.05 }),
+        `${Math.round(Number(draft.volume ?? 1) * 100)}%`
+      ),
+      row(
+        "autoMuteWhileThinking",
+        t("AI 工作时自动静音", "Auto-mute while the agent works"),
+        t("思考、跑工具时关麦", "Muted while thinking or running tools"),
+        toggle("autoMuteWhileThinking"),
+        draft.autoMuteWhileThinking !== false ? t("开", "On") : t("关", "Off")
+      )
+    );
+  };
+}
+
+// src/ui/settings/cards/vad.js
+function createVadCard({ h }) {
+  return function VadCard({ controls, draft, set, status, microphones }) {
+    const { row, numberInput } = controls;
+    return h(
+      "section",
+      { className: "vg-set-card" },
+      h("div", { className: "vg-set-card-head" }, t("断句与打断", "Turn taking")),
+      row(
+        "silenceMs",
+        t("断句静音", "End-of-speech silence"),
+        null,
+        numberInput("silenceMs", { min: 300, max: 4e3, step: 50 }),
+        `${draft.silenceMs} ms`
+      ),
+      row(
+        "prefillSilenceMs",
+        t("预识别静音", "Speculative recognition"),
+        t("0 = 关闭", "0 = off"),
+        numberInput("prefillSilenceMs", { min: 0, max: 1e3, step: 50 }),
+        `${draft.prefillSilenceMs} ms`
+      ),
+      row(
+        "fillerDelayMs",
+        t("慢回复垫音", "Slow-reply filler"),
+        t("0 = 关闭", "0 = off"),
+        numberInput("fillerDelayMs", { min: 0, max: 5e3, step: 100 }),
+        `${draft.fillerDelayMs} ms`
+      ),
+      row(
+        "threshold",
+        t("收音阈值", "Microphone threshold"),
+        t("越小越灵敏", "Lower = more sensitive"),
+        numberInput("threshold", { min: 2e-3, max: 0.2, step: 2e-3 }),
+        null
+      )
+    );
+  };
+}
+
+// src/ui/settings/cards/device.js
+function createDeviceCard({ h }) {
+  return function DeviceCard({ controls, draft, set, status, microphones }) {
+    const { row, select, segment, range } = controls;
+    return h(
+      "section",
+      { className: "vg-set-card" },
+      h("div", { className: "vg-set-card-head" }, t("设备与声音", "Device and voice")),
+      row(
+        "inputDevice",
+        t("麦克风", "Microphone"),
+        null,
+        select("inputDevice", [
+          h("option", { key: "", value: "" }, t("系统默认", "System default")),
+          ...microphones.map((device) => h(
+            "option",
+            { key: device.deviceId, value: device.deviceId },
+            device.label || t("未命名设备", "Unnamed device")
+          ))
+        ])
+      ),
+      row(
+        "speaker",
+        t("音色", "Voice"),
+        null,
+        select("speaker", [
+          h("option", { key: "", value: "" }, t("跟随语音服务设置", "Use the speech plugin setting")),
+          ...(status?.catalog?.voices ?? []).map((voice) => h(
+            "option",
+            { key: voice.speaker, value: voice.speaker },
+            `${voice.name} · ${voice.speaker}`
+          ))
+        ])
+      ),
+      row(
+        "style",
+        t("语气", "Style"),
+        null,
+        segment("style", [["natural", t("自然", "Natural")], ["gentle", t("温和", "Gentle")], ["lively", t("活泼", "Lively")]])
+      ),
+      row(
+        "speechRate",
+        t("语速", "Speech rate"),
+        t("-50 ~ 100", "-50 to 100"),
+        range("speechRate", { min: -50, max: 100, step: 5 }),
+        String(draft.speechRate)
+      ),
+      row(
+        "pitch",
+        t("音调", "Pitch"),
+        t("-12 ~ 12", "-12 to 12"),
+        range("pitch", { min: -12, max: 12, step: 1 }),
+        String(draft.pitch)
+      )
+    );
+  };
+}
+
+// src/ui/settings/cards/advanced.js
+function createAdvancedCard({ h }) {
+  return function AdvancedCard({ controls, draft, set, status, microphones }) {
+    const { row, numberInput, select } = controls;
+    return h(
+      "section",
+      { className: "vg-set-card" },
+      h(
+        "details",
+        { className: "vg-set-details", style: { borderTop: 0 } },
+        h("summary", null, t("高级设置", "Advanced")),
+        row(
+          "sessionTitle",
+          t("会话名前缀", "Session title prefix"),
+          null,
+          h("input", {
+            type: "text",
+            className: "vg-set-input",
+            value: draft.sessionTitle,
+            onChange: (event) => set("sessionTitle", event.target.value)
+          })
+        ),
+        row(
+          "agentPreset",
+          t("会话预设", "Agent preset"),
+          t("空 = 默认", "blank = default"),
+          h("input", {
+            type: "text",
+            className: "vg-set-input",
+            value: draft.agentPreset,
+            placeholder: "voice",
+            onChange: (event) => set("agentPreset", event.target.value)
+          })
+        ),
+        row(
+          "minSpeechMs",
+          t("最短说话", "Minimum speech"),
+          null,
+          numberInput("minSpeechMs", { min: 0, max: 2e3, step: 50 }),
+          `${draft.minSpeechMs} ms`
+        ),
+        row(
+          "maxUtteranceMs",
+          t("最长一句", "Max utterance"),
+          null,
+          numberInput("maxUtteranceMs", { min: 1e3, max: 15e3, step: 500 }),
+          `${draft.maxUtteranceMs} ms`
+        ),
+        row(
+          "maxSpokenSentences",
+          t("念多少", "How much to speak"),
+          null,
+          h(
+            "select",
+            {
+              className: "vg-set-select",
+              value: String(draft.maxSpokenSentences ?? 0),
+              onChange: (event) => set("maxSpokenSentences", Number(event.target.value))
+            },
+            h("option", { value: "0" }, t("全部念完", "Read the whole reply")),
+            ...[1, 2, 3, 4, 5, 6].map((count) => h(
+              "option",
+              { key: count, value: String(count) },
+              t(`只念前 ${count} 句`, `Only the first ${count} sentence${count === 1 ? "" : "s"}`)
+            ))
+          )
+        ),
+        row(
+          "maxChars",
+          t("单句最长字符", "Max characters per sentence"),
+          null,
+          numberInput("maxChars", { min: 60, max: 2e3, step: 20 }),
+          t("字", "chars")
+        ),
+        row(
+          "firstChunkChars",
+          t("第一句开口字符", "First-chunk characters"),
+          t("0 = 等句号", "0 = wait for a full stop"),
+          numberInput("firstChunkChars", { min: 0, max: 80, step: 2 }),
+          t("字", "chars")
+        )
+      )
+    );
+  };
+}
+
 // src/index.js
 window.__ModuleLoader__.load({
   id: "dsh-voice-global",
   factory(require) {
     const React = require("react");
     const h = React.createElement;
-    const bus = createBus();
+    const bus = appBus;
     const speechHolder = { service: null };
     function remoteService(ctx, name) {
       try {
@@ -584,72 +2678,6 @@ window.__ModuleLoader__.load({
       }
     }
     const personalHolder = { service: null };
-    const DEFAULT_SETTINGS = {
-      hotkey: "Alt+V",
-      sessionTitle: VOICE_WORKSPACE_TITLE,
-      // The composer phone button, the entry the retired `voice-call` plugin
-      // used to own: one handler in every conversation, and it starts this
-      // channel instead of that plugin's per-session call.
-      composerEntry: true,
-      volume: 1,
-      // Short enough to feel responsive, long enough not to cut a hesitation.
-      silenceMs: 400,
-      threshold: 0.012,
-      minSpeechMs: 200,
-      maxUtteranceMs: 14e3,
-      maxChars: 600,
-      // A voice reply can start on its first clause instead of its first full
-      // stop. The comma cut usually sends the first synthesis request a second
-      // earlier, which is most of the delay a listener notices. 0 waits for the
-      // punctuation, the old behaviour.
-      firstChunkChars: 10,
-      // While the end-of-speech timer is still running, recognition can already
-      // be asked to transcribe the audio captured so far. If speaking resumes
-      // the guess is thrown away; if it does not, the transcript is ready by the
-      // time the utterance closes. 0 disables the speculative request.
-      prefillSilenceMs: 250,
-      // A slow model gets a short spoken placeholder after this long. The clip
-      // is synthesized at call start and cached, so the filler itself adds no
-      // delay to first sound. It is deliberately rarer than the old 1.5 s:
-      // hearing the same acknowledgement every turn felt mechanical. 0 disables.
-      fillerDelayMs: 2800,
-      // While the agent is thinking or running tools, drop microphone frames so
-      // a side conversation cannot interrupt the turn. The mic reopens when the
-      // turn ends or when the agent explicitly asks the user something.
-      autoMuteWhileThinking: true,
-      // auto follows the Host theme (the default: the bar should look like DSH);
-      // night / paper force one surface regardless of it.
-      skin: "auto",
-      /** 0 speaks the whole reply; a positive number caps it. */
-      maxSpokenSentences: 0,
-      inputDevice: "",
-      // Empty: the voice session uses the normal agent, and the Host's own call
-      // prompt (opened through personalAgent.call) supplies the spoken style.
-      agentPreset: "",
-      /** TTS voice overrides; empty means "use whatever the speech plugin saved". */
-      speaker: "",
-      speechRate: 0,
-      pitch: 0,
-      style: "natural"
-    };
-    function loadSettings() {
-      try {
-        const stored = JSON.parse(localStorage.getItem(STORAGE.settings) ?? "{}");
-        const settings = { ...DEFAULT_SETTINGS, ...stored && typeof stored === "object" ? stored : {} };
-        if (stored?.spokenCapVersion !== 2 && settings.maxSpokenSentences === 2) {
-          settings.maxSpokenSentences = 0;
-        }
-        return settings;
-      } catch {
-        return { ...DEFAULT_SETTINGS };
-      }
-    }
-    function saveSettings(patch) {
-      const next = { ...loadSettings(), ...patch };
-      if ("maxSpokenSentences" in patch) next.spokenCapVersion = 2;
-      localStorage.setItem(STORAGE.settings, JSON.stringify(next));
-      return next;
-    }
     function matchesHotkey(event, spec) {
       const parts = String(spec || "").split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
       if (parts.length < 2) return false;
@@ -664,8 +2692,6 @@ window.__ModuleLoader__.load({
       if (needShift !== event.shiftKey) return false;
       return event.key.toLowerCase() === key;
     }
-    const ZH = typeof navigator !== "undefined" && /^zh/i.test(navigator.language || "");
-    const t = (zh, en) => ZH ? zh : en;
     const DEFAULT_MAX_TEXT = 600;
     const PREROLL_MS = 320;
     const CALIBRATION_MS = 250;
@@ -735,6 +2761,20 @@ window.__ModuleLoader__.load({
         if (rest.trim().length === 0 && !flush) return { sentences, rest };
       }
     }
+    const makeSidebarEntry = createSidebarEntry({ h, React });
+    const makeComposerEntry = createComposerEntry({ h, React });
+    const makeSettingsPage = (ctx) => createSettingsPage({
+      h,
+      React,
+      speechOf: () => speechHolder.service,
+      cards: {
+        speech: createSpeechCard({ h, React, ctx, remoteService, speechOf: () => speechHolder.service }),
+        params: createParamsCard({ h }),
+        vad: createVadCard({ h }),
+        device: createDeviceCard({ h }),
+        advanced: createAdvancedCard({ h })
+      }
+    });
     class VoiceChannel {
       constructor(ctx) {
         this.ctx = ctx;
@@ -890,8 +2930,8 @@ window.__ModuleLoader__.load({
         const speaker = settings.speaker || catalog.voice?.speaker;
         if (!speaker) return null;
         const known = Array.isArray(catalog.voices) ? catalog.voices.find((v) => v.speaker === speaker) : void 0;
-        const styles2 = known?.styles ?? ["natural"];
-        const style = styles2.includes(settings.style) ? settings.style : styles2[0];
+        const styles = known?.styles ?? ["natural"];
+        const style = styles.includes(settings.style) ? settings.style : styles[0];
         return {
           speaker,
           speechRate: Number(settings.speechRate) || 0,
@@ -2385,1952 +4425,6 @@ window.__ModuleLoader__.load({
       }
       return text;
     }
-    function clockText(total) {
-      const seconds = Math.max(0, Math.floor(Number(total) || 0));
-      return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-    }
-    const STYLE_ID = "dsh-voice-global/ui";
-    const SETTINGS_CSS = `
-/* D 稿设置页：分组卡片 + 行内控件，全部沿用 DSH 的卡片语言 */
-[data-slot="main"] .vg-set, .vg-set {
-  --vgs-line: var(--dsw-alias-border-subtle, rgba(0, 0, 0, .10));
-  --vgs-soft: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
-  --vgs-ink: inherit;
-  --vgs-muted: var(--dsw-alias-text-tertiary, #5f636b);
-  --vgs-head-bg: var(--dsw-alias-bg-subtle, rgba(127, 127, 127, .06));
-  --vgs-btn: var(--dsw-alias-text-primary, #111214);
-  --vgs-btn-fg: var(--dsw-alias-bg-elevated, #fff);
-  display: flex; flex-direction: column; gap: 14px; max-width: 640px; padding: 2px 0 24px;
-  font: inherit; color: var(--vgs-ink); text-align: left;
-}
-.vg-set-head { display: flex; align-items: center; gap: 8px; }
-.vg-set-title { margin: 0; font-size: 16px; font-weight: 500; }
-.vg-set-badge {
-  height: 22px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px;
-  border-radius: 6px; background: var(--vgs-soft); font-size: 12px; color: var(--vgs-ink);
-}
-.vg-set-badge i { width: 6px; height: 6px; border-radius: 50%; background: #2f9e6f; }
-.vg-set-badge[data-state="bad"] i { background: #c2363d; }
-.vg-set-card {
-  border: 1px solid var(--vgs-line); border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-elevated, #fff); overflow: hidden;
-}
-.vg-set-card-head {
-  height: 40px; padding: 0 14px; display: flex; align-items: center; gap: 8px;
-  border-bottom: 1px solid var(--vgs-line); font-size: 13px; font-weight: 500;
-}
-.vg-set-card-head .sub { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--vgs-muted, #5f636b); }
-.vg-set-row {
-  min-height: 46px; padding: 8px 14px; display: flex; align-items: center; gap: 12px;
-}
-.vg-set-row + .vg-set-row { border-top: 1px solid var(--vgs-line); }
-.vg-set-key { width: 132px; flex: none; font-size: 13px; }
-.vg-set-key small { display: block; margin-top: 2px; font-size: 12px; color: var(--vgs-muted, #5f636b); }
-.vg-set-ctl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
-.vg-set-val { margin-left: auto; font-size: 12px; color: var(--vgs-muted, #5f636b); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.vg-set-seg { height: 28px; padding: 2px; display: inline-flex; gap: 2px; border-radius: 8px; background: var(--vgs-soft); }
-.vg-set-seg button {
-  height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
-  font: inherit; font-size: 12px; color: var(--vgs-muted); cursor: pointer; white-space: nowrap;
-}
-.vg-set-seg button[aria-pressed="true"] { background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
-.vg-set-input, .vg-set-select {
-  height: 30px; padding: 0 10px; box-sizing: border-box; border-radius: 8px; font: inherit; font-size: 13px;
-  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
-}
-.vg-set-input { flex: 1; min-width: 0; }
-.vg-set-input.num { flex: 0 0 96px; font-variant-numeric: tabular-nums; }
-.vg-set-select { flex: 1; min-width: 0; }
-.vg-set-range { flex: 1; min-width: 0; accent-color: var(--vgs-btn); height: 18px; }
-.vg-set-check { width: 16px; height: 16px; accent-color: var(--vgs-btn); cursor: pointer; }
-.vg-set-switch {
-  position: relative; width: 30px; height: 18px; flex: none; border-radius: 999px; border: 0;
-  background: var(--vgs-line); cursor: pointer; padding: 0;
-}
-.vg-set-switch::after {
-  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
-  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .24); transition: left .15s ease;
-}
-.vg-set-switch[aria-checked="true"] { background: var(--vgs-btn); }
-.vg-set-switch[aria-checked="true"]::after { left: 14px; background: var(--vgs-btn-fg); }
-.vg-set-creds { display: grid; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--vgs-line); background: var(--vgs-soft); }
-.vg-set-creds .vg-set-input { flex: none; width: 100%; }
-.vg-set-creds .vg-set-key { width: auto; display: block; margin: 2px 0 0; }
-.vg-set-note { margin: 0; padding: 0 14px 12px; font-size: 12px; line-height: 1.5; color: var(--vgs-muted); }
-.vg-set-actions { display: flex; align-items: center; gap: 8px; }
-.vg-set-btn {
-  height: 30px; padding: 0 14px; border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer;
-  border: 1px solid var(--vgs-line); background: var(--dsw-alias-bg-elevated, #fff); color: var(--vgs-ink);
-}
-.vg-set-btn.primary { border-color: transparent; background: var(--vgs-btn); color: var(--vgs-btn-fg); font-weight: 500; }
-.vg-set-btn:disabled { opacity: .55; cursor: default; }
-.vg-set-error { padding: 8px 14px; font-size: 12px; color: #c2363d; }
-.vg-set-details { border-top: 1px solid var(--vgs-line); }
-.vg-set-details summary {
-  height: 40px; padding: 0 14px; display: flex; align-items: center; cursor: pointer;
-  font-size: 13px; font-weight: 500; list-style: none;
-}
-.vg-set-details summary::-webkit-details-marker { display: none; }
-.vg-set-details summary::after { content: "⌄"; margin-left: auto; opacity: .5; }
-.vg-set-details[open] summary::after { content: "⌃"; }
-    `;
-    const SIDEBAR_CSS = `
-      .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
-      .vg-side-row { display: flex; width: 100%; min-width: 0; }
-      .vg-side-entry {
-        display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px;
-        padding: 0 9px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
-        color: var(--dsw-alias-label-secondary, #6a6a72); font: inherit; font-size: 13px; line-height: 1;
-        cursor: pointer; text-align: left; transition: background .12s ease, color .12s ease;
-      }
-      .vg-side-entry:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
-      .vg-side-entry:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
-      .vg-side-entry svg { flex: none; width: 16px; height: 16px; }
-      .vg-side-entry .vg-side-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .vg-side-entry .vg-side-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--dsw-alias-label-tertiary, #9a9aa2); }
-      .vg-side-entry.rail { width: 36px; height: 36px; padding: 0; justify-content: center; }
-      .vg-side-entry.live { color: var(--dsw-alias-brand-primary, #2f6fed); }
-      .vg-side-entry.live .vg-side-time { color: var(--dsw-alias-brand-primary, #2f6fed); }
-      .vg-side-dot { width: 6px; height: 6px; border-radius: 3px; background: currentColor; box-shadow: 0 0 0 4px rgba(47,111,237,.12); flex: none; }
-    `;
-    const CALL_CSS = `
-/* DSH 原生通话条：浅色卡片语言，两档尺寸（compact 一条 / full 带对话），跟随宿主深浅色 */
-.vg-call-layer {
-  position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
-  font-family: inherit; line-height: 1.5; text-align: left;
-}
-.vg-call, .vg-pill, .vg-fallback {
-  box-sizing: border-box; margin: 0; padding: 0; font-family: inherit; line-height: 1.5; text-align: left;
-}
-.vg-call {
-  --vg-bg: rgba(255, 255, 255, .97);
-  --vg-solid: #ffffff;
-  --vg-text: #1d1d20;
-  --vg-muted: #5f636b;
-  --vg-faint: #8a8f98;
-  --vg-line: rgba(0, 0, 0, .10);
-  --vg-hover: rgba(0, 0, 0, .05);
-  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
-  --vg-green: #1f7a58;
-  --vg-amber: #a15c00;
-  --vg-red: #c2363d;
-  --vg-btn: #111214;
-  --vg-btn-fg: #ffffff;
-  position: absolute; box-sizing: border-box; width: 300px; min-height: 82px; pointer-events: auto;
-  border: 1px solid var(--vg-line); border-radius: 12px; overflow: hidden;
-  display: flex; flex-direction: column;
-  color: var(--vg-text); background: var(--vg-bg);
-  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 14px 32px -10px rgba(15, 17, 21, .20);
-  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
-  font-family: inherit; font-size: 13px; line-height: 1.5;
-  animation: vgIn .18s ease-out;
-}
-.vg-call[data-skin="night"] {
-  --vg-blue: var(--dsw-alias-brand-primary-dark, #86a8ff);
-  --vg-bg: rgba(33, 33, 36, .97);
-  --vg-solid: #232326;
-  --vg-text: #f5f5f6;
-  --vg-muted: #a8adb5;
-  --vg-faint: #8e939c;
-  --vg-line: rgba(255, 255, 255, .13);
-  --vg-hover: rgba(255, 255, 255, .07);
-  --vg-blue: var(--dsw-alias-brand-primary, #86a8ff);
-  --vg-green: #6fd2a6;
-  --vg-amber: #e0a94a;
-  --vg-red: #ff8f93;
-  --vg-btn: #f5f5f6;
-  --vg-btn-fg: #1d1d20;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 32px -8px rgba(0, 0, 0, .55);
-}
-@keyframes vgIn { from { opacity: 0; transform: translateY(6px) scale(.99); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .vg-call { animation: none; } }
-.vg-call[hidden], .vg-pill[hidden] { display: none; }
-
-/* 顶部一条：状态点、标题、状态、计时、图钉、收起、挂断，整条可拖动 */
-.vg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px 0 12px; box-sizing: border-box; cursor: grab; touch-action: none; user-select: none; }
-.vg-bar:active { cursor: grabbing; }
-.vg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
-.vg-call[data-mode="recording"] .vg-dot { background: var(--vg-green); }
-.vg-call[data-mode="speaking"] .vg-dot { background: var(--vg-green); }
-.vg-call[data-mode="thinking"] .vg-dot { background: var(--vg-amber); }
-.vg-call[data-mode="error"] .vg-dot { background: var(--vg-red); }
-.vg-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
-.vg-call[data-size="compact"] .vg-status { max-width: 96px; }
-.vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
-.vg-timer { flex: none; font-size: 12px; color: var(--vg-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
-.vg-icon-btn {
-  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 6px;
-  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
-  cursor: pointer; transition: background .12s ease, color .12s ease;
-}
-.vg-icon-btn:hover { background: var(--vg-hover); color: var(--vg-text); }
-.vg-icon-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
-.vg-icon-btn svg { width: 15px; height: 15px; display: block; }
-.vg-icon-btn.on { color: var(--vg-blue); }
-.vg-icon-btn.hang { color: var(--vg-red); }
-.vg-icon-btn.hang:hover { background: rgba(194, 54, 61, .10); }
-.vg-call[data-pinned="false"] .vg-pin { color: var(--vg-faint); }
-
-/* 对话：只在 full 档出现，默认展示最近两句 */
-.vg-scene { flex: 0 1 auto; min-height: 0; max-height: 196px; overflow: auto; padding: 4px 14px 12px; display: grid; align-content: start; gap: 6px; scrollbar-width: thin; }
-.vg-row { display: none; grid-template-columns: 22px 1fr; gap: 8px; }
-.vg-row.has-text { display: grid; }
-.vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
-.vg-row.ai .vg-who { color: var(--vg-text); }
-.vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
-.vg-call[data-size="compact"] .vg-scene { display: none; }
-.vg-call[data-size="full"] { min-height: 300px; }
-.vg-call[data-size="full"] .vg-scene { flex: 0 1 auto; border-top: 1px solid var(--vg-line); padding-top: 10px; }
-
-/* 底部一格：麦克风 / 音量 / 挂断 */
-.vg-controls { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 10px; }
-.vg-call[data-size="full"] .vg-controls { border-top: 1px solid var(--vg-line); padding-top: 10px; }
-.vg-action {
-  height: 30px; flex: 1 1 0; min-width: 0; padding: 0 8px; box-sizing: border-box;
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  border: 1px solid var(--vg-line); border-radius: 8px; background: var(--vg-solid);
-  font: inherit; font-size: 12px; color: var(--vg-text); cursor: pointer; white-space: nowrap;
-  transition: background .12s ease, border-color .12s ease;
-}
-.vg-action:hover { background: var(--vg-hover); }
-.vg-action:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
-.vg-action svg { width: 14px; height: 14px; flex: none; }
-.vg-action.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 40%, var(--vg-line)); }
-.vg-action.hang { flex: 0 0 auto; color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 35%, var(--vg-line)); }
-.vg-action.hang:hover { background: rgba(194, 54, 61, .08); }
-
-/* 收起后的胶囊：和通话条同一套语言，只是更小 */
-.vg-pill {
-  --vg-text: #1d1d20;
-  --vg-muted: #5f636b;
-  --vg-line: rgba(0, 0, 0, .10);
-  --vg-bg: rgba(255, 255, 255, .97);
-  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
-  --vg-red: #c2363d;
-  position: absolute; box-sizing: border-box; height: 38px; padding: 0 5px 0 11px;
-  border-radius: 999px; pointer-events: auto; display: flex; align-items: center; gap: 6px;
-  color: var(--vg-text); background: var(--vg-bg); border: 1px solid var(--vg-line);
-  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 12px 26px -10px rgba(15, 17, 21, .22);
-  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
-  font-family: inherit; font-size: 12px; cursor: pointer; animation: vgIn .18s ease-out;
-}
-.vg-pill[data-skin="night"] {
-  --vg-text: #f5f5f6;
-  --vg-muted: #a8adb5;
-  --vg-line: rgba(255, 255, 255, .13);
-  --vg-bg: rgba(33, 33, 36, .97);
-  --vg-red: #ff8f93;
-  background: var(--vg-bg); color: var(--vg-text); border-color: var(--vg-line);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 14px 28px -8px rgba(0, 0, 0, .5);
-}
-.vg-pill:focus-visible { outline: 2px solid var(--vg-blue, #2f6fed); outline-offset: 2px; }
-.vg-pill .vg-dot { background: var(--vg-blue); }
-.vg-pill.is-error .vg-dot { background: var(--vg-red); }
-.vg-pill-time { font-size: 12px; color: inherit; opacity: .82; font-variant-numeric: tabular-nums; }
-.vg-pill-name { font-size: 12px; color: inherit; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 76px; }
-.vg-pill-hang {
-  width: 28px; height: 28px; margin-left: 2px; flex: none; border: 0; border-radius: 50%;
-  display: grid; place-items: center; cursor: pointer;
-  background: color-mix(in srgb, var(--vg-red) 12%, transparent); color: var(--vg-red);
-}
-.vg-pill-hang:hover { background: color-mix(in srgb, var(--vg-red) 20%, transparent); }
-.vg-pill-hang svg { width: 15px; height: 15px; display: block; }
-
-/* 侧栏入口占不到时兜底 */
-.vg-fallback { position: absolute; right: 24px; bottom: 24px; pointer-events: auto; display: flex; align-items: center; gap: 8px;
-  height: 32px; padding: 0 12px; border: 1px solid rgba(0, 0, 0, .12); border-radius: 8px; background: #fff; color: #1d1d20; font: inherit;
-  font-size: 13px; cursor: pointer; box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 10px 24px -12px rgba(15, 17, 21, .2); }
-.vg-fallback:hover { background: rgba(0, 0, 0, .04); }
-.vg-fallback[hidden] { display: none; }
-.vg-fallback svg { width: 16px; height: 16px; }
-    `;
-    const COMPOSER_CSS = `
-/* 空闲：输入框尾部的电话按钮，28px，和模型名一带的控件同档 */
-.vg-entry { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: none; }
-.vg-entry-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 28px; min-width: 28px; padding: 0 6px; box-sizing: border-box;
-  border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent;
-  color: var(--dsw-alias-label-secondary, #6a6a72);
-  font: inherit; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums;
-  cursor: pointer; transition: background .12s ease, color .12s ease;
-}
-.vg-entry-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); color: var(--dsw-alias-label-primary, #1d1d20); }
-.vg-entry-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #2f6fed); outline-offset: 1px; }
-.vg-entry-btn:disabled { opacity: .5; cursor: default; }
-.vg-entry-ico { display: grid; place-items: center; flex: none; }
-.vg-entry-ico svg { width: 18px; height: 18px; display: block; }
-@keyframes vg-entry-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .vg-entry[data-phase="starting"] .vg-entry-ico { animation: none; } }
-
-/* 通话中：宿主把这一行让给通话面板。宿主的 trailing 是 flex:0 0 auto，
-   隐藏工具栏后只剩我们，因此必须由面板自己把这条链撑满整行。 */
-/* 通话中：宿主的 row 带 container-type:inline-size，座位又长在 display:contents
-   的 anchor 里，父链宽度不可靠。面板因此绝对定位到输入卡片上，横向铺满，
-   视觉与全局通话条同构；卡片本身由宿主撑高，不会遮住上面的内容。 */
-[data-slot="${SLOTS.composer}"]:has(.vg-panel) {
-  position: static !important;
-}
-/* 面板自己带一套变量：浮条的 --vg-* 定义在 .vg-call 作用域里，面板不在
-   那棵树上，取不到就会让边框、底色、分隔线整条失效。 */
-.vg-panel {
-  --vg-text: var(--dsw-alias-label-primary, #1d1d20);
-  --vg-muted: var(--dsw-alias-label-secondary, #5f636b);
-  --vg-faint: var(--dsw-alias-label-tertiary, #8a8f98);
-  --vg-line: var(--dsw-alias-border-secondary, rgba(0, 0, 0, .10));
-  --vg-hover: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, .05));
-  --vg-blue: var(--dsw-alias-brand-primary, #2f6fed);
-  --vg-green: #1f7a58;
-  --vg-amber: #a15c00;
-  --vg-red: #c2363d;
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  /* 贴着卡片底部向上长：卡片高度由宿主按内容决定，贴底才不会被裁 */
-  bottom: 8px;
-  z-index: 2;
-  box-sizing: border-box;
-  /* 与浮条同一套内边距节奏，让三段结构看起来是一家人 */
-  padding: 6px 8px 8px;
-  border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-elevated, #fff);
-  border: 1px solid var(--vg-line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* 拖出来之后：收窄成一张浮卡，压在内容之上，输入框重新露出来 */
-.vg-panel.floating {
-  width: 340px;
-  max-width: calc(100vw - 16px);
-  z-index: 40;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
-  will-change: transform;
-}
-.vg-panel.floating .vg-panel-scene { max-height: 160px; }
-.vg-panel-dock {
-  flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
-  display: grid; place-items: center; background: transparent; color: var(--vg-muted);
-  font-size: 12px; cursor: pointer;
-}
-.vg-panel-dock:hover { background: var(--vg-hover); color: var(--vg-text); }
-/* 标题栏是拖动把手 */
-.vg-panel-head { cursor: grab; touch-action: none; user-select: none; }
-.vg-panel.floating .vg-panel-head { cursor: grab; }
-.vg-panel-head:active { cursor: grabbing; }
-.vg-panel-head {
-  display: flex; align-items: center; gap: 8px; min-width: 0;
-  height: 26px; padding: 0 4px;
-}
-.vg-panel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
-.vg-panel-dot-listening, .vg-panel-dot-speaking { background: var(--vg-green); }
-.vg-panel-dot-thinking { background: var(--vg-amber); }
-.vg-panel-dot-error { background: var(--vg-red); }
-.vg-panel-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
-.vg-panel-status {
-  flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--vg-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
-}
-.vg-panel-time { flex: none; font-size: 13px; color: var(--vg-muted); font-variant-numeric: tabular-nums; }
-
-/* 中间：你 / AI。说话人靠颜色和字重区分——「你」是次要色，「AI」是正文色
-   加一点字重，和浮条 .vg-row.ai .vg-who 同一规则。 */
-.vg-panel-scene {
-  display: grid; align-content: start; gap: 6px; min-width: 0;
-  max-height: 118px; overflow: auto; padding: 8px 4px 2px;
-  border-top: 1px solid var(--vg-line);
-  scrollbar-width: thin;
-}
-.vg-panel-row { display: grid; grid-template-columns: 26px 1fr; gap: 8px; min-width: 0; align-items: start; }
-.vg-panel-who {
-  font-size: 12px; line-height: 1.6; color: var(--vg-muted); font-weight: 500;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.vg-panel-row.ai .vg-panel-who { color: var(--vg-text); font-weight: 600; }
-.vg-panel-text {
-  font-size: 13px; line-height: 1.6; color: var(--vg-muted);
-  word-break: break-word; white-space: pre-wrap; min-width: 0;
-}
-/* AI 的发言是正文：更深的颜色，读起来是一段回答而不是旁白 */
-.vg-panel-row.ai .vg-panel-text { color: var(--vg-text); }
-
-/* 深色主题：浮条靠 [data-theme] 切换，面板跟随同一套信号 */
-:is([data-theme="dark"], .dsh-dark, html[class*="dark"]) .vg-panel {
-  --vg-text: var(--dsw-alias-label-primary, #f5f5f6);
-  --vg-muted: var(--dsw-alias-label-secondary, #a8adb5);
-  --vg-faint: var(--dsw-alias-label-tertiary, #8a8f98);
-  --vg-line: var(--dsw-alias-border-secondary, rgba(255, 255, 255, .13));
-  --vg-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, .07));
-  --vg-green: #4ade80;
-  --vg-amber: #fbbf24;
-  --vg-red: #f87171;
-}
-.vg-panel-hint { margin: 0; padding: 10px 4px 4px; font-size: 12px; color: var(--vg-muted); border-top: 1px solid var(--vg-line); }
-
-/* 底部一格：静音 / 播放 / 挂断——铺满整行、平分宽度，与浮条 .vg-controls 同构 */
-.vg-panel-controls {
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px 4px 0; border-top: 1px solid var(--vg-line);
-}
-.vg-panel-btn {
-  /* 三个按钮平分一行，但内容居中成一簇，不跟着宽度被拉开 */
-  flex: 1 1 0; min-width: 0; max-width: 168px;
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 32px; padding: 0 10px; box-sizing: border-box;
-  border: 0; border-radius: var(--dsw-radius-md, 8px);
-  background: transparent; color: var(--vg-text);
-  font: inherit; font-size: 13px; cursor: pointer;
-  white-space: nowrap;
-  transition: background .12s ease, color .12s ease;
-}
-.vg-panel-btn:hover:not(:disabled) { background: var(--vg-hover); }
-.vg-panel-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
-.vg-panel-btn.on { background: var(--vg-hover); }
-/* Agent-driven mute: the mic is closed but not by you, so it reads as amber
-   rather than the neutral manual-mute state. */
-.vg-panel-btn.auto { background: color-mix(in srgb, var(--vg-amber) 12%, transparent); color: var(--vg-amber); }
-.vg-panel-btn.hang { color: var(--vg-red); }
-.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vg-red) 10%, transparent); }
-.vg-panel-btn:disabled { opacity: .5; cursor: default; }.vg-panel-btn:disabled { opacity: .5; cursor: default; }
-.vg-panel-btn.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 38%, var(--vg-line)); }
-.vg-panel-btn.hang { color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 34%, var(--vg-line)); }
-.vg-panel-btn.hang:hover:not(:disabled) { background: color-mix(in srgb, var(--vg-red) 8%, transparent); }
-.vg-panel-btn.hang .vg-panel-ico svg { transform: rotate(135deg); }
-.vg-panel-ico { display: grid; place-items: center; flex: none; }
-.vg-panel-ico svg { width: 16px; height: 16px; display: block; }
-    `;
-    function installStyles() {
-      if (typeof document === "undefined" || !document.head) return () => {
-      };
-      if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return () => {
-      };
-      const style = document.createElement("style");
-      style.dataset.plugin = "dsh-voice-global";
-      style.dataset.pluginCss = STYLE_ID;
-      style.textContent = `${SIDEBAR_CSS}
-${CALL_CSS}
-${COMPOSER_CSS}
-${SETTINGS_CSS}`;
-      document.head.appendChild(style);
-      return () => style.remove();
-    }
-    function makeSidebarEntry(channel, gate = {}) {
-      function SidebarPhoneIcon() {
-        return h("svg", {
-          viewBox: "0 0 24 24",
-          "aria-hidden": true,
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.7,
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        }, h("path", {
-          d: "M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
-        }));
-      }
-      return function VoiceSidebarEntry({ children = null, wide = true } = {}) {
-        const [snapshot, setSnapshot] = React.useState(() => channel.getSnapshot());
-        React.useEffect(() => {
-          const unsubscribe = channel.subscribe(() => setSnapshot(channel.getSnapshot()));
-          return unsubscribe;
-        }, []);
-        const active = snapshot.phase !== "idle";
-        const seconds = Math.max(0, Math.floor(Number(snapshot.duration) || 0));
-        const title = active ? t("打开语音通话窗口", "Open the call window") : t("开始语音通话", "Start a voice call");
-        const label = active ? `${clockText(seconds)} · ${t("通话中", "In call")}` : t("语音通话", "Voice call");
-        const classes = ["vg-side-entry", wide ? "" : "rail", active ? "live" : ""].filter(Boolean).join(" ");
-        return h(
-          "div",
-          { style: { display: "grid", gap: 4, width: "100%", minWidth: 0 } },
-          h("div", { style: { display: "flex", width: "100%", minWidth: 0 } }, children),
-          h(
-            "button",
-            {
-              type: "button",
-              className: classes,
-              title,
-              "aria-label": title,
-              "data-testid": "voice-global-sidebar-entry",
-              onClick: () => {
-                if (!active) {
-                  if (typeof gate.dial === "function") void gate.dial(channel, {});
-                  else void channel.start();
-                } else bus.emit(BUS_EVENTS.showWindow);
-              }
-            },
-            h(SidebarPhoneIcon),
-            wide ? h("span", { className: "vg-side-label" }, t("语音通话", "Voice call")) : null,
-            wide && active ? h("span", { className: "vg-side-time" }, clockText(seconds)) : null,
-            active ? h("span", { className: "vg-side-dot" }) : null
-          )
-        );
-      };
-    }
-    function phoneIcon(down) {
-      return h("svg", {
-        viewBox: "0 0 24 24",
-        width: 18,
-        height: 18,
-        "aria-hidden": true,
-        style: { display: "block", transform: down ? "rotate(135deg)" : "none" }
-      }, h("path", {
-        fill: "currentColor",
-        d: "M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
-      }));
-    }
-    function makeComposerEntry(getChannel) {
-      const statusOf = (state) => {
-        if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
-        if (state.phase === "starting") return t("连接中…", "Connecting…");
-        if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
-          return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
-        }
-        if (state.recording) return t("正在听你说…", "Listening to you…");
-        const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
-        const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
-        const activity = String(state.activity || "");
-        if (state.agentActive === true || state.phase === "thinking") {
-          if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
-          if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
-          return t(
-            `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
-            `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
-          );
-        }
-        if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
-        return t("在听 · 直接说话", "Listening · just talk");
-      };
-      const panel = (rows, status, state, locked, live, mic, spot, dragPanel, resetPanelSpot, panelRef) => h(
-        "div",
-        {
-          ref: panelRef,
-          className: `vg-panel${spot === null ? "" : " floating"}`,
-          "data-testid": "voice-global-composer-panel",
-          style: spot === null ? void 0 : { transform: `translate(${spot.dx}px, ${spot.dy}px)` }
-        },
-        h(
-          "div",
-          {
-            className: "vg-panel-head",
-            // Drag anywhere on the header. A draggable gutter lets the user push
-            // the panel aside and type into the composer while the reply is read
-            // aloud, without hanging up.
-            onPointerDown: (event) => dragPanel(event),
-            onDoubleClick: () => resetPanelSpot(),
-            title: t("拖动可移到别处，空出输入框；双击回到原位", "Drag to move it aside and free the composer; double-click to restore")
-          },
-          h("span", { className: `vg-panel-dot vg-panel-dot-${state.phase === "error" ? "error" : state.recording ? "live" : state.phase}` }),
-          h("span", { className: "vg-panel-title" }, t("语音通话", "Voice call")),
-          h("span", { className: "vg-panel-status", role: "status" }, status),
-          h("span", { className: "vg-panel-time" }, clockText(state.duration)),
-          spot === null ? null : h("button", {
-            key: "dock",
-            type: "button",
-            className: "vg-panel-dock",
-            title: t("收回输入框", "Put it back in the composer"),
-            "aria-label": t("收回输入框", "Put it back in the composer"),
-            onClick: resetPanelSpot,
-            onMouseDown: (event) => event.stopPropagation()
-          }, h("span", { "aria-hidden": true }, "▣"))
-        ),
-        rows.length === 0 ? h("p", { className: "vg-panel-hint" }, t("直接说话，说完停一下就自动发送", "Just talk; a pause sends it")) : h("div", { className: "vg-panel-scene" }, ...rows.map((row) => h(
-          "div",
-          { className: `vg-panel-row${row.ai ? " ai" : ""}`, key: row.key },
-          h("span", { className: "vg-panel-who" }, row.who),
-          h("span", { className: "vg-panel-text" }, row.text)
-        ))),
-        h(
-          "div",
-          { className: "vg-panel-controls" },
-          h(
-            "button",
-            {
-              type: "button",
-              // Auto-mute (the Agent is working) silences the microphone just like
-              // the manual switch does, so the control has to look muted either way
-              // — otherwise the icon claims the mic is live while it is not.
-              className: `vg-panel-btn${mic.muted ? " on" : ""}${mic.auto ? " auto" : ""}`,
-              "aria-pressed": mic.muted ? "true" : "false",
-              "data-auto-muted": mic.auto ? "true" : "false",
-              disabled: locked,
-              title: mic.auto ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : mic.muted ? t("取消静音", "Unmute") : t("静音", "Mute"),
-              onClick: () => live.toggleMicMute(),
-              onMouseDown: (event) => event.preventDefault()
-            },
-            h("span", { className: "vg-panel-ico" }, h(MicGlyph, { muted: mic.muted || mic.auto, auto: mic.auto })),
-            h("span", null, mic.label)
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: `vg-panel-btn${state.speakerMuted === true ? " on" : ""}`,
-              "aria-pressed": state.speakerMuted === true ? "true" : "false",
-              disabled: locked,
-              title: state.speakerMuted ? t("恢复播放", "Unmute the reply") : t("静音播放", "Mute the reply"),
-              onClick: () => live.toggleSpeakerMute(),
-              onMouseDown: (event) => event.preventDefault()
-            },
-            h("span", { className: "vg-panel-ico" }, h(SpeakerGlyph)),
-            h("span", null, state.speakerMuted ? t("恢复播放", "Unmute") : t("播放", "Speaker"))
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "vg-panel-btn hang",
-              disabled: locked,
-              title: t("挂断", "Hang up"),
-              onClick: () => void live.stop(),
-              onMouseDown: (event) => event.preventDefault()
-            },
-            h("span", { className: "vg-panel-ico" }, h(PhoneGlyph, { hangup: true })),
-            h("span", null, t("挂断", "Hang up"))
-          )
-        )
-      );
-      return function VoiceComposerEntry({ locked = false, onActiveChange, channel: scoped, startCall } = {}) {
-        const channel = scoped ?? getChannel() ?? null;
-        const [snapshot, setSnapshot] = React.useState(() => channel?.getSnapshot() ?? IDLE_SNAPSHOT);
-        const [lastUtterance, setLastUtterance] = React.useState("");
-        const [spot, setSpot] = React.useState(null);
-        const dragRef = React.useRef(null);
-        const panelRef = React.useRef(null);
-        const moveTo = (dx, dy) => {
-          const node = panelRef.current;
-          const box = node?.getBoundingClientRect() ?? { left: 0, top: 0, width: 360, height: 140 };
-          const baseLeft = box.left - (spot?.dx ?? 0);
-          const baseTop = box.top - (spot?.dy ?? 0);
-          const maxDx = Math.max(0, window.innerWidth - baseLeft - box.width - 8);
-          const minDx = -(baseLeft - 8);
-          const maxDy = Math.max(0, window.innerHeight - baseTop - box.height - 8);
-          const minDy = -(baseTop - 8);
-          setSpot({
-            dx: Math.round(Math.min(Math.max(minDx, dx), maxDx)),
-            dy: Math.round(Math.min(Math.max(minDy, dy), maxDy))
-          });
-        };
-        const dragPanel = (event) => {
-          if (event.button !== void 0 && event.button !== 0) return;
-          if (event.target?.closest?.("button")) return;
-          const panel2 = event.currentTarget?.closest?.(".vg-panel");
-          if (panel2 === null || panel2 === void 0) return;
-          const box = panel2.getBoundingClientRect();
-          dragRef.current = { offsetX: event.clientX - box.left, offsetY: event.clientY - box.top, moved: false, box };
-          const startX = event.clientX;
-          const startY = event.clientY;
-          const startDx = spot?.dx ?? 0;
-          const startDy = spot?.dy ?? 0;
-          const onMove = (move) => {
-            const drag = dragRef.current;
-            if (drag === null) return;
-            const dx = move.clientX - startX;
-            const dy = move.clientY - startY;
-            if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-            drag.moved = true;
-            moveTo(startDx + dx, startDy + dy);
-          };
-          const onUp = () => {
-            dragRef.current = null;
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-          };
-          window.addEventListener("pointermove", onMove);
-          window.addEventListener("pointerup", onUp);
-          if (event.detail === 0 || event.pointerType === "mouse") {
-            try {
-              window.getSelection()?.removeAllRanges();
-            } catch {
-            }
-          }
-        };
-        const resetPanelSpot = () => setSpot(null);
-        const enabled = loadSettings().composerEntry !== false;
-        React.useEffect(() => {
-          if (channel === null) {
-            setSnapshot(IDLE_SNAPSHOT);
-            return () => {
-            };
-          }
-          setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT);
-          const unsubscribe = channel.subscribe(() => setSnapshot(channel?.getSnapshot() ?? IDLE_SNAPSHOT));
-          const onSettings = () => setSnapshot({ ...channel?.getSnapshot() ?? IDLE_SNAPSHOT });
-          const offSettings = bus.on(BUS_EVENTS.settingsChanged, onSettings);
-          return () => {
-            unsubscribe();
-            offSettings();
-          };
-        }, [channel]);
-        const phase = snapshot.phase;
-        const active = phase !== "idle" && phase !== "error";
-        React.useEffect(() => {
-          const text = String(snapshot.userText ?? "").trim();
-          if (text !== "") setLastUtterance(text);
-          else if (!active) setLastUtterance("");
-        }, [snapshot.userText, active]);
-        const expanded = active || phase === "error";
-        React.useEffect(() => {
-          if (typeof onActiveChange !== "function") return;
-          onActiveChange(expanded);
-          return () => onActiveChange(false);
-        }, [expanded]);
-        if (!enabled) return null;
-        const micMuted = snapshot.micMuted === true;
-        const autoMuted = snapshot.autoMuted === true && snapshot.micMuted !== true;
-        const micLabel = micMuted ? t("取消静音", "Unmute") : autoMuted ? t("自动静音", "Auto-muted") : t("静音", "Mute");
-        const rows = [];
-        const user = String(snapshot.userText ?? "").trim();
-        const shown = user !== "" ? user : lastUtterance;
-        if (shown !== "") rows.push({ key: "me", who: t("你", "You"), text: shown, ai: false });
-        if (expanded) return panel(rows, statusOf(snapshot), snapshot, locked, channel, { muted: micMuted, auto: autoMuted, label: micLabel }, spot, dragPanel, resetPanelSpot, panelRef);
-        const label = t("开始语音通话", "Start a voice call");
-        return h(
-          "div",
-          { className: "vg-entry", "data-phase": phase },
-          h("button", {
-            type: "button",
-            className: "vg-entry-btn",
-            title: label,
-            "aria-label": label,
-            "data-testid": "voice-global-composer-entry",
-            disabled: locked,
-            onClick: () => {
-              if (typeof startCall === "function") void startCall();
-              else void channel?.start();
-            },
-            onMouseDown: (event) => event.preventDefault()
-          }, h("span", { className: "vg-entry-ico" }, h(PhoneGlyph)))
-        );
-      };
-    }
-    function MicGlyph({ muted = false, auto = false } = {}) {
-      return h(
-        "svg",
-        {
-          viewBox: "0 0 24 24",
-          width: 16,
-          height: 16,
-          "aria-hidden": true,
-          focusable: "false",
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.6,
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        },
-        h("path", { d: "M9 3.5h6v10a3 3 0 0 1-6 0z" }),
-        h("path", { d: "M5.5 11.5a6.5 6.5 0 0 0 13 0" }),
-        h("path", { d: "M12 18v3" }),
-        muted ? h("path", { d: "M4 4l16 16" }) : null,
-        // A small dot in the corner: muted, but by the Agent rather than by hand.
-        auto ? [
-          h("circle", { key: "dot-bg", cx: 18.5, cy: 5.5, r: 3.6, fill: "currentColor", stroke: "none", opacity: 0.18 }),
-          h("circle", { key: "dot", cx: 18.5, cy: 5.5, r: 1.7, fill: "currentColor", stroke: "none" })
-        ] : null
-      );
-    }
-    function SpeakerGlyph() {
-      return h(
-        "svg",
-        {
-          viewBox: "0 0 24 24",
-          width: 16,
-          height: 16,
-          "aria-hidden": true,
-          focusable: "false",
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.6,
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        },
-        h("path", { d: "M4 9.5h3l4-3v11l-4-3H4z" }),
-        h("path", { d: "M15.5 9a4 4 0 0 1 0 6" })
-      );
-    }
-    function PhoneGlyph() {
-      return h("svg", {
-        viewBox: "0 0 24 24",
-        width: 18,
-        height: 18,
-        "aria-hidden": true,
-        focusable: "false",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: 1.5,
-        strokeLinecap: "round",
-        strokeLinejoin: "round"
-      }, h("path", {
-        d: "M6.6 3.9a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z"
-      }));
-    }
-    const styles = {
-      layer: {
-        position: "fixed",
-        inset: "0",
-        pointerEvents: "none",
-        zIndex: 2147483600
-      },
-      root: {
-        position: "absolute",
-        right: "24px",
-        bottom: "110px",
-        margin: 0
-      },
-      // Idle control
-      startButton: {
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 8,
-        height: 40,
-        padding: "0 16px 0 12px",
-        borderRadius: 20,
-        border: "1px solid rgba(47,111,237,.55)",
-        background: "#2f6fed",
-        color: "#fff",
-        font: "inherit",
-        fontSize: 13,
-        fontWeight: 600,
-        cursor: "pointer",
-        boxShadow: "0 4px 14px rgba(47,111,237,.35)"
-      },
-      startIcon: { display: "grid", placeItems: "center", width: 18, height: 18 },
-      // Active call card
-      callCard: {
-        width: 236,
-        borderRadius: 18,
-        padding: "12px 14px 10px",
-        background: "var(--dsw-alias-bg-elevated, #fff)",
-        color: "var(--dsw-alias-text-primary, #111)",
-        border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.10))",
-        boxShadow: "0 12px 36px rgba(0,0,0,.18)",
-        font: "inherit",
-        pointerEvents: "auto"
-      },
-      callHeader: { display: "flex", alignItems: "center", gap: 8 },
-      callStatusDot: (speaking, phase) => ({
-        width: 8,
-        height: 8,
-        borderRadius: 4,
-        background: phase === "error" ? "#d9534f" : speaking ? "#2f9e6e" : "#3b82f6",
-        boxShadow: `0 0 0 4px ${phase === "error" ? "rgba(217,83,79,.15)" : speaking ? "rgba(47,158,110,.15)" : "rgba(59,130,246,.15)"}`
-      }),
-      callStatusText: { flex: 1, fontSize: 13, fontWeight: 600 },
-      callTimer: {
-        fontSize: 13,
-        fontVariantNumeric: "tabular-nums",
-        opacity: 0.6,
-        letterSpacing: 0.3
-      },
-      callBody: { display: "grid", gap: 8, justifyItems: "center", padding: "10px 0 6px" },
-      wave: { display: "flex", alignItems: "center", gap: 4, height: 34 },
-      waveBar: {
-        display: "block",
-        width: 4,
-        borderRadius: 2,
-        background: "#2f6fed",
-        transition: "height .12s ease-out"
-      },
-      callHint: { fontSize: 11.5, opacity: 0.62, textAlign: "center" },
-      callError: {
-        fontSize: 11.5,
-        color: "#c0392b",
-        textAlign: "center",
-        wordBreak: "break-word",
-        maxWidth: 200
-      },
-      transcript: {
-        width: "100%",
-        display: "grid",
-        gap: 4,
-        maxHeight: 92,
-        overflow: "auto",
-        padding: "6px 8px",
-        borderRadius: 10,
-        background: "var(--dsw-alias-bg-subtle, rgba(127,127,127,.07))"
-      },
-      transcriptRow: { display: "flex", gap: 6, fontSize: 11.5, alignItems: "baseline" },
-      transcriptRole: { opacity: 0.5, minWidth: 20 },
-      transcriptText: { flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-word" },
-      callActions: { display: "flex", alignItems: "center", justifyContent: "center", gap: 14, paddingTop: 4 },
-      circleButton: {
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        cursor: "pointer",
-        border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
-        background: "transparent",
-        color: "inherit",
-        fontSize: 15,
-        display: "grid",
-        placeItems: "center",
-        opacity: 0.7
-      },
-      hangupButton: {
-        width: 46,
-        height: 34,
-        borderRadius: 17,
-        cursor: "pointer",
-        border: "none",
-        background: "#e5484d",
-        color: "#fff",
-        display: "grid",
-        placeItems: "center",
-        boxShadow: "0 4px 12px rgba(229,72,77,.35)"
-      },
-      sheet: {
-        display: "grid",
-        gap: 8,
-        marginTop: 8,
-        paddingTop: 8,
-        borderTop: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.08))"
-      },
-      sheetRow: { display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 },
-      sheetLabel: { opacity: 0.6, minWidth: 28 },
-      sheetSlider: { flex: 1 },
-      sheetButton: {
-        padding: "6px 10px",
-        borderRadius: 8,
-        cursor: "pointer",
-        fontSize: 12,
-        border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
-        background: "transparent",
-        color: "inherit"
-      },
-      // Settings page (unchanged shapes, kept names)
-      page: { display: "grid", gap: 10, maxWidth: 560, padding: "4px 0 16px" },
-      h3: { margin: 0, fontSize: 15 },
-      hint: { margin: 0, opacity: 0.65, fontSize: 12, lineHeight: 1.5 },
-      statusBox: {
-        display: "grid",
-        gap: 4,
-        padding: 10,
-        borderRadius: 10,
-        border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.12))",
-        background: "var(--dsw-alias-bg-subtle, rgba(127,127,127,.06))"
-      },
-      statusLine: { display: "flex", gap: 8, alignItems: "baseline" },
-      field: { display: "grid", gap: 4 },
-      fieldLabel: { fontSize: 12, opacity: 0.7, minWidth: 96 },
-      input: {
-        padding: "6px 8px",
-        borderRadius: 8,
-        fontSize: 13,
-        border: "1px solid var(--dsw-alias-border-subtle, rgba(0,0,0,.16))",
-        background: "var(--dsw-alias-bg-elevated, #fff)",
-        color: "inherit"
-      },
-      text: { flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 96, overflow: "auto" },
-      error: { color: "#c0392b" },
-      actions: { display: "flex", gap: 8, alignItems: "center", marginTop: 4 },
-      primary: {
-        padding: "6px 14px",
-        borderRadius: 8,
-        cursor: "pointer",
-        fontSize: 13,
-        border: "1px solid transparent",
-        background: "#2f6fed",
-        color: "#fff"
-      },
-      ghost: { border: "none", background: "transparent", cursor: "pointer", color: "inherit", opacity: 0.6, padding: "4px 6px" }
-    };
-    function attachDock(ctx, channel, gate = {}) {
-      if (typeof document === "undefined" || document.body === void 0) return () => {
-      };
-      let seatObserver = null;
-      if (!channel || typeof channel.getSnapshot !== "function") return () => {
-      };
-      const SVG_NS = "http://www.w3.org/2000/svg";
-      const PHONE_PATH = "M6.6 3.8a2 2 0 0 1 2.7.5l1.4 2a2 2 0 0 1-.3 2.6l-.8.7c.5 1.5 1.7 2.7 3.2 3.2l.7-.8a2 2 0 0 1 2.6-.3l2 1.4a2 2 0 0 1 .5 2.7l-1 1.4a2.4 2.4 0 0 1-2.5 1C9.8 17.6 6.4 14.2 5 8.9a2.4 2.4 0 0 1 1-2.5z";
-      const el = (tag, className, text) => {
-        const node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== void 0) node.textContent = text;
-        return node;
-      };
-      const icon = (d, options = {}) => {
-        const svg = document.createElementNS(SVG_NS, "svg");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("aria-hidden", "true");
-        if (options.stroke === false) {
-          svg.setAttribute("fill", "currentColor");
-        } else {
-          svg.setAttribute("fill", "none");
-          svg.setAttribute("stroke", "currentColor");
-          svg.setAttribute("stroke-width", "1.7");
-          svg.setAttribute("stroke-linecap", "round");
-          svg.setAttribute("stroke-linejoin", "round");
-        }
-        for (const part of Array.isArray(d) ? d : [d]) {
-          const path = document.createElementNS(SVG_NS, "path");
-          path.setAttribute("d", part);
-          if (options.transform) path.setAttribute("transform", options.transform);
-          svg.appendChild(path);
-        }
-        return svg;
-      };
-      const MIC_ICON = ["M9 3.5h6v10a3 3 0 0 1-6 0z", "M5.5 11.5a6.5 6.5 0 0 0 13 0", "M12 18v3"];
-      const SPEAKER_ICON = ["M4 9.5h3l4-3v11l-4-3H4z", "M15.5 9a4 4 0 0 1 0 6"];
-      const PIN_ICON = ["M12 16v5", "M9.5 4h5l-1 6 3 3v1h-9v-1l3-3z"];
-      const MINUS_ICON = ["M5 12h14"];
-      const CHEVRON_ICON = { down: ["M6 9l6 6 6-6"], up: ["M6 15l6-6 6 6"] };
-      const layer = el("div", "vg-call-layer");
-      const call = el("div", "vg-call");
-      call.hidden = true;
-      call.setAttribute("role", "dialog");
-      call.setAttribute("aria-label", t("语音通话", "Voice call"));
-      const bar = el("div", "vg-bar");
-      bar.appendChild(el("span", "vg-dot"));
-      bar.appendChild(el("span", "vg-title", t("语音通话", "Voice call")));
-      const status = el("div", "vg-status", t("连接中…", "Connecting…"));
-      bar.appendChild(status);
-      const timer = el("span", "vg-timer", "00:00");
-      bar.appendChild(timer);
-      const pinButton = el("button", "vg-icon-btn vg-pin");
-      pinButton.type = "button";
-      pinButton.title = t("固定在右下角", "Pin to the corner");
-      pinButton.setAttribute("aria-pressed", "false");
-      pinButton.appendChild(icon(PIN_ICON));
-      bar.appendChild(pinButton);
-      const sizeButton = el("button", "vg-icon-btn vg-size");
-      sizeButton.type = "button";
-      sizeButton.title = t("展开对话", "Show transcript");
-      sizeButton.setAttribute("aria-expanded", "false");
-      const sizeGlyph = icon(CHEVRON_ICON.down);
-      sizeButton.appendChild(sizeGlyph);
-      bar.appendChild(sizeButton);
-      const minButton = el("button", "vg-icon-btn vg-min");
-      minButton.type = "button";
-      minButton.title = t("收起为小胶囊", "Collapse to pill");
-      minButton.appendChild(icon(MINUS_ICON));
-      bar.appendChild(minButton);
-      const hang = el("button", "vg-icon-btn hang vg-hang");
-      hang.type = "button";
-      hang.title = t("挂断", "Hang up");
-      hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
-      bar.appendChild(hang);
-      const scene = el("div", "vg-scene");
-      const row = (className, who) => {
-        const node = el("div", `vg-row${className === "" ? "" : ` ${className}`}`);
-        node.appendChild(el("span", "vg-who", who));
-        const text = el("span", "vg-text");
-        node.appendChild(text);
-        scene.appendChild(node);
-        return { node, text };
-      };
-      const meRow = row("", t("你", "You"));
-      const aiRow = row("ai", "AI");
-      const controls = el("div", "vg-controls");
-      const action = (paths, label, extra = "") => {
-        const button = el("button", `vg-action${extra === "" ? "" : ` ${extra}`}`);
-        button.type = "button";
-        button.appendChild(icon(paths, extra === "hang" ? { stroke: false, transform: "rotate(135 12 12)" } : {}));
-        const labelNode = el("span", "vg-action-label", label);
-        button.appendChild(labelNode);
-        controls.appendChild(button);
-        return { button, label: labelNode };
-      };
-      const micControl = action(MIC_ICON, t("静音", "Mute"));
-      const speakerControl = action(SPEAKER_ICON, t("播放", "Speaker"));
-      const hangControl = action(PHONE_PATH, t("挂断", "Hang up"), "hang");
-      call.appendChild(bar);
-      call.appendChild(scene);
-      call.appendChild(controls);
-      layer.appendChild(call);
-      const pill = el("div", "vg-pill");
-      pill.hidden = true;
-      pill.setAttribute("role", "button");
-      pill.setAttribute("aria-label", t("展开语音通话窗口", "Expand the call window"));
-      pill.tabIndex = 0;
-      pill.appendChild(el("span", "vg-dot"));
-      const pillTime = el("span", "vg-pill-time", "00:00");
-      pill.appendChild(pillTime);
-      const pillName = el("span", "vg-pill-name", t("通话中", "In call"));
-      pill.appendChild(pillName);
-      const pillHang = el("button", "vg-pill-hang");
-      pillHang.type = "button";
-      pillHang.title = t("挂断", "Hang up");
-      pillHang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
-      pill.appendChild(pillHang);
-      layer.appendChild(pill);
-      const fallback = el("button", "vg-fallback");
-      fallback.type = "button";
-      fallback.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(-8 12 12)" }));
-      fallback.appendChild(el("span", "", t("语音通话", "Voice call")));
-      fallback.hidden = true;
-      fallback.addEventListener("click", () => {
-        if (typeof gate.dial === "function") void gate.dial(channel, {});
-        else void channel.start();
-      });
-      layer.appendChild(fallback);
-      let fallbackEnabled = false;
-      const onEntryFailed = () => {
-        fallbackEnabled = true;
-        update();
-      };
-      const offEntryFailed = bus.on(BUS_EVENTS.entryFailed, onEntryFailed);
-      document.body.appendChild(layer);
-      const readWindowState = () => {
-        try {
-          const raw = JSON.parse(localStorage.getItem(STORAGE.window) ?? "{}");
-          return raw !== null && typeof raw === "object" ? raw : {};
-        } catch {
-          return {};
-        }
-      };
-      const writeWindowState = (patch) => {
-        try {
-          localStorage.setItem(STORAGE.window, JSON.stringify({ ...readWindowState(), ...patch }));
-        } catch {
-        }
-      };
-      const stored = readWindowState();
-      const CALL_SIZES = {
-        compact: { width: 300, height: 82 },
-        full: { width: 300, height: 300 }
-      };
-      const PILL_WIDTH = 176;
-      const PILL_HEIGHT = 38;
-      const toSize = (value) => Object.hasOwn(CALL_SIZES, value) ? value : "compact";
-      const storedNumber = (value, fallback2) => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback2;
-      let size = toSize(stored.size);
-      let pinned = stored.pinned !== false;
-      let minimized = stored.minimized === true;
-      let manualPosition = {
-        x: Number.isFinite(stored.x) ? stored.x : null,
-        y: Number.isFinite(stored.y) ? stored.y : null
-      };
-      let position = {
-        x: storedNumber(stored.x, 0),
-        y: storedNumber(stored.y, 0)
-      };
-      const clampRect = (x, y, width, height) => {
-        const margin = 8;
-        const maxX = Math.max(margin, window.innerWidth - width - margin);
-        const maxY = Math.max(margin, window.innerHeight - Math.min(height, window.innerHeight - 2 * margin) - margin);
-        return {
-          x: Math.min(Math.max(margin, x), maxX),
-          y: Math.min(Math.max(margin, y), maxY)
-        };
-      };
-      const dockSize = () => {
-        const box = CALL_SIZES[size];
-        return {
-          width: Math.min(box.width, window.innerWidth - 16),
-          height: Math.min(box.height, window.innerHeight - 24)
-        };
-      };
-      const cornerPosition = (width, height) => ({
-        x: Math.max(8, window.innerWidth - width - 24),
-        y: Math.max(8, window.innerHeight - height - 24)
-      });
-      const applyPosition = () => {
-        const { width, height } = dockSize();
-        call.dataset.size = size;
-        call.dataset.pinned = String(pinned);
-        const anchor = pinned ? cornerPosition(width, height) : {
-          x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
-          y: manualPosition.y ?? 52
-        };
-        call.style.left = "0px";
-        call.style.top = "0px";
-        const rendered = call.getBoundingClientRect();
-        const liveHeight = rendered.height > 0 ? rendered.height : height;
-        position = clampRect(anchor.x, anchor.y, width, liveHeight);
-        call.style.left = `${position.x}px`;
-        call.style.top = `${position.y}px`;
-        sizeButton.title = size === "full" ? t("收起对话", "Hide transcript") : t("展开对话", "Show transcript");
-        sizeButton.setAttribute("aria-expanded", size === "full" ? "true" : "false");
-        sizeGlyph.replaceChildren(icon(CHEVRON_ICON[size === "full" ? "up" : "down"]));
-        const pillPosition = clampRect(position.x, position.y, PILL_WIDTH, PILL_HEIGHT);
-        pill.style.left = `${pillPosition.x}px`;
-        pill.style.top = `${pillPosition.y}px`;
-      };
-      const persistGeometry = () => {
-        writeWindowState({ size, pinned, x: manualPosition.x, y: manualPosition.y });
-      };
-      const hostIsDark = () => {
-        const root = document.documentElement;
-        const theme = root?.dataset?.theme ?? root?.getAttribute?.("data-theme");
-        if (theme === "dark") return true;
-        if (theme === "light") return false;
-        const className = String(root?.className ?? "");
-        if (/(^|\s)dark(\s|$)/.test(className)) return true;
-        return window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
-      };
-      const resolveSkin = () => {
-        const chosen = loadSettings().skin || "auto";
-        if (chosen === "night" || chosen === "paper") return chosen === "night" ? "night" : "day";
-        return hostIsDark() ? "night" : "day";
-      };
-      let paintedSkin = resolveSkin();
-      const applySkin = () => {
-        paintedSkin = resolveSkin();
-        call.dataset.skin = paintedSkin;
-        pill.dataset.skin = paintedSkin;
-      };
-      let snapshot = channel.getSnapshot();
-      let previousPhase = snapshot.phase;
-      const statusFor = (state, compactStatus = false) => {
-        if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
-        if (state.phase === "starting") return t("连接中…", "Connecting…");
-        if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
-          return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
-        }
-        if (state.recording) return t("正在听你说…", "Listening to you…");
-        const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
-        const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
-        const activity = String(state.activity || "");
-        if (state.agentActive === true || state.phase === "thinking") {
-          if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
-          if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
-          return t(
-            `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
-            `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
-          );
-        }
-        if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
-        return compactStatus ? t("在听", "Listening") : t("在听 · 直接说话", "Listening · just talk");
-      };
-      const shortText = (text) => {
-        const value = String(text ?? "").replace(/\s+/g, " ").trim();
-        return value.length > 180 ? `${value.slice(0, 180)}…` : value;
-      };
-      const update = () => {
-        snapshot = channel.getSnapshot();
-        const active = snapshot.phase !== "idle";
-        if (snapshot.phase === "starting" && previousPhase === "idle") minimized = false;
-        if (snapshot.phase === "error") minimized = false;
-        previousPhase = snapshot.phase;
-        call.hidden = !active || minimized;
-        pill.hidden = !active || !minimized;
-        fallback.hidden = active || !fallbackEnabled;
-        if (!active) return;
-        applyPosition();
-        applySkin();
-        const mode = snapshot.phase === "error" ? "error" : snapshot.recording ? "recording" : snapshot.phase === "speaking" ? "speaking" : snapshot.phase === "thinking" ? "thinking" : "listening";
-        call.dataset.mode = mode;
-        status.textContent = statusFor(snapshot, size === "compact");
-        const clock = clockText(snapshot.duration);
-        timer.textContent = clock;
-        pillTime.textContent = clock;
-        pillName.textContent = snapshot.phase === "error" ? t("出错", "Error") : snapshot.recording ? t("在听你说…", "Listening") : snapshot.phase === "thinking" ? snapshot.stage === "queued" ? t("等上一轮", "Queued") : snapshot.stage === "transcribing" ? t("识别中", "Transcribing") : t("思考中", "Thinking") : snapshot.phase === "speaking" ? t("AI 说话中", "AI speaking") : snapshot.phase === "starting" ? t("连接中", "Connecting") : t("在听", "Listening");
-        call.setAttribute("aria-label", `${t("语音通话", "Voice call")} · ${status.textContent}`);
-        const user = shortText(snapshot.userText);
-        const ai = shortText(snapshot.assistantText);
-        meRow.text.textContent = user;
-        meRow.node.classList.toggle("has-text", user !== "");
-        if (ai === "" && mode === "thinking") {
-          aiRow.text.textContent = t("正在想…", "Thinking…");
-          aiRow.node.classList.add("has-text");
-        } else {
-          aiRow.text.textContent = ai;
-          aiRow.node.classList.toggle("has-text", ai !== "");
-        }
-        scene.scrollTop = scene.scrollHeight;
-        const micMuted = snapshot.micMuted === true || snapshot.autoMuted === true;
-        micControl.button.classList.toggle("on", micMuted);
-        micControl.button.title = snapshot.autoMuted === true && snapshot.micMuted !== true ? t("AI 思考中已自动静音，点一下开麦", "Auto-muted while the agent works; tap to open") : snapshot.micMuted ? t("取消静音", "Unmute") : t("静音", "Mute");
-        micControl.label.textContent = snapshot.micMuted === true ? t("取消静音", "Unmute") : snapshot.autoMuted === true ? t("自动静音", "Auto-muted") : t("静音", "Mute");
-        const speakerMuted = snapshot.speakerMuted === true;
-        speakerControl.button.classList.toggle("on", speakerMuted);
-        speakerControl.label.textContent = speakerMuted ? t("静音", "Muted") : t("播放", "Speaker");
-        speakerControl.button.title = speakerMuted ? t("恢复播放", "Unmute the reply") : t("静音播放", "Mute the reply");
-        pinButton.setAttribute("aria-pressed", pinned ? "true" : "false");
-        pinButton.classList.toggle("on", pinned);
-        pinButton.title = pinned ? t("已固定在右下角", "Pinned to the corner") : t("固定在右下角", "Pin to the corner");
-        pill.classList.toggle("is-error", snapshot.phase === "error");
-      };
-      const collapse = () => {
-        minimized = true;
-        writeWindowState({ minimized: true });
-        update();
-      };
-      const expand = () => {
-        minimized = false;
-        writeWindowState({ minimized: false });
-        update();
-      };
-      minButton.addEventListener("click", collapse);
-      pill.addEventListener("click", (event) => {
-        if (event.target.closest("button")) return;
-        expand();
-      });
-      pill.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        expand();
-      });
-      micControl.button.addEventListener("click", () => {
-        channel.toggleMicMute();
-      });
-      speakerControl.button.addEventListener("click", () => {
-        channel.toggleSpeakerMute();
-      });
-      hang.addEventListener("click", () => void channel.stop());
-      hangControl.button.addEventListener("click", () => void channel.stop());
-      pillHang.addEventListener("click", (event) => {
-        event.stopPropagation();
-        void channel.stop();
-      });
-      sizeButton.addEventListener("click", () => {
-        size = size === "full" ? "compact" : "full";
-        persistGeometry();
-        update();
-      });
-      pinButton.addEventListener("click", () => {
-        if (pinned) {
-          pinned = false;
-          manualPosition = { x: position.x, y: position.y };
-        } else {
-          pinned = true;
-        }
-        persistGeometry();
-        update();
-      });
-      let drag = null;
-      const startDrag = (event) => {
-        if (event.button !== void 0 && event.button !== 0) return;
-        if (event.target.closest("button")) return;
-        const rect = call.getBoundingClientRect();
-        drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, pointerId: event.pointerId };
-        if (pinned) {
-          pinned = false;
-          manualPosition = { x: rect.left, y: rect.top };
-        }
-        call.style.transition = "none";
-        document.body.style.userSelect = "none";
-        try {
-          call.setPointerCapture(event.pointerId);
-        } catch {
-        }
-        event.preventDefault();
-      };
-      const moveDrag = (event) => {
-        if (drag === null || event.pointerId !== drag.pointerId) return;
-        manualPosition = { x: event.clientX - drag.dx, y: event.clientY - drag.dy };
-        applyPosition();
-      };
-      const endDrag = (event) => {
-        if (drag === null || event.pointerId !== void 0 && event.pointerId !== drag.pointerId) return;
-        drag = null;
-        call.style.transition = "";
-        document.body.style.userSelect = "";
-        persistGeometry();
-      };
-      bar.addEventListener("pointerdown", startDrag);
-      call.addEventListener("pointermove", moveDrag);
-      call.addEventListener("pointerup", endDrag);
-      call.addEventListener("pointercancel", endDrag);
-      const onShowWindow = () => {
-        minimized = false;
-        writeWindowState({ minimized: false });
-        update();
-      };
-      const onResize = () => {
-        applyPosition();
-      };
-      const onSkinChanged = () => {
-        applySkin();
-      };
-      const offShowWindow = bus.on(BUS_EVENTS.showWindow, onShowWindow);
-      const offSkinChanged = bus.on(BUS_EVENTS.skinChanged, onSkinChanged);
-      window.addEventListener("resize", onResize);
-      const themeObserver = typeof MutationObserver === "function" ? new MutationObserver(() => {
-        applySkin();
-      }) : null;
-      themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-      const themeQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
-      const onThemeQuery = () => {
-        applySkin();
-      };
-      themeQuery?.addEventListener?.("change", onThemeQuery);
-      const onKey = (event) => {
-        if (!matchesHotkey(event, loadSettings().hotkey)) return;
-        if (channel.getSnapshot().phase === "idle") {
-          if (typeof gate.dial === "function") void gate.dial(channel, {});
-          else void channel.start();
-        } else {
-          void channel.stop();
-        }
-      };
-      window.addEventListener("keydown", onKey);
-      const unsubscribe = channel.subscribe(update);
-      update();
-      return () => {
-        unsubscribe();
-        window.removeEventListener("keydown", onKey);
-        window.removeEventListener("resize", onResize);
-        offShowWindow();
-        offSkinChanged();
-        offEntryFailed();
-        themeObserver?.disconnect();
-        themeQuery?.removeEventListener?.("change", onThemeQuery);
-        seatObserver?.disconnect();
-        seatObserver = null;
-        layer.remove();
-        void channel.stop();
-      };
-    }
-    function makeServiceSettingsPage(ctx) {
-      return function VoiceServiceSettings() {
-        const [catalog, setCatalog] = React.useState(null);
-        const [credentials, setCredentials] = React.useState(null);
-        const [formState, setFormState] = React.useState(null);
-        const [providers, setProviders] = React.useState({ asrProvider: "", ttsProvider: "" });
-        const [draft, setDraft] = React.useState({ apiKey: "", appId: "", accessToken: "" });
-        const [failure, setFailure] = React.useState("");
-        const [note, setNote] = React.useState("");
-        const [busy, setBusy] = React.useState(false);
-        const formRef = React.useRef(null);
-        const load = React.useCallback(async () => {
-          setFailure("");
-          const speech = speechHolder.service ?? remoteService(ctx, "voiceSpeech");
-          if (!speech) {
-            setFailure(t(
-              "语音服务还没挂载：重启一次应用，或检查插件是否启用。",
-              "The speech service is not mounted: restart the app or check the plugin."
-            ));
-            return;
-          }
-          try {
-            const next = unwrap(await speech.catalog(new AbortController().signal));
-            setCatalog(next);
-            const defaults = {
-              asrProvider: next.asrProvider ?? "deepseek",
-              ttsProvider: next.ttsProvider ?? "deepseek"
-            };
-            const forms = ctx.get?.("configForms");
-            let saved2 = null;
-            let snapshot = null;
-            if (forms && next.settingsNamespace) {
-              const form = forms.get(next.settingsNamespace);
-              formRef.current = form;
-              snapshot = form.getSnapshot();
-              setFormState(snapshot);
-              if (snapshot.status === "ready" && snapshot.value) {
-                saved2 = {
-                  asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
-                  ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
-                  speaker: snapshot.value.speaker ?? next.voice?.speaker ?? ""
-                };
-              }
-            }
-            setProviders(saved2 ?? defaults);
-            const remote = ctx.remote;
-            if (next.credentialRefs && remote?.credentials) {
-              try {
-                const response = await remote.credentials.describe(Object.values(next.credentialRefs));
-                if (response?.ok) {
-                  const infos = response.value;
-                  setCredentials({
-                    apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
-                    appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
-                    accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] }
-                  });
-                } else {
-                  setCredentials(null);
-                }
-              } catch {
-                setCredentials(null);
-              }
-            }
-          } catch (error) {
-            setCatalog(null);
-            setFailure(String(error?.message ?? error));
-          }
-        }, []);
-        React.useEffect(() => {
-          void load();
-        }, [load]);
-        const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken);
-        const save = async () => {
-          if (busy) return;
-          setNote("");
-          setBusy(true);
-          try {
-            const remote = ctx.remote;
-            const refs = catalog?.credentialRefs;
-            if (saved && remote?.credentials && refs) {
-              const entries = [];
-              if (draft.apiKey) entries.push([refs.apiKey, draft.apiKey]);
-              if (draft.appId) entries.push([refs.appId, draft.appId]);
-              if (draft.accessToken) entries.push([refs.accessToken, draft.accessToken]);
-              for (const [ref, value] of entries) {
-                await remote.credentials.set(ref, value);
-              }
-            }
-            const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? "") || providers.ttsProvider !== (formState?.value?.ttsProvider ?? "");
-            if (changed && formRef.current?.update) {
-              const accepted = await formRef.current.update({
-                ...formState?.value ?? {},
-                asrProvider: providers.asrProvider,
-                ttsProvider: providers.ttsProvider
-              });
-              if (!accepted) throw new Error(t("语音服务拒绝了这组设置", "The speech service refused these settings"));
-            }
-            setDraft({ apiKey: "", appId: "", accessToken: "" });
-            setNote(t("已应用", "Applied"));
-            await load();
-            setTimeout(() => setNote(""), 1600);
-          } catch (error) {
-            setFailure(String(error?.message ?? error));
-          } finally {
-            setBusy(false);
-          }
-        };
-        const provider = (key, label) => h(
-          "div",
-          { className: "vg-set-seg", role: "group", "aria-label": label },
-          h("button", {
-            type: "button",
-            "aria-pressed": String(providers[key] === "doubao"),
-            onClick: () => setProviders({ ...providers, [key]: "doubao" })
-          }, t("豆包", "Doubao")),
-          h("button", {
-            type: "button",
-            "aria-pressed": String(providers[key] === "deepseek"),
-            onClick: () => setProviders({ ...providers, [key]: "deepseek" })
-          }, t("DeepSeek", "DeepSeek"))
-        );
-        const credential = (key, label, nowConfigured) => h("input", {
-          key,
-          type: "password",
-          className: "vg-set-input",
-          value: draft[key],
-          autoComplete: "off",
-          placeholder: nowConfigured ? t("已配置（留空保留）", "Configured (leave empty to keep)") : t("未填写", "Not configured"),
-          onChange: (event) => setDraft({ ...draft, [key]: event.target.value })
-        });
-        const ready = catalog !== null && failure === "";
-        return h(
-          "div",
-          { className: "vg-set-card" },
-          h(
-            "div",
-            { className: "vg-set-card-head" },
-            t("语音服务", "Speech service"),
-            h("span", { className: "sub" }, catalog ? t("豆包 · 已连接", "Doubao · connected") : failure ? t("不可用", "Unavailable") : t("检查中…", "Checking…"))
-          ),
-          h(
-            "div",
-            { className: "vg-set-row" },
-            h("span", { className: "vg-set-key" }, t("识别", "Recognition"), h("small", null, t("你在说什么", "What you say"))),
-            h("div", { className: "vg-set-ctl" }, provider("asrProvider", t("识别", "Recognition"))),
-            h("span", { className: "vg-set-val" }, ready ? t("可用", "Ready") : failure ? t("不可用", "Down") : "—")
-          ),
-          h(
-            "div",
-            { className: "vg-set-row" },
-            h("span", { className: "vg-set-key" }, t("合成", "Synthesis"), h("small", null, t("它用什么声音", "How it sounds"))),
-            h("div", { className: "vg-set-ctl" }, provider("ttsProvider", t("合成", "Synthesis")))
-          ),
-          failure ? h("div", { className: "vg-set-error" }, failure) : null,
-          h(
-            "details",
-            { className: "vg-set-details", open: !(credentials?.apiKey?.configured ?? false) },
-            h("summary", null, t("豆包凭据", "Doubao credentials")),
-            h(
-              "div",
-              { className: "vg-set-creds" },
-              h("div", { className: "vg-set-key" }, t("豆包 API Key", "Doubao API key")),
-              credential("apiKey", "apiKey", credentials?.apiKey?.configured === true),
-              h("div", { className: "vg-set-key", style: { marginTop: 4 } }, t("旧控制台 App ID", "Legacy App ID")),
-              credential("appId", "appId", credentials?.appId?.configured === true),
-              h("div", { className: "vg-set-key" }, t("旧控制台 Access Token", "Legacy access token")),
-              credential("accessToken", "accessToken", credentials?.accessToken?.configured === true)
-            ),
-            h(
-              "p",
-              { className: "vg-set-note" },
-              t(
-                "API Key 优先；也可以填旧控制台的 App ID + Access Token。凭据保存在宿主凭据库，不会回显。",
-                "The API key takes priority; the legacy App ID + Access token also works. Credentials are stored by the Host and never echoed."
-              )
-            )
-          ),
-          h(
-            "div",
-            { className: "vg-set-row", style: { justifyContent: "flex-end" } },
-            note ? h("span", { className: "vg-set-val", style: { marginLeft: 0, marginRight: "auto" } }, note) : null,
-            h(
-              "button",
-              { type: "button", className: "vg-set-btn primary", disabled: busy, onClick: () => void save() },
-              busy ? t("保存中…", "Saving…") : t("应用", "Apply")
-            )
-          )
-        );
-      };
-    }
-    function makeSettingsPage(ctx) {
-      const ServiceSettings = makeServiceSettingsPage(ctx);
-      return function VoiceGlobalSettings() {
-        const [draft, setDraft] = React.useState(() => loadSettings());
-        const [status, setStatus] = React.useState(null);
-        const [note, setNote] = React.useState("");
-        const [microphones, setMicrophones] = React.useState([]);
-        React.useEffect(() => {
-          navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
-            setMicrophones(devices.filter((device) => device.kind === "audioinput" && device.deviceId));
-          }).catch(() => {
-          });
-        }, []);
-        React.useEffect(() => {
-          let cancelled = false;
-          const speech = speechHolder.service;
-          if (!speech) {
-            setStatus({ available: false });
-            return;
-          }
-          void (async () => {
-            try {
-              const catalog = unwrap(await speech.catalog(new AbortController().signal));
-              if (!cancelled) setStatus({ available: true, catalog });
-            } catch (error) {
-              if (!cancelled) setStatus({ available: false, error: String(error?.message ?? error) });
-            }
-          })();
-          return () => {
-            cancelled = true;
-          };
-        }, []);
-        const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
-        const save = () => {
-          setDraft(saveSettings(draft));
-          bus.emit(BUS_EVENTS.skinChanged);
-          bus.emit(BUS_EVENTS.settingsChanged);
-          setNote(t("已保存", "Saved"));
-          setTimeout(() => setNote(""), 1600);
-        };
-        const badge = status?.available ? { text: t("可用", "Ready"), bad: false } : status === null ? { text: t("检查中…", "Checking…"), bad: false } : { text: t("不可用", "Unavailable"), bad: true };
-        const row = (key, label, sub, control, value) => h(
-          "div",
-          { className: "vg-set-row" },
-          h("span", { className: "vg-set-key" }, label, sub ? h("small", null, sub) : null),
-          h("div", { className: "vg-set-ctl" }, control),
-          value !== void 0 && value !== null ? h("span", { className: "vg-set-val" }, value) : null
-        );
-        const numberInput = (key, options, extra) => h("input", {
-          type: "number",
-          className: `vg-set-input num${extra === void 0 ? "" : ` ${extra}`}`,
-          value: draft[key],
-          ...options,
-          onChange: (event) => set(key, Number(event.target.value))
-        });
-        const range = (key, options, unit) => h("input", {
-          type: "range",
-          className: "vg-set-range",
-          value: draft[key],
-          ...options,
-          onChange: (event) => set(key, Number(event.target.value))
-        });
-        const toggle = (key) => h("button", {
-          type: "button",
-          className: "vg-set-switch",
-          role: "switch",
-          "aria-checked": String(draft[key] !== false),
-          "aria-label": key,
-          onClick: () => {
-            set(key, draft[key] === false);
-          }
-        });
-        const select = (key, options) => h("select", {
-          className: "vg-set-select",
-          value: draft[key] ?? "",
-          onChange: (event) => set(key, event.target.value)
-        }, ...options);
-        const segment = (key, values) => h(
-          "div",
-          { className: "vg-set-seg", role: "group" },
-          ...values.map(([value, label]) => h("button", {
-            key: value,
-            type: "button",
-            "aria-pressed": String((draft[key] ?? "") === value),
-            onClick: () => set(key, value)
-          }, label))
-        );
-        return h(
-          "div",
-          { className: "vg-set" },
-          h(
-            "div",
-            { className: "vg-set-head" },
-            h("h3", { className: "vg-set-title" }, t(VOICE_WORKSPACE_TITLE, "Voice channel")),
-            h(
-              "span",
-              { className: "vg-set-badge", "data-state": badge.bad ? "bad" : "ok" },
-              h("i"),
-              badge.text
-            )
-          ),
-          h(ServiceSettings, { key: "service" }),
-          h(
-            "section",
-            { className: "vg-set-card" },
-            h(
-              "div",
-              { className: "vg-set-card-head" },
-              t("通话参数", "Call preferences"),
-              h("span", { className: "sub" }, t("存在本机浏览器", "Stored in this browser"))
-            ),
-            row(
-              "skin",
-              t("外观皮肤", "Skin"),
-              null,
-              skinSegment(draft, set),
-              null
-            ),
-            row(
-              "composerEntry",
-              t("对话里的电话按钮", "Phone button in conversations"),
-              t("输入框右侧，替代原语音通话插件", "Composer toolbar; replaces the voice-call plugin"),
-              toggle("composerEntry"),
-              draft.composerEntry !== false ? t("开", "On") : t("关", "Off")
-            ),
-            row(
-              "hotkey",
-              t("快捷键", "Shortcut"),
-              t("开始 / 挂断", "Start / hang up"),
-              h("input", {
-                type: "text",
-                className: "vg-set-input",
-                value: draft.hotkey,
-                placeholder: "Alt+V",
-                onChange: (event) => set("hotkey", event.target.value)
-              })
-            ),
-            row(
-              "volume",
-              t("播放音量", "Playback volume"),
-              null,
-              range("volume", { min: 0, max: 1, step: 0.05 }),
-              `${Math.round(Number(draft.volume ?? 1) * 100)}%`
-            ),
-            row(
-              "autoMuteWhileThinking",
-              t("AI 工作时自动静音", "Auto-mute while the agent works"),
-              t("思考、跑工具时关麦", "Muted while thinking or running tools"),
-              toggle("autoMuteWhileThinking"),
-              draft.autoMuteWhileThinking !== false ? t("开", "On") : t("关", "Off")
-            )
-          ),
-          h(
-            "section",
-            { className: "vg-set-card" },
-            h("div", { className: "vg-set-card-head" }, t("断句与打断", "Turn taking")),
-            row(
-              "silenceMs",
-              t("断句静音", "End-of-speech silence"),
-              null,
-              numberInput("silenceMs", { min: 300, max: 4e3, step: 50 }),
-              `${draft.silenceMs} ms`
-            ),
-            row(
-              "prefillSilenceMs",
-              t("预识别静音", "Speculative recognition"),
-              t("0 = 关闭", "0 = off"),
-              numberInput("prefillSilenceMs", { min: 0, max: 1e3, step: 50 }),
-              `${draft.prefillSilenceMs} ms`
-            ),
-            row(
-              "fillerDelayMs",
-              t("慢回复垫音", "Slow-reply filler"),
-              t("0 = 关闭", "0 = off"),
-              numberInput("fillerDelayMs", { min: 0, max: 5e3, step: 100 }),
-              `${draft.fillerDelayMs} ms`
-            ),
-            row(
-              "threshold",
-              t("收音阈值", "Microphone threshold"),
-              t("越小越灵敏", "Lower = more sensitive"),
-              numberInput("threshold", { min: 2e-3, max: 0.2, step: 2e-3 }),
-              null
-            )
-          ),
-          h(
-            "section",
-            { className: "vg-set-card" },
-            h("div", { className: "vg-set-card-head" }, t("设备与声音", "Device and voice")),
-            row(
-              "inputDevice",
-              t("麦克风", "Microphone"),
-              null,
-              select("inputDevice", [
-                h("option", { key: "", value: "" }, t("系统默认", "System default")),
-                ...microphones.map((device) => h(
-                  "option",
-                  { key: device.deviceId, value: device.deviceId },
-                  device.label || t("未命名设备", "Unnamed device")
-                ))
-              ])
-            ),
-            row(
-              "speaker",
-              t("音色", "Voice"),
-              null,
-              select("speaker", [
-                h("option", { key: "", value: "" }, t("跟随语音服务设置", "Use the speech plugin setting")),
-                ...(status?.catalog?.voices ?? []).map((voice) => h(
-                  "option",
-                  { key: voice.speaker, value: voice.speaker },
-                  `${voice.name} · ${voice.speaker}`
-                ))
-              ])
-            ),
-            row(
-              "style",
-              t("语气", "Style"),
-              null,
-              segment("style", [["natural", t("自然", "Natural")], ["gentle", t("温和", "Gentle")], ["lively", t("活泼", "Lively")]])
-            ),
-            row(
-              "speechRate",
-              t("语速", "Speech rate"),
-              t("-50 ~ 100", "-50 to 100"),
-              range("speechRate", { min: -50, max: 100, step: 5 }),
-              String(draft.speechRate)
-            ),
-            row(
-              "pitch",
-              t("音调", "Pitch"),
-              t("-12 ~ 12", "-12 to 12"),
-              range("pitch", { min: -12, max: 12, step: 1 }),
-              String(draft.pitch)
-            )
-          ),
-          h(
-            "section",
-            { className: "vg-set-card" },
-            h(
-              "details",
-              { className: "vg-set-details", style: { borderTop: 0 } },
-              h("summary", null, t("高级设置", "Advanced")),
-              row(
-                "sessionTitle",
-                t("会话名前缀", "Session title prefix"),
-                null,
-                h("input", {
-                  type: "text",
-                  className: "vg-set-input",
-                  value: draft.sessionTitle,
-                  onChange: (event) => set("sessionTitle", event.target.value)
-                })
-              ),
-              row(
-                "agentPreset",
-                t("会话预设", "Agent preset"),
-                t("空 = 默认", "blank = default"),
-                h("input", {
-                  type: "text",
-                  className: "vg-set-input",
-                  value: draft.agentPreset,
-                  placeholder: "voice",
-                  onChange: (event) => set("agentPreset", event.target.value)
-                })
-              ),
-              row(
-                "minSpeechMs",
-                t("最短说话", "Minimum speech"),
-                null,
-                numberInput("minSpeechMs", { min: 0, max: 2e3, step: 50 }),
-                `${draft.minSpeechMs} ms`
-              ),
-              row(
-                "maxUtteranceMs",
-                t("最长一句", "Max utterance"),
-                null,
-                numberInput("maxUtteranceMs", { min: 1e3, max: 15e3, step: 500 }),
-                `${draft.maxUtteranceMs} ms`
-              ),
-              row(
-                "maxSpokenSentences",
-                t("念多少", "How much to speak"),
-                null,
-                h(
-                  "select",
-                  {
-                    className: "vg-set-select",
-                    value: String(draft.maxSpokenSentences ?? 0),
-                    onChange: (event) => set("maxSpokenSentences", Number(event.target.value))
-                  },
-                  h("option", { value: "0" }, t("全部念完", "Read the whole reply")),
-                  ...[1, 2, 3, 4, 5, 6].map((count) => h(
-                    "option",
-                    { key: count, value: String(count) },
-                    t(`只念前 ${count} 句`, `Only the first ${count} sentence${count === 1 ? "" : "s"}`)
-                  ))
-                )
-              ),
-              row(
-                "maxChars",
-                t("单句最长字符", "Max characters per sentence"),
-                null,
-                numberInput("maxChars", { min: 60, max: 2e3, step: 20 }),
-                t("字", "chars")
-              ),
-              row(
-                "firstChunkChars",
-                t("第一句开口字符", "First-chunk characters"),
-                t("0 = 等句号", "0 = wait for a full stop"),
-                numberInput("firstChunkChars", { min: 0, max: 80, step: 2 }),
-                t("字", "chars")
-              )
-            )
-          ),
-          h(
-            "div",
-            { className: "vg-set-actions" },
-            h("button", { type: "button", className: "vg-set-btn primary", onClick: save }, t("保存", "Save")),
-            h("button", {
-              type: "button",
-              className: "vg-set-btn",
-              onClick: () => {
-                localStorage.removeItem(STORAGE.settings);
-                setDraft({ ...DEFAULT_SETTINGS });
-                setNote(t("已恢复默认，点保存生效", "Defaults restored — save to apply"));
-              }
-            }, t("恢复默认", "Restore defaults")),
-            note ? h("span", { className: "vg-set-val", style: { marginLeft: 4 } }, note) : null
-          )
-        );
-      };
-    }
-    function skinSegment(draft, set) {
-      const values = [
-        ["auto", t("跟随 DSH 主题", "Follow DSH")],
-        ["paper", t("始终浅色", "Always light")],
-        ["night", t("始终深色", "Always dark")]
-      ];
-      return h(
-        "div",
-        { className: "vg-set-seg", role: "group" },
-        ...values.map(([value, label]) => h("button", {
-          key: value,
-          type: "button",
-          "aria-pressed": String((draft.skin ?? "auto") === value),
-          onClick: () => set("skin", value)
-        }, label))
-      );
-    }
-    const IDLE_SNAPSHOT = Object.freeze({
-      phase: "idle",
-      level: 0,
-      userText: "",
-      assistantText: "",
-      error: null,
-      sessionId: null,
-      duration: 0,
-      recording: false,
-      stage: "",
-      activity: "",
-      agentActive: false,
-      agentMs: 0,
-      waitedMs: 0,
-      micMuted: false,
-      speakerMuted: false,
-      autoMuted: false
-    });
     return {
       /**
        * Static declaration: the dynamic client runner activates a plugin only
@@ -4387,7 +4481,7 @@ ${SETTINGS_CSS}`;
           globalThis.__vgDial = dial;
         }
         ctx.effect(() => installStyles(), `${LOG_TAG}: styles`);
-        ctx.effect(() => attachDock(ctx, globalChannel, { dial }), `${LOG_TAG}: call window`);
+        ctx.effect(() => attachDock(ctx, globalChannel, { dial }, { matchesHotkey }), `${LOG_TAG}: call window`);
         const SidebarEntry = makeSidebarEntry(globalChannel, { dial });
         const ComposerEntry = makeComposerEntry(() => null);
         let composerDispose = null;
