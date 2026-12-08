@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: 契约 / 链路 / Host
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: 装依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 语法检查（有 check 脚本才跑）
+        run: npm run check --if-present
+
+      - name: 构建单文件产物（有 build 脚本才跑）
+        run: npm run build --if-present
+
+      - name: 产物必须与源码同步
+        # 0.10.0 起 client.js 由 src/index.js 经 esbuild 生成；main 上还没有 src/
+        if: hashFiles('src/index.js') != ''
+        run: |
+          if ! git diff --exit-code -- client.js; then
+            echo "::error::client.js 与 src/ 不同步：请在本地跑 npm run build 并提交产物"
+            exit 1
+          fi
+
+      - name: 安装与构建不能改动 vendor / package.json
+        run: |
+          if ! git diff --quiet -- vendor package.json; then
+            echo "::error::install 或 build 改动了 vendor/ 或 package.json"
+            git diff --stat -- vendor package.json
+            exit 1
+          fi
+
+      - name: 契约 + 模拟链路 + Host 测试
+        run: npm test
+
+  ui:
+    name: 通话窗口冒烟（Playwright，可跳过）
+    needs: core
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: 装依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 探测 Playwright
+        id: probe
+        run: |
+          MODULE="$(node -e "try{console.log(require.resolve('playwright'))}catch(e){process.exit(1)}" 2>/dev/null || true)"
+          if [ -z "$MODULE" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Playwright 未安装，UI 冒烟本次跳过"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          echo "VG_PLAYWRIGHT=$MODULE" >> "$GITHUB_ENV"
+          echo "Playwright: $MODULE"
+
+      - name: 装 Chromium
+        if: steps.probe.outputs.available == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: 指定浏览器可执行文件
+        if: steps.probe.outputs.available == 'true'
+        run: |
+          CHROME="$(node -e "console.log(require('playwright').chromium.executablePath())")"
+          echo "VG_CHROME=$CHROME" >> "$GITHUB_ENV"
+          echo "Chromium: $CHROME"
+
+      - name: 跑 test:ui
+        if: steps.probe.outputs.available == 'true'
+        run: |
+          set -o pipefail
+          npm run test:ui 2>&1 | tee ui.log
+          # 探测到浏览器却仍然 skip，说明环境不对，不能当通过
+          if grep -q '^skipped:' ui.log; then
+            echo "::error::探到 Playwright 但 test:ui 仍然跳过，按失败处理"
+            exit 1
+          fi
+
+      - name: test:ui 未执行（明确标注，不算通过）
+        if: steps.probe.outputs.available != 'true'
+        run: |
+          echo "::warning title=test:ui 未执行::仓库没有 playwright 依赖，UI 冒烟本次没有跑，不代表通过"
+          {
+            echo "### ⚠️ test:ui 没有执行"
+            echo ""
+            echo "仓库里没有 \`playwright\` 依赖，UI 冒烟本次**跳过**，**不代表通过**。"
+            echo ""
+            echo "要让它真正进门禁：把 \`playwright\` 加进 devDependencies（见 docs/delivery/RELEASE-0.10.0.md「阻塞项」）。"
+            echo "在当前状态下，0.10.0 发布门禁里的「\`test:ui\` 全过」这一条无法被满足。"
+          } >> "$GITHUB_STEP_SUMMARY"
