@@ -89,6 +89,35 @@ export function createBus(target = window)
 // 事件名必须是 C6 里的字符串，一个都不许改。
 ```
 
+### 3.3 状态契约 —— 每个交互状态对应什么数据、什么错误
+
+UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `error` / `truncated` / 四个静音标志位（`micMuted` `autoMuted` `speakerMuted` `agentActive`）。下表是完整取值域，**重构后必须一一等同**（T7 验收逐行对照这张表）。
+
+| 交互状态 | phase | stage | 关键字段 | 用户看到 | 退出条件 |
+| --- | --- | --- | --- | --- | --- |
+| 待机（空态） | `idle` | `''` | — | 入口按钮 / 操作提示 | 拨号 |
+| 拨号中（加载） | `starting` | `''` | `waitedMs` | 计时 + 连接中 | 开麦成功 → `listening`；失败 → `error` |
+| 听着（就绪） | `listening` | `''` | `level` | 波形 | 检测到说话 → `recording=true`（仍是 `listening`） |
+| 识别中（加载） | `listening` | `transcribing` | `userText` | 「正在识别 Ns」 | 出转写 → `sent` / `queued` |
+| 排队中（加载） | `listening` | `queued` | — | 「等上一轮回答完」 | 上一轮结束 |
+| 思考中（加载） | `thinking` | `sent` | `activity` `agentActive` `agentMs` | 当前工具名 / 深度求索中 | 首字到达 → `speaking` |
+| 说话中 | `speaking` | `''` | `assistantText` `level` | 字幕 + 波形 | 播完 → `listening` |
+| 被打断 | `listening` | `''` | `interrupted`（读后即清） | 无额外提示 | 下一轮 submit |
+| 静音（无权限/自动） | 任意 | 不变 | `micMuted` / `autoMuted` | 麦克风图标变静音态，自动静音为琥珀色角标 | 解除静音 |
+| 错误 | `error` | `microphone` \| `speech` \| `session` | `error` = `"<stage> · <detail>"` | 「阶段 · 详情」 | 挂断或重拨 |
+| 超长（截断） | 任意 | 不变 | `truncated=true` | 提示已截断 | 下一轮开始清零（`client.js:1981`） |
+
+**超长与无权限的定性（重要，别在实现里改动）：**
+
+- **超长不是错误**。两条上限各自独立：`maxUtteranceMs=14000` 到时强制封口（走正常识别流程），`maxChars=600` 截断转写并置 `truncated=true`（`client.js:2290`）。两者都不进 `phase='error'`，也不弹错误文案。
+- **空转写不是错误**。识别结果为空或全是语气词（`speakable()` 判空）时直接回 `listening`，不提交、不报错。
+- **麦克风无权限目前不是独立状态**：`NotAllowedError`（没权限）和 `NotFoundError`/`OverconstrainedError`（没设备）都进 `report('microphone')`，只是文案不同（`client.js:1136-1150`）。UI 拿不到「该去系统设置开权限」还是「该换设备」的区别。
+
+**两处契约缺口的处理决定（2026-12-08，用户拍板）：**
+
+1. **C9 不采用 —— 记录：决定不拆。** 麦克风 `NotAllowedError`（无权限）与 `NotFoundError`/`OverconstrainedError`（无设备）继续共用 `stage='microphone'`，只靠文案区分。理由：本次返工只搬家不改行为，拆状态属于新功能，单独排期。**后续谁再提这件事，先看这条记录，不要当成遗漏重新提。** 要拆的话节奏是：先改本文件 §3.3 和 C9，再改实现，最后加两条测试断言。
+2. **`catalog` 阶段：删文档，不补实现。** README 排错表从 4 行改成 3 行（`microphone` / `speech` / `session`），因为代码里只有这三处 `report()`（`client.js:1149/1193/1207/1933`），`catalog` 从未进过 `phase='error'`。归入 T10 执行。
+
 ## 4. 数据模型
 
 唯一持久化数据在 `localStorage['dsh.voice-global.settings']`，一个平铺对象，25 个字段：
@@ -119,7 +148,7 @@ export function createBus(target = window)
 | **T7** | `state/channel.js` 瘦身：`VoiceChannel` 只留状态 + 对外 API（`start/stop/subscribe/getSnapshot/setMicMuted/setSpeakerMuted/setVolume/toggleMicMute`），所有采集/网络/播放细节改为调用上面几个模块 | T4,T5,T6 | 大 | `VoiceChannel` ≤ 800 行；pipeline.mjs 全过 |
 | **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`，`attachDock`/`makeComposerEntry`/`makeSidebarEntry`/两个设置页各自成文件 | T3 | 大 | `npm run test:ui` 全过；`client.js:2659-3085` 区间的 CSS 不再出现在源码里 |
 | **T9** | 状态单源：删 `this.state.recording` 与 `this.recording` 中的一份，统一从 snapshot 派生；删重复的 `this.interrupted = false`（`606`/`626`） | T7 | 小 | 定时器/静音相关断言全过 |
-| **T10** | 文档对齐：修 `README.md:191` 不存在的 `dsh.voice-global.session`；统一窗口尺寸口径；`docs/ROUTE-REVIEW.md` 的行号改成符号名 | — | 小 | 按 README 步骤不会走到死路 |
+| **T10** | 文档对齐：修 `README.md:191` 不存在的 `dsh.voice-global.session`；统一窗口尺寸口径；`docs/ROUTE-REVIEW.md` 行号改符号名；`README.md` 排错表 4 行 → 3 行（删 `catalog`） | — | 小 | 按 README 步骤不会走到死路；排错表与 `report()` 的实际阶段一致 |
 
 **关键路径**：T1 → T3 → T6 → T7。T2、T10 全程可并行；T4/T5/T8 在 T1 之后可并行。
 
@@ -132,6 +161,8 @@ export function createBus(target = window)
 3. **每批提交必须说明「行为未变」的证据**：`npm test` 输出 + （UI 相关）`npm run test:ui` 输出。
 4. **T4 之后**，断点阈值的任何调整都必须先改 `test/endpoint.mjs` 的期望值再改实现，不许反过来。
 5. 对外契约 C1-C8 任何一条要改，必须在本文件里改档并通知全栈和测试，不许在代码里悄悄改。
+6. **状态契约（§3.3）是 T7 的验收标准**：`getSnapshot()` 的 `phase`/`stage`/`error`/`truncated` 取值域与表格逐行对照，多一个少一个都算行为变更。
+7. C9 已决定不拆（见 §3.3 决策记录），T8 **不要顺手拆**麦克风错误状态；`catalog` 行由 T10 从 README 删掉，实现里不要新增该阶段。
 
 ## 7. 附录：分支规约（团队协作）
 
