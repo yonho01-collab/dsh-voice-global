@@ -4,6 +4,21 @@
 import { appBus as bus, BUS } from '../bus.js'
 import { IDLE_SNAPSHOT } from '../shared/channel-state.js'
 import { t } from '../shared/i18n.js'
+
+/**
+ * User-visible text of the snapshot error.
+ *
+ * C10 stores a structured failure object; older call sites may still put a
+ * string there, so both shapes are accepted.
+ * @param {object} state - channel snapshot.
+ * @returns {string} error text.
+ */
+function errorText(state) {
+  const error = state?.error
+  if (typeof error === 'string') return error || '出错了'
+  if (error && typeof error === 'object' && typeof error.message === 'string') return error.message
+  return '出错了'
+}
 import { VOICE_WORKSPACE_TITLE } from '../shared/constants.js'
 import { loadSettings } from '../shared/settings.js'
 import { clockText } from './format.js'
@@ -52,7 +67,7 @@ export function createComposerEntry({ h, React }) {
        * @returns {string} short status.
        */
       const statusOf = state => {
-        if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
+        if (state.phase === 'error') return errorText(state)
         if (state.phase === 'starting') return t('连接中…', 'Connecting…')
         if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
           return state.autoMuted === true && state.micMuted !== true

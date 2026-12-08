@@ -1184,8 +1184,14 @@ var MINUS_ICON = ["M5 12h14"];
 var CHEVRON_ICON = { down: ["M6 9l6 6 6-6"], up: ["M6 15l6-6 6 6"] };
 
 // src/ui/dock/error-card.js
+function errorText(state) {
+  const error = state?.error;
+  if (typeof error === "string") return error || "出错了";
+  if (error && typeof error === "object" && typeof error.message === "string") return error.message;
+  return "出错了";
+}
 var statusFor = (state, compactStatus = false) => {
-  if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
+  if (state.phase === "error") return errorText(state);
   if (state.phase === "starting") return t("连接中…", "Connecting…");
   if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
     return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
@@ -1681,6 +1687,12 @@ var IDLE_SNAPSHOT = Object.freeze({
 });
 
 // src/ui/composer.js
+function errorText2(state) {
+  const error = state?.error;
+  if (typeof error === "string") return error || "出错了";
+  if (error && typeof error === "object" && typeof error.message === "string") return error.message;
+  return "出错了";
+}
 function createComposerEntry({ h, React }) {
   function phoneIcon(down) {
     return h("svg", {
@@ -1696,7 +1708,7 @@ function createComposerEntry({ h, React }) {
   }
   return function makeComposerEntry(getChannel) {
     const statusOf = (state) => {
-      if (state.phase === "error") return state.error || t("出错了", "Something went wrong");
+      if (state.phase === "error") return errorText2(state);
       if (state.phase === "starting") return t("连接中…", "Connecting…");
       if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
         return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");

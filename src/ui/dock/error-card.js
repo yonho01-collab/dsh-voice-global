@@ -9,6 +9,21 @@ import { el } from '../dom.js'
 import { t } from '../../shared/i18n.js'
 
 /**
+ * User-visible text of the snapshot error.
+ *
+ * C10 stores a structured failure object; older call sites may still put a
+ * string there, so both shapes are accepted.
+ * @param {object} state - channel snapshot.
+ * @returns {string} error text.
+ */
+function errorText(state) {
+  const error = state?.error
+  if (typeof error === 'string') return error || '出错了'
+  if (error && typeof error === 'object' && typeof error.message === 'string') return error.message
+  return '出错了'
+}
+
+/**
  * Human status for the call bar.
  * @param {object} state - channel snapshot.
  * @param {boolean} [compactStatus] - true while the card is one bar high,
@@ -16,7 +31,7 @@ import { t } from '../../shared/i18n.js'
  * @returns {string} status text.
  */
 export const statusFor = (state, compactStatus = false) => {
-  if (state.phase === 'error') return state.error || t('出错了', 'Something went wrong')
+  if (state.phase === 'error') return errorText(state)
   if (state.phase === 'starting') return t('连接中…', 'Connecting…')
   if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
     return state.autoMuted === true && state.micMuted !== true
