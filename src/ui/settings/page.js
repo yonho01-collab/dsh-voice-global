@@ -25,6 +25,9 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [savedDraft, setSavedDraft] = React.useState(() => loadSettings())
         const [serviceDirty, setServiceDirty] = React.useState(0)
         const [saveResult, setSaveResult] = React.useState(null)
+        /** 'configured' / 'missing' / 'unknown', reported by the speech card. */
+        const [credentialState, setCredentialState] = React.useState('unknown')
+        const [hint, setHint] = React.useState('')
         const [saving, setSaving] = React.useState(false)
         /** The speech card registers its save action here. */
         const serviceApi = React.useRef({})
@@ -97,17 +100,8 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           dirty: dirtyCount,
           saveResult,
           check: serviceCheck,
-          credentials: status?.available && catalogCredentialMissing(status) === true ? 'missing' : 'unknown',
+          credentials: credentialState,
         })
-
-        /**
-         * Whether the speech card knows that no credential is configured.
-         * @param {object} speechStatus - catalog status state.
-         * @returns {boolean} true only when explicitly unconfigured.
-         */
-        function catalogCredentialMissing(speechStatus) {
-          return speechStatus?.catalog?.credentialRefs === undefined ? undefined : false
-        }
 
         const controls = createControls({ h, draft, set })
 
@@ -153,6 +147,7 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
               h('button', { type: 'button', className: 'sp-btn primary', disabled: saving, onClick: () => void save() }, saving ? t('保存中…', 'Saving…') : t('保存', 'Save')),
             ),
           ),
+          hint ? h('p', { className: 'sp-hint', role: 'status' }, hint) : null,
           h('nav', { className: 'sp-tabs', role: 'tablist', 'aria-label': t('设置分组', 'Settings groups') },
             ...tabs.map(tabButton),
           ),

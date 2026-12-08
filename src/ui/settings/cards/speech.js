@@ -78,6 +78,12 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                   const infos = response.value
                   const known = infos[CREDENTIAL_REFS.deepseekApiKey]
                   setDeepseek(known && typeof known.configured === 'boolean' ? known.configured : null)
+                  // C11 + D1: tell the page whether this profile has any usable key.
+                  const doubaoReady = infos[next.credentialRefs.apiKey]?.configured === true
+                    || infos[next.credentialRefs.appId]?.configured === true
+                    || infos[next.credentialRefs.accessToken]?.configured === true
+                  const deepseekReady = known?.configured === true
+                  props.onCredentialState?.(doubaoReady || deepseekReady ? 'configured' : 'missing')
                   setCredentials({
                     apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
                     appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
@@ -284,13 +290,29 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                 h('span', { className: 'sp-tag', 'data-ok': String(deepseek === true) },
                   deepseek === null ? t('未知', 'Unknown') : deepseek ? t('已配置', 'Configured') : t('未配置', 'Not configured'))),
               h('span', { className: 'sp-val' }, 'Key 来自 Harness 设置 · ',
-                h('a', { className: 'sp-link', href: '#', onClick: event => event.preventDefault() },
-                  t('去设置', 'Settings')))),
+                h('a', {
+                  className: 'sp-link',
+                  href: '#',
+                  title: t('Harness 设置 → 凭据 → DEEPSEEK_API_KEY', 'Harness settings → Credentials → DEEPSEEK_API_KEY'),
+                  onClick: event => {
+                    event.preventDefault()
+                    // No stable deep link into the Host credential UI: copy the ref and say where it goes.
+                    try {
+                      void globalThis.navigator?.clipboard?.writeText?.(CREDENTIAL_REFS.deepseekApiKey)
+                      props.onHint?.(t(`已复制 ${CREDENTIAL_REFS.deepseekApiKey}，去 Harness 设置 → 凭据粘贴。`,
+                        `Copied ${CREDENTIAL_REFS.deepseekApiKey}; paste it under Harness settings → Credentials.`))
+                    } catch {
+                      props.onHint?.(t(`去 Harness 设置 → 凭据，填入 ${CREDENTIAL_REFS.deepseekApiKey}。`,
+                        `Open Harness settings → Credentials and fill ${CREDENTIAL_REFS.deepseekApiKey}.`))
+                    }
+                  },
+                }, t('去设置', 'Settings')))),
             h('div', { className: 'sp-row', style: { alignItems: 'flex-start' } },
               h('span', { className: 'sp-key' }, t('使用旧版凭据', 'Legacy credentials')),
               h('div', { className: 'sp-ctl', style: { flexDirection: 'column', alignItems: 'stretch' } },
                 h('details', { className: 'sp-more' },
-                  h('summary', null, t('App ID + Access Token', 'App ID + Access Token')),
+                  h('summary', { tabIndex: 0, title: t('点击展开旧版凭据', 'Click to expand legacy credentials') },
+                    t('App ID + Access Token', 'App ID + Access Token')),
                   h('div', { className: 'sp-more-body' },
                     credential('appId', 'appId', credentials?.appId?.configured === true),
                     credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true)))),

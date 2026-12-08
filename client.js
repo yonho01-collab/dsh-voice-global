@@ -3186,6 +3186,8 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const [savedDraft, setSavedDraft] = React.useState(() => loadSettings());
     const [serviceDirty, setServiceDirty] = React.useState(0);
     const [saveResult, setSaveResult] = React.useState(null);
+    const [credentialState, setCredentialState] = React.useState("unknown");
+    const [hint, setHint] = React.useState("");
     const [saving, setSaving] = React.useState(false);
     const serviceApi = React.useRef({});
     const [tab, setTab] = React.useState("service");
@@ -3244,11 +3246,8 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       dirty: dirtyCount,
       saveResult,
       check: serviceCheck,
-      credentials: status?.available && catalogCredentialMissing(status) === true ? "missing" : "unknown"
+      credentials: credentialState
     });
-    function catalogCredentialMissing(speechStatus) {
-      return speechStatus?.catalog?.credentialRefs === void 0 ? void 0 : false;
-    }
     const controls = createControls({ h, draft, set });
     const hostTheme = () => typeof document !== "undefined" && (document.documentElement?.dataset?.theme === "dark" || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? ""))) ? "dark" : "light";
     const [theme, setTheme] = React.useState(hostTheme);
@@ -3297,6 +3296,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           h("button", { type: "button", className: "sp-btn primary", disabled: saving, onClick: () => void save() }, saving ? t("保存中…", "Saving…") : t("保存", "Save"))
         )
       ),
+      hint ? h("p", { className: "sp-hint", role: "status" }, hint) : null,
       h(
         "nav",
         { className: "sp-tabs", role: "tablist", "aria-label": t("设置分组", "Settings groups") },
@@ -3458,6 +3458,9 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
               const infos = response.value;
               const known = infos[CREDENTIAL_REFS.deepseekApiKey];
               setDeepseek(known && typeof known.configured === "boolean" ? known.configured : null);
+              const doubaoReady = infos[next.credentialRefs.apiKey]?.configured === true || infos[next.credentialRefs.appId]?.configured === true || infos[next.credentialRefs.accessToken]?.configured === true;
+              const deepseekReady = known?.configured === true;
+              props.onCredentialState?.(doubaoReady || deepseekReady ? "configured" : "missing");
               setCredentials({
                 apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
                 appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
@@ -3719,11 +3722,26 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             "span",
             { className: "sp-val" },
             "Key 来自 Harness 设置 · ",
-            h(
-              "a",
-              { className: "sp-link", href: "#", onClick: (event) => event.preventDefault() },
-              t("去设置", "Settings")
-            )
+            h("a", {
+              className: "sp-link",
+              href: "#",
+              title: t("Harness 设置 → 凭据 → DEEPSEEK_API_KEY", "Harness settings → Credentials → DEEPSEEK_API_KEY"),
+              onClick: (event) => {
+                event.preventDefault();
+                try {
+                  void globalThis.navigator?.clipboard?.writeText?.(CREDENTIAL_REFS.deepseekApiKey);
+                  props.onHint?.(t(
+                    `已复制 ${CREDENTIAL_REFS.deepseekApiKey}，去 Harness 设置 → 凭据粘贴。`,
+                    `Copied ${CREDENTIAL_REFS.deepseekApiKey}; paste it under Harness settings → Credentials.`
+                  ));
+                } catch {
+                  props.onHint?.(t(
+                    `去 Harness 设置 → 凭据，填入 ${CREDENTIAL_REFS.deepseekApiKey}。`,
+                    `Open Harness settings → Credentials and fill ${CREDENTIAL_REFS.deepseekApiKey}.`
+                  ));
+                }
+              }
+            }, t("去设置", "Settings"))
           )
         ),
         h(
@@ -3736,7 +3754,11 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             h(
               "details",
               { className: "sp-more" },
-              h("summary", null, t("App ID + Access Token", "App ID + Access Token")),
+              h(
+                "summary",
+                { tabIndex: 0, title: t("点击展开旧版凭据", "Click to expand legacy credentials") },
+                t("App ID + Access Token", "App ID + Access Token")
+              ),
               h(
                 "div",
                 { className: "sp-more-body" },
