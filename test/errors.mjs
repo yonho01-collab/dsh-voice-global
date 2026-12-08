@@ -74,7 +74,66 @@ if (globalThis.crypto === undefined) globalThis.crypto = { randomUUID: () => 'ga
 
 new Function(source)()
 
-const React = { createElement: () => ({}), useState: value => [value, () => {}], useEffect: () => {} }
+/**
+ * 挂起等待执行的 effect。
+ *
+ * 设置页的 `load()`（读 catalog、调 credentials.describe）是在 useEffect 里跑的；
+ * stub 若把 useEffect 写成空函数，load 永不执行，describe 自然没被调用——那是
+ * 桩的缺陷，不是实现的缺陷。这里把 effect 排队，渲染后手动 flush。
+ */
+const pendingEffects = []
+const React = {
+  createElement: (type, props, ...children) => ({ type, props, children }),
+  useState: value => [typeof value === 'function' ? value() : value, () => {}],
+  useEffect: effect => { pendingEffects.push(effect) },
+  useRef: value => ({ current: value }),
+  useCallback: fn => fn,
+  useMemo: fn => fn(),
+  Fragment: 'fragment',
+}
+
+/** 执行排队中的 effect（相当于 React 的挂载后执行）。 */
+function flushEffects() {
+  while (pendingEffects.length > 0) {
+    const effect = pendingEffects.shift()
+    try {
+      effect()
+    } catch {
+      // 单个 effect 抛错不影响后面的断言记录
+    }
+  }
+}
+
+/**
+ * 递归渲染元素树，把函数组件都跑一遍。
+ *
+ * 设置页的语音卡是**子组件**，它的 `useEffect(load)` 只有在子组件被渲染时才会
+ * 排队；如果 createElement 把 children 丢掉，describe 永远不会被调用。这不是
+ * 实现的缺陷，是桩的缺陷。
+ * @param {any} node - 元素或数组。
+ * @param {number} depth - 递归深度，防御循环引用。
+ * @returns {void}
+ */
+function renderTree(node, depth = 0) {
+  if (node === null || node === undefined || depth > 12) return
+  if (Array.isArray(node)) {
+    for (const child of node) renderTree(child, depth + 1)
+    return
+  }
+  if (typeof node !== 'object') return
+  if (typeof node.type === 'function') {
+    let child
+    try {
+      child = node.type(node.props ?? {})
+    } catch {
+      return
+    }
+    renderTree(child, depth + 1)
+    return
+  }
+  if (node.props?.children !== undefined) renderTree(node.props.children, depth + 1)
+  if (node.children !== undefined) renderTree(node.children, depth + 1)
+}
 const plugin = captured.factory(name => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
@@ -218,6 +277,9 @@ function makeChannel({ speech }) {
   }
   channel.openSession = async () => {
     channel.binding = binding.binding
+    // 订阅事件窗口：不订阅的话 binding.settle() 到不了通道，phase 会停在
+    // thinking，合成环节的用例根本走不到 synthesize（桩缺陷，不是实现缺陷）。
+    channel.unsubscribeWindow = binding.binding.eventSource.subscribe(() => channel.onEventWindow())
     channel.update({ sessionId: 'gate' })
   }
   return { channel, binding }
@@ -407,6 +469,13 @@ for (const testCase of CASES) {
   check(!RAW_CODES.some(code => text.includes(code)), `${testCase.id} · 可见文案不含远程原始 code`, { text })
   check(text.includes(testCase.expectStage), `${testCase.id} · 文案带中文环节「${testCase.expectStage}」`, { text })
   check(text.includes(testCase.expectReason), `${testCase.id} · 文案带中文原因「${testCase.expectReason}」`, { text })
+  if (testCase.plan.at === 'synthesize') {
+    // 证明用例真的走到了合成环节，而不是靠 phase 猜结果。
+    check(speech.calls.synthesize > 0, `${testCase.id} · 真的调用了 synthesize（不是桩没走到）`, {
+      synthesizeCalls: speech.calls.synthesize,
+      transcribeCalls: speech.calls.transcribe,
+    })
+  }
   const holder = findCodeHolder(snapshot, testCase.plan.code)
   check(holder !== null, `${testCase.id} · 快照保留 code + details（不被拍平成字符串）`, {
     text,
@@ -430,12 +499,15 @@ for (const category of M2) {
 // ----------------------------------------------------------- C. C11 凭据 ref
 
 const REQUIRED_REFS = ['DEEPSEEK_API_KEY', 'SPEECH_API_KEY', 'SPEECH_APP_ID', 'SPEECH_ACCESS_TOKEN']
-const constantsFile = join(root, 'shared', 'constants.js')
+// 源码布局可能是 shared/constants.js（平铺）或 src/shared/constants.js（T8 拆分后）。
+const constantsCandidates = [join(root, 'shared', 'constants.js'), join(root, 'src', 'shared', 'constants.js')]
+const constantsFile = constantsCandidates.find(file => existsSync(file)) ?? constantsCandidates[0]
 const constantsText = existsSync(constantsFile) ? readFileSync(constantsFile, 'utf8') : ''
 const searchable = `${source}\n${constantsText}`
 for (const ref of REQUIRED_REFS) {
-  check(searchable.includes(ref), `C11 · ref 常量 ${ref} 存在（shared/constants.js 或源码）`, {
+  check(searchable.includes(ref), `C11 · ref 常量 ${ref} 存在（constants.js 或产物源码）`, {
     hasConstantsFile: existsSync(constantsFile),
+    file: constantsFile.replace(root, '.'),
   })
 }
 
@@ -472,17 +544,23 @@ async function checkCredentialReads() {
     async transcribe() { return { ok: true, value: { text: '' } } },
     synthesize() { return { ok: true, value: (async function* empty() {})() } },
   }
-  const remote = { credentials, voiceSpeech: fakeSpeech }
+  // 真实宿主把远端服务挂在 ctx.remote.namespaces 上；直接挂 remote.voiceSpeech
+  // 会让 remoteService() 返回 null，load() 提前退出、describe 永不调用（桩缺陷）。
+  const namespaces = new Map([['voiceSpeech', { service: fakeSpeech }]])
+  const remote = { credentials, namespaces }
   const page = plugin.__test__.makeSettingsPage
   if (typeof page !== 'function') return skip('C11 · 设置页 describe 契约', 'makeSettingsPage 未导出')
   const context = { remote, sessions: {}, effect() {}, slots: {} }
   try {
-    const tree = page(context)
-    if (typeof tree?.type === 'function') tree.type(tree.props ?? {})
+    // makeSettingsPage 返回的是组件函数，必须先调用它才会执行 hooks。
+    const SettingsPage = page(context)
+    const tree = typeof SettingsPage === 'function' ? SettingsPage({}) : SettingsPage
+    renderTree(tree)
   } catch (error) {
     return skip('C11 · 设置页 describe 契约', `渲染抛错：${String(error).slice(0, 80)}`)
   }
-  await delay(60)
+  flushEffects()
+  await delay(300)
   const allRefs = describeCalls.flat()
   check(describeCalls.length > 0, 'C11 · 设置页调用 credentials.describe()', { calls: describeCalls.length })
   if (describeCalls.length === 0) {
@@ -510,7 +588,7 @@ async function checkSelfCheckIsolation() {
   if (typeof page !== 'function') return skip('C12 · 自检不改通话状态', 'makeSettingsPage 未导出')
 
   const speechPlan = makeFailingSpeech({ at: 'synthesize', shape: 'envelope', code: 'provider-failed', details: { operation: 'tts', reason: 'rejected' } })
-  const context = { remote: { voiceSpeech: speechPlan, credentials: null }, sessions: {}, effect() {}, slots: {}, channel }
+  const context = { remote: { namespaces: new Map([['voiceSpeech', { service: speechPlan }]]), credentials: null }, sessions: {}, effect() {}, slots: {}, channel }
   const buttons = []
   /** 在元素树里找带 onClick 且文案含“自检/试一句/测试”的按钮。 */
   const walk = node => {
@@ -524,8 +602,12 @@ async function checkSelfCheckIsolation() {
     if (node.children) walk(node.children)
   }
   try {
-    const tree = page(context)
-    walk(typeof tree?.type === 'function' ? tree.type(tree.props ?? {}) : tree)
+    const SettingsPage = page(context)
+    const tree = typeof SettingsPage === 'function' ? SettingsPage({}) : SettingsPage
+    renderTree(tree)
+    walk(tree)
+    flushEffects()
+    await delay(150)
   } catch (error) {
     return skip('C12 · 自检不改通话状态', `渲染抛错：${String(error).slice(0, 80)}`)
   }

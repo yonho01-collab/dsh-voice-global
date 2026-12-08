@@ -80,5 +80,6 @@ if (red.some(row => row.id === 'host')) {
 if (totalSkip > 0) {
   console.log(`\n注意：有 ${totalSkip} 条跳过，跳过不算通过。当前跳过项请看各套件输出。`)
 }
-console.log('\n门禁结论：' + (red.length === 0 && totalSkip === 0 ? '通过（可以发 RC）' : '未通过（见上）'))
-process.exit(red.length === 0 ? 0 : 1)
+console.log('\n门禁结论：' + (red.length === 0 && totalSkip === 0 ? '通过（可以发 RC）' : red.length > 0 ? '未通过（有失败）' : `未通过（有 ${totalSkip} 条跳过，需要签字）`))
+// 跳过不算通过：有 skip 时门禁同样为红，必须逐条签字或补成断言。
+process.exit(red.length === 0 && totalSkip === 0 ? 0 : 1)
