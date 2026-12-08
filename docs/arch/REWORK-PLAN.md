@@ -15,9 +15,32 @@
 
 ## 2. 技术选型
 
-- **构建**：esbuild，单条命令产出 `client.js`。理由：产物形态已被 DSH loader 定死（一个文件 + `window.__ModuleLoader__.load`），esbuild 无需配置且 10ms 级，不为构建引入第二个工具链。
-- **语言**：保持 JS + JSDoc，不上 TypeScript。理由：现有代码已写满 JSDoc；引入 TS 会让这次返工从「拆文件」变成「迁语言」，两件事必须分开做。
-- **校验**：eslint（只开 `no-unused-vars` / `no-undef` / `no-dupe-class-members` 三类真会出错的规则）+ `node --check`。不引入格式化争议。
+### 2.1 构建
+esbuild，单条命令产出 `client.js`。理由：产物形态已被 DSH loader 定死（一个文件 + `window.__ModuleLoader__.load`），esbuild 无需配置且 10ms 级，不为构建引入第二个工具链。
+
+### 2.2 语言
+保持 JS + JSDoc，不上 TypeScript。理由：现有代码已写满 JSDoc；引入 TS 会让这次返工从「拆文件」变成「迁语言」，两件事必须分开做。
+
+### 2.3 校验
+eslint（只开 `no-unused-vars` / `no-undef` / `no-dupe-class-members` 三类真会出错的规则）+ `node --check`。不引入格式化争议。
+
+### 2.4 0.10.0 已决口径（D14 / D15）
+
+**D14 · M2 的失败注入从四类合并为三条。** 原「豆包 Key 错」与「额度不可用」合并成一条，因为客户端**无法区分**：vendor 把厂商拒绝统一压成 `provider-failed` + `reason:'rejected'`（`vendor/…/812-825`、`148-161`），错 Key、额度耗尽、资源未开通在响应里是同一个信号。硬拆成两条只能靠文案猜，属于假精度。
+
+合并后的 M2 注入清单（三条）：
+
+| # | 注入 | 期望可见结果 |
+| --- | --- | --- |
+| 1 | 凭据被拒 / 额度不可用（合成） | 「合成 · <厂商> · 请求被拒绝（凭据或额度）」 |
+| 2 | 麦克风拒绝 | 「麦克风 · 未授权」+ `[打开系统设置]` |
+| 3 | 会话创建失败 | 「会话 · <原因>」+ `[重试]` |
+
+`voice-speech/invalid-request`（本地参数问题）不进 M2——那是自检自身的 bug，不是用户环境失败。
+
+**D15 · 自检的验收必须区分 stub 与真机。** 合成自检的成功态只能用 stub 证明（`test/selfcheck.mjs` 用 `makeSpeech()` 造 `{ok:true, value:stream}`）；D10 下真机只覆盖失败路径（无 Key → `missing-credentials`）。因此验收记录（`docs/test/TEST-REPORT.md`、RC 说明、交付说明）**必须逐条标注 `[stub]` 或 `[真机]`，不得出现不区分来源的「自检已验证」措辞**；这条进 RC 门禁。
+
+连带影响：PRD 的 R1-AC3（「自检通过后第一通电话能识别且能播报」）在 0.10.0 记为「`[stub]` 通过 / 真机待有 Key 后补」。
 
 ## 3. 契约（先定死，再开工）
 
@@ -121,6 +144,15 @@ UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `
 1. **C9 不采用 —— 记录：决定不拆。** 麦克风 `NotAllowedError`（无权限）与 `NotFoundError`/`OverconstrainedError`（无设备）继续共用 `stage='microphone'`，只靠文案区分。理由：本次返工只搬家不改行为，拆状态属于新功能，单独排期。**后续谁再提这件事，先看这条记录，不要当成遗漏重新提。** 要拆的话节奏是：先改本文件 §3.3 和 C9，再改实现，最后加两条测试断言。
 2. **`catalog` 阶段：删文档，不补实现。** README 排错表从 4 行改成 3 行（`microphone` / `speech` / `session`），因为代码里只有这三处 `report()`（`client.js:1149/1193/1207/1933`），`catalog` 从未进过 `phase='error'`。归入 T10 执行。
 
+### 3.4 契约增量（0.10.0 功能期，需通知测试）
+
+0.10.0 的界面需求（R1 自检 / R2 单一保存 / R3 错误卡）**不需要改 C1-C8 任何一条**：语音服务走 `ctx.remote.namespaces` 表（`remoteService()`），不新增 inject；不新增 localStorage key（自检结果不持久化）；不新增设置项；不开新槽位。
+新增的三条是内部契约，详见 `docs/arch/PRD-REVIEW-0.10.0.md` §3：
+
+- **C10 语音错误码契约**：客户端必须保留远程失败的 `code` 与 `details`（DSH 信封字段是 `details`，不是 `data`），禁止现有 `unwrap()` 的拍平写法（`src/index.js:350-357`）。
+- **C11 凭据 ref 契约**：`DEEPSEEK_API_KEY` / `SPEECH_API_KEY` / `SPEECH_APP_ID` / `SPEECH_ACCESS_TOKEN` 作常量收进 `shared/constants.js`；前端只 `describe()` 读布尔，永不读值。
+- **C12 自检不得进入通话状态**：自检只写设置页本地 state，禁止调用 `channel.report()` 或改 `phase`/`error`。
+
 ## 4. 数据模型
 
 唯一持久化数据在 `localStorage['dsh.voice-global.settings']`，一个平铺对象，25 个字段：
@@ -149,21 +181,43 @@ UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `
 | **T5** | `audio/speaker.js` + `speech/tts.js`：Speaker 类原样搬出；合成队列（`speak`/`wakeJob`/`nextChunk`/`pumpSpeech`/`startJob`/`playJobs`）搬出 | T1 | 中 | pipeline.mjs 的「10~23 段音频入队」「打断后不再播」断言全过 |
 | **T6** | `session/generation.js` + `session/lifecycle.js`：19 行代际判断换 `token.isStale()`；会话开/挂/改名搬出 | T3 | 中 | 「挂断后仍在说」类断言全过；grep 不到 `callGeneration` |
 | **T7** | `state/channel.js` 瘦身：`VoiceChannel` 只留状态 + 对外 API（`start/stop/subscribe/getSnapshot/setMicMuted/setSpeakerMuted/setVolume/toggleMicMute`），所有采集/网络/播放细节改为调用上面几个模块 | T4,T5,T6 | 大 | `VoiceChannel` ≤ 800 行；pipeline.mjs 全过 |
-| **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`，`attachDock`/`makeComposerEntry`/`makeSidebarEntry`/两个设置页各自成文件 | T3 | 大 | `npm run test:ui` 全过；`client.js:2659-3085` 区间的 CSS 不再出现在源码里 |
+| **T8** | `ui/` 拆分：CSS 进 `ui/styles.js`；`attachDock`/`makeComposerEntry`/`makeSidebarEntry` 各自成文件；设置页按**一张卡一个文件**拆（`ui/settings/page.js` + `cards/speech.js`/`params.js`/`vad.js`/`device.js`/`advanced.js`），dock 按 `ui/dock/bar.js`/`pill.js`/`error-card.js` 拆（**0.10.0 的 R1/R2/R3 只改这几个文件，拆不到这个粒度就要二次返工**） | T3 | 大 | `npm run test:ui` 全过；`src/index.js` 里 CSS 字面量消失；设置页与 dock 的文件边界与上面一致 |
 | **T9** | 状态单源：删 `this.state.recording` 与 `this.recording` 中的一份，统一从 snapshot 派生；删重复的 `this.interrupted = false`（`606`/`626`） | T7 | 小 | 定时器/静音相关断言全过 |
 | **T10** | 文档对齐：修 `README.md:191` 不存在的 `dsh.voice-global.session`；统一窗口尺寸口径；`docs/ROUTE-REVIEW.md` 行号改符号名；`README.md` 排错表 4 行 → 3 行（删 `catalog`） | — | 小 | 按 README 步骤不会走到死路；排错表与 `report()` 的实际阶段一致 |
 
 **关键路径**：T1 → T3 → T6 → T7。T2、T10 全程可并行；T4/T5/T8 在 T1 之后可并行。
+
+### 5.1 0.10.0 前置任务（登记在此，避免挂在 T1-T10 之外没人跟）
+
+T11/T12 **是 0.10.0 的前置，但不属于返工**。它们不改任何用户可见行为（T11 纯新增模块，T12 在 UI 引用前不生效），所以在 T1-T10 期间落地**不违反 §1「返工不加功能」**——真正的行为变更发生在 R1/R2/R3 的 UI 接入，那一步依赖 T8。
+
+| # | 任务 | 依赖 | 改动面 | 验收 | 为什么不算返工 |
+| --- | --- | --- | --- | --- | --- |
+| **T11** | `shared/errors.js` + `unwrapRemote()`：C10 落地。错误码 → 「环节 + 厂商 + 原因 + 下一步」的纯映射表；`unwrapRemote` 保留 `code`/`details` | T3 | 新增 | `test/errors.mjs` 覆盖 6 类错误；既有调用点行为不变 | 纯新增文件；**不修改既有 `unwrap()` 调用点**，所以与 T7/T8 并行不冲突 |
+| **T12** | `speech/selfcheck.js`：R1 自检的纯逻辑（输入 fake speech，输出三态 + 原因），不碰 DOM、不碰 `VoiceChannel` | T11 | 新增 | `test/selfcheck.mjs` 覆盖成功/无凭据/rejected/network/timeout/空音频 6 条；C12（不写通话状态）由用例断言 | 未被 UI 引用前不产生任何运行时影响 |
+
+**0.10.0 的关键路径**：T8 完成 → R1/R2/R3 接入 UI。T11/T12 在 T8 之前即可完成，**不拖关键路径**。登记进本表的原因是：它们挂着 C10/C12 与两份新测试文件，不登记就会变成没人跟的孤儿任务。
 
 **建议排期**：T1+T2+T10（第一批，一天）→ T3+T4+T5+T8（第二批）→ T6 → T7 → T9。
 
 ## 6. 施工纪律
 
 1. **一个任务一个分支一个 PR**，分支名 `rework/T{编号}-{简述}`，从 `main` 切，合并前必须 rebase。
-2. **测试文件在 T1-T9 期间冻结**：`test/harness.mjs`、`test/pipeline.mjs`、`test/host.mjs` 只允许新增（`test/endpoint.mjs`），不允许修改断言。任何「为了让测试过而改测试」的 PR 直接打回。
+2. **测试文件采用白名单：护栏只读，新增须登记。**
+   - **护栏只读**：`test/harness.mjs`、`test/pipeline.mjs`、`test/host.mjs` 的**既有断言一条都不许改**——包括为了让测试通过而改期望值。任何这类 PR 直接打回。
+   - **允许新增的测试文件（白名单，每条对应一份契约或一条需求）**：
+     | 文件 | 对应 | 引入任务 |
+     | --- | --- | --- |
+     | `test/endpoint.mjs` | 断点纯函数（§3.2） | T4 |
+     | `test/errors.mjs` | C10 错误码映射 | T11（0.10.0） |
+     | `test/selfcheck.mjs` | R1 自检纯逻辑 + C12 | T12（0.10.0） |
+     | `test/ui-visible.mjs` | BUG-05 可见文本 / 可见宽度 ≥120px | R3（0.10.0） |
+     | `test/gate-0.10.0.mjs` | 0.10.0 门禁汇总入口 | 0.10.0 收尾 |
+   - **门禁脚本不算业务代码**：`test/gate-*.mjs` 是验收编排，可以随契约演进修改；但它只能串联既有断言或调用白名单内的测试，**不得内联改写护栏测试的断言**。
+   - 白名单外的测试文件：先在本条登记（写清对应哪条契约/需求），再提 PR。
 3. **每批提交必须说明「行为未变」的证据**：`npm test` 输出 + （UI 相关）`npm run test:ui` 输出。
 4. **T4 之后**，断点阈值的任何调整都必须先改 `test/endpoint.mjs` 的期望值再改实现，不许反过来。
-5. 对外契约 C1-C8 任何一条要改，必须在本文件里改档并通知全栈和测试，不许在代码里悄悄改。
+5. 对外契约 C1-C8（§3.1）与内部契约 C10-C12（§3.4）任何一条要改，必须在本文件里改档并通知全栈和测试，不许在代码里悄悄改。
 6. **状态契约（§3.3）是 T7 的验收标准**：`getSnapshot()` 的 `phase`/`stage`/`error`/`truncated` 取值域与表格逐行对照，多一个少一个都算行为变更。
 7. C9 已决定不拆（见 §3.3 决策记录），T8 **不要顺手拆**麦克风错误状态；`catalog` 行由 T10 从 README 删掉，实现里不要新增该阶段。
 
