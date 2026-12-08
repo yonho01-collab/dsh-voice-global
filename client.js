@@ -3386,7 +3386,6 @@ async function runSynthesisCheck({ speech, text = "测试", timeoutMs = SELF_CHE
     }
   }
 }
-var RECOGNITION_SELF_CHECK_HINT = "识别 · 0.11.0 提供 · 需要 Key 与一段录音";
 
 // src/ui/settings/cards/speech.js
 function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speechOf }) {
@@ -3590,7 +3589,8 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
           h(
             "span",
             { className: "sp-card-note" },
-            `${providerLabel} · `,
+            t("豆包 · 控制台 API Key", "Doubao · console API key"),
+            " · ",
             h(
               "span",
               { className: "sp-tag", "data-ok": String(apiKeyConfigured) },
@@ -3609,8 +3609,8 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
               { className: "sp-check-copy" },
               h("b", null, t("自检", "Self-check")),
               h("p", null, t(
-                "会真合成一句 1 秒的「测试」，消耗一次合成额度；结果只留这次打开里。",
-                "Synthesizes one short sentence for real; the result is not saved."
+                "会说一句 1 秒的测试语音。会消耗一次合成额度。",
+                "Speaks a one-second test sentence. Uses one synthesis request."
               ))
             ),
             h("button", {
@@ -3651,7 +3651,8 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
                   "div",
                   { className: "sp-result-line" },
                   h("b", null, t("识别", "Recognition")),
-                  h("span", null, RECOGNITION_SELF_CHECK_HINT)
+                  h("span", null, t("0.11.0 提供", "Coming in 0.11.0")),
+                  h("em", null, t("需要 Key 与一段录音", "Needs a key and a recording"))
                 )
               )
             )
@@ -3685,32 +3686,9 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         ),
         h(
           "div",
-          { className: "sp-row", style: { alignItems: "flex-start" } },
+          { className: "sp-row" },
           h("span", { className: "sp-key" }, t("豆包 API Key", "Doubao API key")),
-          h(
-            "div",
-            { className: "sp-ctl", style: { flexDirection: "column", alignItems: "stretch", gap: 6 } },
-            credential("apiKey", "apiKey", apiKeyConfigured),
-            h(
-              "details",
-              { className: "sp-more" },
-              h("summary", null, t("旧版控制台凭据（App ID + Access Token）", "Legacy console credentials")),
-              h(
-                "div",
-                { className: "sp-more-body" },
-                credential("appId", "appId", credentials?.appId?.configured === true),
-                credential("accessToken", "accessToken", credentials?.accessToken?.configured === true),
-                h(
-                  "p",
-                  { className: "sp-hint" },
-                  t(
-                    "API Key 优先；旧版凭据同样有效，保存在宿主凭据库，不会回显。",
-                    "The API key takes priority; legacy credentials also work and are never echoed."
-                  )
-                )
-              )
-            )
-          )
+          h("div", { className: "sp-ctl" }, credential("apiKey", "apiKey", apiKeyConfigured))
         ),
         h(
           "div",
@@ -3733,6 +3711,34 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
               "a",
               { className: "sp-link", href: "#", onClick: (event) => event.preventDefault() },
               t("去设置", "Settings")
+            )
+          )
+        ),
+        h(
+          "div",
+          { className: "sp-row", style: { alignItems: "flex-start" } },
+          h("span", { className: "sp-key" }, t("使用旧版凭据", "Legacy credentials")),
+          h(
+            "div",
+            { className: "sp-ctl", style: { flexDirection: "column", alignItems: "stretch" } },
+            h(
+              "details",
+              { className: "sp-more" },
+              h("summary", null, t("App ID + Access Token", "App ID + Access Token")),
+              h(
+                "div",
+                { className: "sp-more-body" },
+                credential("appId", "appId", credentials?.appId?.configured === true),
+                credential("accessToken", "accessToken", credentials?.accessToken?.configured === true),
+                h(
+                  "p",
+                  { className: "sp-hint" },
+                  t(
+                    "API Key 优先；旧版凭据同样有效，保存在宿主凭据库，不会回显。",
+                    "The API key takes priority; legacy credentials also work and are never echoed."
+                  )
+                )
+              )
             )
           )
         ),
