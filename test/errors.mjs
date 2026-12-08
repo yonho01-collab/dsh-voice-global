@@ -579,52 +579,112 @@ await checkCredentialReads()
 
 // ----------------------------------------------------------- D. C12 自检隔离
 
-/** 自检入口是否存在：设置页里找「自检 / 试一句 / 测试」按钮。 */
+/**
+ * 把带 onClick 的按钮收集出来，**进入函数组件**。
+ *
+ * 设置页的「试一句」在语音卡这个子组件里；只遍历宿主节点（div/button）会
+ * 停在 `{ type: function }` 上永远看不到按钮。这里对函数组件递归求值，
+ * 同时把它的 effect 排进队列（由 flushEffects 执行）。
+ * @param {any} node - 元素树。
+ * @param {Array<{text: string, onClick: Function}>} out - 收集结果。
+ * @param {number} depth - 递归深度。
+ * @returns {void}
+ */
+function collectClickables(node, out, depth = 0) {
+  if (node === null || node === undefined || depth > 14) return
+  if (Array.isArray(node)) {
+    for (const child of node) collectClickables(child, out, depth + 1)
+    return
+  }
+  if (typeof node !== 'object') return
+  if (typeof node.type === 'function') {
+    let rendered
+    try {
+      rendered = node.type(node.props ?? {})
+    } catch {
+      return
+    }
+    collectClickables(rendered, out, depth + 1)
+    return
+  }
+  const props = node.props ?? {}
+  if (typeof props.onClick === 'function') {
+    const text = textOf(node).trim()
+    if (text !== '') out.push({ text, onClick: props.onClick, className: String(props.className ?? '') })
+  }
+  if (props.children !== undefined) collectClickables(props.children, out, depth + 1)
+  if (node.children !== undefined) collectClickables(node.children, out, depth + 1)
+}
+
+/** 元素树里的纯文本。 */
+function textOf(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (node !== null && typeof node === 'object') {
+    if (node.children !== undefined) return textOf(node.children)
+    if (node.props?.children !== undefined) return textOf(node.props.children)
+  }
+  return ''
+}
+
+/** 自检入口：设置页里找「自检 / 试一句 / 测试」按钮，并断言它不碰通话状态。 */
 async function checkSelfCheckIsolation() {
   const channel = new VoiceChannel({ sessions: {}, remote: {}, effect() {}, slots: {} })
   channel.update({ phase: 'listening', duration: 12 })
-  const before = JSON.stringify(channel.getSnapshot())
+  const before = channel.getSnapshot()
   const page = plugin.__test__.makeSettingsPage
   if (typeof page !== 'function') return skip('C12 · 自检不改通话状态', 'makeSettingsPage 未导出')
 
+  // 自检失败路径：合成被拒绝。失败也不许把通话打成 error。
   const speechPlan = makeFailingSpeech({ at: 'synthesize', shape: 'envelope', code: 'provider-failed', details: { operation: 'tts', reason: 'rejected' } })
-  const context = { remote: { namespaces: new Map([['voiceSpeech', { service: speechPlan }]]), credentials: null }, sessions: {}, effect() {}, slots: {}, channel }
-  const buttons = []
-  /** 在元素树里找带 onClick 且文案含“自检/试一句/测试”的按钮。 */
-  const walk = node => {
-    if (node === null || typeof node !== 'object') return
-    if (Array.isArray(node)) { node.forEach(walk); return }
-    const text = typeof node.children === 'string'
-      ? node.children
-      : Array.isArray(node.children) ? node.children.filter(child => typeof child === 'string').join('') : ''
-    if (typeof node.props?.onClick === 'function' && /自检|试一句|测试/.test(text)) buttons.push({ text, onClick: node.props.onClick })
-    if (node.props?.children) walk(node.props.children)
-    if (node.children) walk(node.children)
+  const credentials = { async describe() { return { ok: true, value: {} } }, async set() { return { ok: true } } }
+  const context = {
+    remote: { namespaces: new Map([['voiceSpeech', { service: speechPlan }]]), credentials },
+    sessions: {}, effect() {}, slots: {}, channel, get: () => null,
   }
+  const clickables = []
   try {
     const SettingsPage = page(context)
     const tree = typeof SettingsPage === 'function' ? SettingsPage({}) : SettingsPage
-    renderTree(tree)
-    walk(tree)
+    collectClickables(tree, clickables)
     flushEffects()
-    await delay(150)
+    await delay(250)
   } catch (error) {
     return skip('C12 · 自检不改通话状态', `渲染抛错：${String(error).slice(0, 80)}`)
   }
-  if (buttons.length === 0) {
-    return skip('C12 · 自检不改通话状态', '0.10.0 的 R1 自检入口尚未实现（设置页没有自检按钮）')
+  const selfCheck = clickables.find(item => /自检|试一句|测试/.test(item.text))
+  if (selfCheck === undefined) {
+    return skip('C12 · 自检不改通话状态',
+      `设置页里找不到自检按钮（找到的按钮：${clickables.map(item => item.text).slice(0, 8).join(' / ') || '无'}）`)
   }
+
+  let clickThrew = null
   try {
-    await buttons[0].onClick()
-  } catch { /* 自检失败本身不允许炸 */ }
-  await delay(120)
-  const after = JSON.stringify(channel.getSnapshot())
-  check(channel.getSnapshot().phase === 'listening', 'C12 · 自检失败时通话 phase 保持 listening', {
-    phase: channel.getSnapshot().phase,
+    await selfCheck.onClick()
+  } catch (error) {
+    clickThrew = String(error).slice(0, 120)
+  }
+  // runCheck 是 async 且被 void 掉了，等它把 synthesize 走完。
+  await delay(600)
+
+  const after = channel.getSnapshot()
+  check(clickThrew === null, 'C12 · 点「试一句」不会把异常抛出来', { clickThrew, button: selfCheck.text })
+  check(speechPlan.calls.synthesize > 0, 'C12 · 「试一句」真的发起了合成（不是空按钮）', {
+    synthesizeCalls: speechPlan.calls.synthesize,
+    button: selfCheck.text,
   })
-  check(channel.getSnapshot().error === undefined || channel.getSnapshot().error === '',
-    'C12 · 自检失败不往通话 error 里写东西', { error: channel.getSnapshot().error })
-  check(before.length > 0 && after.length > 0, 'C12 · 自检前后快照可读', { before, after })
+  check(after.phase === before.phase, 'C12 · 自检失败时通话 phase 保持不变', {
+    before: before.phase,
+    after: after.phase,
+  })
+  check(String(after.error ?? '') === String(before.error ?? ''), 'C12 · 自检失败不往通话 error 里写东西', {
+    before: before.error ?? null,
+    after: after.error ?? null,
+  })
+  check(after.sessionId === before.sessionId, 'C12 · 自检不新建/切换通话会话', {
+    before: before.sessionId ?? null,
+    after: after.sessionId ?? null,
+  })
 }
 
 await checkSelfCheckIsolation()
