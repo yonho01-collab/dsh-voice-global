@@ -89,6 +89,35 @@ export function createBus(target = window)
 // 事件名必须是 C6 里的字符串，一个都不许改。
 ```
 
+### 3.3 状态契约 —— 每个交互状态对应什么数据、什么错误
+
+UI 只从 `getSnapshot()` 读这五个字段决定显示：`phase` / `stage` / `error` / `truncated` / 四个静音标志位（`micMuted` `autoMuted` `speakerMuted` `agentActive`）。下表是完整取值域，**重构后必须一一等同**（T7 验收逐行对照这张表）。
+
+| 交互状态 | phase | stage | 关键字段 | 用户看到 | 退出条件 |
+| --- | --- | --- | --- | --- | --- |
+| 待机（空态） | `idle` | `''` | — | 入口按钮 / 操作提示 | 拨号 |
+| 拨号中（加载） | `starting` | `''` | `waitedMs` | 计时 + 连接中 | 开麦成功 → `listening`；失败 → `error` |
+| 听着（就绪） | `listening` | `''` | `level` | 波形 | 检测到说话 → `recording=true`（仍是 `listening`） |
+| 识别中（加载） | `listening` | `transcribing` | `userText` | 「正在识别 Ns」 | 出转写 → `sent` / `queued` |
+| 排队中（加载） | `listening` | `queued` | — | 「等上一轮回答完」 | 上一轮结束 |
+| 思考中（加载） | `thinking` | `sent` | `activity` `agentActive` `agentMs` | 当前工具名 / 深度求索中 | 首字到达 → `speaking` |
+| 说话中 | `speaking` | `''` | `assistantText` `level` | 字幕 + 波形 | 播完 → `listening` |
+| 被打断 | `listening` | `''` | `interrupted`（读后即清） | 无额外提示 | 下一轮 submit |
+| 静音（无权限/自动） | 任意 | 不变 | `micMuted` / `autoMuted` | 麦克风图标变静音态，自动静音为琥珀色角标 | 解除静音 |
+| 错误 | `error` | `microphone` \| `speech` \| `session` | `error` = `"<stage> · <detail>"` | 「阶段 · 详情」 | 挂断或重拨 |
+| 超长（截断） | 任意 | 不变 | `truncated=true` | 提示已截断 | 下一轮开始清零（`client.js:1981`） |
+
+**超长与无权限的定性（重要，别在实现里改动）：**
+
+- **超长不是错误**。两条上限各自独立：`maxUtteranceMs=14000` 到时强制封口（走正常识别流程），`maxChars=600` 截断转写并置 `truncated=true`（`client.js:2290`）。两者都不进 `phase='error'`，也不弹错误文案。
+- **空转写不是错误**。识别结果为空或全是语气词（`speakable()` 判空）时直接回 `listening`，不提交、不报错。
+- **麦克风无权限目前不是独立状态**：`NotAllowedError`（没权限）和 `NotFoundError`/`OverconstrainedError`（没设备）都进 `report('microphone')`，只是文案不同（`client.js:1136-1150`）。UI 拿不到「该去系统设置开权限」还是「该换设备」的区别。
+
+**两处待确认的契约缺口（T8 动手前必须先定，改动要通知测试）：**
+
+1. **C9（建议扩充，非破坏性）**：把 `stage` 从 `microphone` 细分为 `microphone.permission` / `microphone.device`，让 UI 能给两种不同动作。不影响既有消费者（都是前缀匹配），但属于契约变更，须走 §3.1 的通知流程。
+2. **文档里的 `catalog` 阶段在代码里不存在**：README 的排错表列了 4 个阶段，但全仓库只有 3 处 `report()` 调用（`client.js:1149/1193/1207/1933`，后三处是 speech/session）。`catalog` 只在设置页的 `failure` 里以独立字符串出现，不进 `phase='error'`。二选一：补一个真正的 `report('catalog', …)`，或把 README 那张表改成三行。倾向后者（少一个状态），但要你确认。
+
 ## 4. 数据模型
 
 唯一持久化数据在 `localStorage['dsh.voice-global.settings']`，一个平铺对象，25 个字段：
@@ -132,6 +161,8 @@ export function createBus(target = window)
 3. **每批提交必须说明「行为未变」的证据**：`npm test` 输出 + （UI 相关）`npm run test:ui` 输出。
 4. **T4 之后**，断点阈值的任何调整都必须先改 `test/endpoint.mjs` 的期望值再改实现，不许反过来。
 5. 对外契约 C1-C8 任何一条要改，必须在本文件里改档并通知全栈和测试，不许在代码里悄悄改。
+6. **状态契约（§3.3）是 T7 的验收标准**：`getSnapshot()` 的 `phase`/`stage`/`error`/`truncated` 取值域与表格逐行对照，多一个少一个都算行为变更。
+7. C9（麦克风错误细分）和 `catalog` 阶段去留这两件事没定之前，T8 的设置页排错文案不要动。
 
 ## 7. 附录：分支规约（团队协作）
 
