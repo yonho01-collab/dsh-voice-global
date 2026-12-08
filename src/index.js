@@ -8,6 +8,7 @@
  */
 import { BUS_EVENTS as BUS, CLIENT_INJECT, LOG_TAG, SLOTS, STORAGE, VOICE_WORKSPACE_TITLE } from './shared/constants.js'
 import { createBus } from './bus.js'
+import { createEndpointDetector } from './audio/endpoint.js'
 
 window.__ModuleLoader__.load({
   id: 'dsh-voice-global',
@@ -610,11 +611,8 @@ window.__ModuleLoader__.load({
         this.recording = false
         this.utterance = []
         this.preroll = []
-        this.silentMs = 0
-        this.voicedMs = 0
-        this.elapsedMs = 0
-        /** Room level learned while idle, so a loud room still endpoints. */
-        this.noiseFloor = Infinity
+        /** Endpoint thresholds and the learned room level for this call. */
+        this.endpoint = createEndpointDetector()
         /** Wall-clock end of the post-microphone calibration window. */
         this.calibrateUntil = 0
         this.watchdog = null
@@ -1107,7 +1105,7 @@ window.__ModuleLoader__.load({
         this.settings = loadSettings()
         // Every call starts by measuring the room again: the laptop may have
         // moved from a quiet desk to a café since the last one.
-        this.noiseFloor = Infinity
+        this.endpoint.reset()
         this.calibrateUntil = 0
         this.micMuted = false
         this.autoMuted = false
@@ -1541,83 +1539,6 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Learn the room level while nobody is talking.
-       *
-       * The first frames after the microphone opens are the only chance to
-       * measure a room before a voice covers it, so they keep the minimum.
-       * Afterwards the estimate follows the room slowly and drops at once when
-       * it gets quieter, which keeps a fan or an air conditioner from holding
-       * an utterance open forever.
-       * @param {number} level - frame RMS.
-       * @param {number} threshold - configured sensitivity.
-       */
-      trackNoise(level, threshold) {
-        if (this.recording) return
-        // While our own audio is playing the microphone hears the residual echo
-        // of the assistant. Learning from it would raise the floor until a
-        // real barge-in could no longer clear the onset bar.
-        if (this.speaker?.playing) return
-        if (Date.now() < this.calibrateUntil) {
-          // Only frames that could plausibly be a room are measured here. A
-          // user who starts talking the instant the call opens must not teach
-          // the detector that their voice is the noise floor.
-          if (level < threshold * 4) this.noiseFloor = Math.min(this.noiseFloor, level)
-          return
-        }
-        if (!Number.isFinite(this.noiseFloor)) {
-          // No calibration window (a harness, or a stream that opened late):
-          // only learn from a frame that already looks quiet.
-          if (level <= threshold) this.noiseFloor = level
-          return
-        }
-        // Only frames below the speech bar may raise the floor. Learning from
-        // a loud frame looked harmless until the first frame of a barge-in
-        // raised it enough that the rest of the user's voice became "noise".
-        if (level < this.noiseFloor) { this.noiseFloor = level; return }
-        if (level >= this.onsetThreshold(threshold)) return
-        this.noiseFloor += (level - this.noiseFloor) * NOISE_TRACK_ALPHA
-      }
-
-      /**
-       * Level that starts a turn: above the room, above the configured
-       * sensitivity, and capped so a loud room cannot make the call deaf.
-       * @param {number} threshold - configured sensitivity.
-       * @returns {number} onset threshold.
-       */
-      onsetThreshold(threshold) {
-        const floor = Number.isFinite(this.noiseFloor) ? this.noiseFloor : 0
-        return Math.min(threshold * 6, Math.max(threshold, floor * 2.5))
-      }
-
-      /**
-       * Level that keeps a turn alive. Lower than the onset threshold on
-       * purpose: a word tail that dips must read as speech, not as a pause.
-       * @param {number} threshold - configured sensitivity.
-       * @param {number} onset - the onset threshold.
-       * @returns {number} release threshold.
-       */
-      releaseThreshold(threshold, onset) {
-        const floor = Number.isFinite(this.noiseFloor) ? this.noiseFloor : 0
-        return Math.min(onset * 0.8, Math.max(threshold * 0.6, floor * 1.6))
-      }
-
-      /**
-       * Level a barge-in has to clear while our own audio is playing.
-       *
-       * The echo canceller is good but not perfect on a speakerphone, so the
-       * bar is twice the room-aware onset: residual echo of our own voice sits
-       * well below that, while a person talking into the same microphone does
-       * not. It is deliberately fixed rather than learned: an estimate learned
-       * from the microphone during playback climbs toward the user's own voice
-       * and eventually makes the assistant uninterruptible.
-       * @param {number} onset - the room-aware onset threshold.
-       * @returns {number} barge-in threshold.
-       */
-      bargeInThreshold(onset) {
-        return onset * 2
-      }
-
-      /**
        * Classify one analysis frame and drive recording or barge-in.
        * @param {Float32Array} frame - time-domain samples.
        * @param {number} rate - context sample rate in Hz.
@@ -1631,80 +1552,62 @@ window.__ModuleLoader__.load({
         }
         const catalog = this.catalog ?? {}
         const settings = this.settings ?? loadSettings()
-        const threshold = Number(settings.threshold ?? catalog.threshold ?? 0.012)
-        const silenceMs = Number(settings.silenceMs ?? catalog.silenceMs ?? 900)
         // The speech provider rejects recordings longer than its own limit
         // (15 s by default, payload plus a small safety margin), and an
         // oversized utterance would simply be lost. Stop a little earlier and
         // submit what was said instead.
         const serverLimit = Number(catalog.maxUtteranceMs ?? 15000)
         const maxUtteranceMs = Math.max(1000, Math.min(Number(settings.maxUtteranceMs ?? serverLimit), serverLimit) - 500)
-        const minSpeechMs = Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0)
         const frameMs = (frame.length / rate) * 1000
         const level = loudness(frame)
-        this.trackNoise(level, threshold)
-        const onset = this.onsetThreshold(threshold)
-        const release = this.releaseThreshold(threshold, onset)
-        // Starting a turn has to clear the higher bar, but a turn already in
-        // flight only has to clear the lower one: a quiet word tail is still
-        // speech, and cutting there is what makes the endpoint feel jumpy.
-        const loud = level > onset
-        const voiced = this.recording ? level > release : loud
-
         if (!this.recording && level > 0.002) this.update({ level: Math.min(1, level * 14) })
+        // The pre-roll keeps what was said before the onset was credible; the
+        // detector below only decides when it is credible.
+        if (!this.recording) {
+          this.preroll.push(new Float32Array(frame))
+          const keep = Math.ceil(PREROLL_MS / frameMs)
+          if (this.preroll.length > keep) this.preroll.shift()
+        }
+        const result = this.endpoint.push({
+          level,
+          frameMs,
+          nowMs: Date.now(),
+          recording: this.recording,
+          threshold: Number(settings.threshold ?? catalog.threshold ?? 0.012),
+          silenceMs: Number(settings.silenceMs ?? catalog.silenceMs ?? 900),
+          minSpeechMs: Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0),
+          maxUtteranceMs,
+          calibrationEnd: this.calibrateUntil,
+          playing: this.speaker?.playing === true,
+          speaking: this.state.phase === 'speaking',
+          playbackGuardUntil: this.playbackGuardUntil,
+          lastPlaybackAt: this.lastPlaybackAt,
+        })
 
         if (this.recording) {
           this.utterance.push(new Float32Array(frame))
-          this.elapsedMs += frameMs
-          if (voiced) {
-            this.silentMs = 0
+          if (result.voiced) {
             // Speech resumed after a provisional request: the transcript it is
             // working on ends mid-sentence and must never be submitted.
             this.dropSpeculation('resumed')
           } else {
-            this.silentMs += frameMs
             // While the endpoint timer still runs, recognition can already work
             // on the audio captured so far. The result is only used if silence
             // lasts to the endpoint, so the guess is free when it is right.
             this.maybeSpeculate(settings)
           }
-          if (this.elapsedMs >= maxUtteranceMs || this.silentMs >= silenceMs) {
-            trace(`utterance:end ${Math.round(this.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(this.silentMs)})`)
+          if (result.event === 'endpoint' || result.event === 'max-length') {
+            trace(`utterance:end ${Math.round(this.endpoint.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(this.endpoint.silentMs)})`)
             this.finishUtterance()
           }
           return
         }
 
-        // Not recording: watch for the onset of speech, which also barges in.
-        this.preroll.push(new Float32Array(frame))
-        const keep = Math.ceil(PREROLL_MS / frameMs)
-        if (this.preroll.length > keep) this.preroll.shift()
-
-        // The first frames after the microphone opens measure the room. A turn
-        // must not start on that measurement, but the audio is still kept in
-        // the pre-roll so nothing the user said is lost.
-        if (Date.now() < this.calibrateUntil) return
-
-        const playing = this.speaker?.playing === true
-        // The microphone keeps hearing us after the last sample (speaker tail,
-        // room reverb), so the echo bar also covers a moment after playback.
-        const echoWindow = playing || Date.now() - this.lastPlaybackAt < 250
-        const bargeBar = echoWindow ? this.bargeInThreshold(onset) : onset
-        if (level > bargeBar) {
-          this.voicedMs += frameMs
-        } else {
-          this.voicedMs = 0
+        if (result.event === 'onset') {
+          this.beginUtterance()
+          return
         }
-        // Right after playback starts the echo canceller has not converged yet;
-        // counting that tail as speech would barge in on our own voice.
-        const guarded = Date.now() < this.playbackGuardUntil
-        if (guarded) this.voicedMs = 0
-        // A barge-in while the assistant speaks needs slightly more evidence
-        // than a normal onset: it is the one decision that can cut a sentence.
-        const needed = echoWindow ? Math.max(minSpeechMs, 240) : Math.max(minSpeechMs, 60)
-        if (this.voicedMs < needed) return
-
-        if (this.speaker?.playing || this.state.phase === 'speaking') {
+        if (result.event === 'barge-in') {
           // Real barge-in: drop the queued voice and steer the running turn.
           this.cutSpeech()
           this.clearFiller()
@@ -1714,8 +1617,8 @@ window.__ModuleLoader__.load({
           // over the user's new question.
           this.muted = true
           this.update({ phase: 'listening' })
+          this.beginUtterance()
         }
-        this.beginUtterance()
       }
 
       /** Promote the pre-roll buffer into a fresh utterance. */
@@ -1729,9 +1632,7 @@ window.__ModuleLoader__.load({
         this.update({ recording: true })
         this.utterance = this.preroll.slice()
         this.preroll = []
-        this.silentMs = 0
-        this.voicedMs = 0
-        this.elapsedMs = 0
+        this.endpoint.resetUtterance()
         this.turnMarks = null
         this.update({ phase: 'listening' })
       }
@@ -1752,9 +1653,9 @@ window.__ModuleLoader__.load({
         if (!(prefill > 0)) return
         if (this.speculation !== null) return
         if (this.speculationCount >= 2) return
-        if (this.silentMs < prefill) return
+        if (this.endpoint.silentMs < prefill) return
         // Too short to be a sentence: the round trip would mostly be wasted.
-        const voiced = this.elapsedMs - this.silentMs
+        const voiced = this.endpoint.elapsedMs - this.endpoint.silentMs
         if (voiced < 320) return
         if (this.utterance.length === 0) return
         const speech = this.speech()
@@ -1853,7 +1754,7 @@ window.__ModuleLoader__.load({
         if (!this.recording) return
         this.recording = false
         this.update({ recording: false })
-        this.voicedMs = 0
+        this.endpoint.resetUtterance()
         const frames = this.utterance
         this.utterance = []
         if (frames.length === 0) return
@@ -2536,9 +2437,7 @@ window.__ModuleLoader__.load({
           this.recording = false
           this.utterance = []
           this.preroll = []
-          this.silentMs = 0
-          this.voicedMs = 0
-          this.elapsedMs = 0
+          this.endpoint.resetUtterance()
           this.update({ micMuted: true, recording: false, level: 0 })
         } else {
           this.update({ micMuted: false })
@@ -2569,9 +2468,7 @@ window.__ModuleLoader__.load({
           this.recording = false
           this.utterance = []
           this.preroll = []
-          this.silentMs = 0
-          this.voicedMs = 0
-          this.elapsedMs = 0
+          this.endpoint.resetUtterance()
           this.update({ autoMuted: true, recording: false, level: 0 })
         } else {
           this.update({ autoMuted: false })
