@@ -1672,6 +1672,10 @@ var CALL_CSS = `
 .vg-call[data-size="compact"] .vg-status { max-width: 96px; }
 .vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+/* control hit-area floor (design values, enforced after panel.css) */
+.vg-set .sp-input { height: 30px; min-height: 30px; }
+.vg-set .sp-seg button { min-height: 26px; }
+.vg-set .sp-btn, .vg-set .sp-tab { min-height: 24px; }
 /* R3: a failure wraps and is never cut by the old 96px compact rule. */
 .vg-call[data-mode="error"] .vg-status {
   max-width: none; white-space: normal; text-overflow: clip;
@@ -3666,14 +3670,14 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
           { className: "sp-row" },
           h("span", { className: "sp-key" }, t("识别", "Recognition")),
           h("div", { className: "sp-ctl" }, provider("asrProvider", t("识别", "Recognition"))),
-          h("span", { className: "sp-val" }, failure ? t("不可用", "Down") : t("通话时验证", "Verify in a call"))
+          h("span", { className: "sp-val" }, "控制台 API Key · ", h("span", { className: "sp-tag", "data-ok": String(apiKeyConfigured) }, apiKeyConfigured ? t("已配置", "Configured") : t("未配置", "Not configured")))
         ),
         h(
           "div",
           { className: "sp-row" },
           h("span", { className: "sp-key" }, t("合成", "Synthesis")),
           h("div", { className: "sp-ctl" }, provider("ttsProvider", t("合成", "Synthesis"))),
-          h("span", { className: "sp-val" }, providerLabel)
+          h("span", { className: "sp-val" }, "控制台 API Key · ", h("span", { className: "sp-tag", "data-ok": String(apiKeyConfigured) }, apiKeyConfigured ? t("已配置", "Configured") : t("未配置", "Not configured")))
         ),
         h(
           "div",
@@ -3717,7 +3721,38 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
               deepseek === null ? t("未知", "Unknown") : deepseek ? t("已配置", "Configured") : t("未配置", "Not configured")
             )
           ),
-          h("span", { className: "sp-val" }, t("复用 DEEPSEEK_API_KEY", "Reuses DEEPSEEK_API_KEY"))
+          h(
+            "span",
+            { className: "sp-val" },
+            "Key 来自 Harness 设置 · ",
+            h(
+              "a",
+              { className: "sp-link", href: "#", onClick: (event) => event.preventDefault() },
+              t("去设置", "Settings")
+            )
+          )
+        ),
+        h(
+          "div",
+          { className: "sp-row" },
+          h("span", { className: "sp-key" }, t("没有 Key？", "No key?")),
+          h(
+            "div",
+            { className: "sp-ctl" },
+            h(
+              "a",
+              { className: "sp-link", href: "https://console.volcengine.com/speech/service/8", target: "_blank", rel: "noreferrer" },
+              t("去豆包控制台开通 →", "Open the Doubao console →")
+            )
+          )
+        ),
+        h(
+          "p",
+          { className: "sp-hint" },
+          t(
+            "凭据存在宿主凭据库，不会回显；外观、快捷键、音量这些偏好存在本机浏览器。",
+            "Credentials live in the Host store and are never echoed; appearance, shortcuts and volume are stored in this browser."
+          )
         ),
         h(
           "div",

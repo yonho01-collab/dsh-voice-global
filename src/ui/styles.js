@@ -188,6 +188,10 @@ export const CALL_CSS = `
 .vg-call[data-size="compact"] .vg-status { max-width: 96px; }
 .vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+/* control hit-area floor (design values, enforced after panel.css) */
+.vg-set .sp-input { height: 30px; min-height: 30px; }
+.vg-set .sp-seg button { min-height: 26px; }
+.vg-set .sp-btn, .vg-set .sp-tab { min-height: 24px; }
 /* R3: a failure wraps and is never cut by the old 96px compact rule. */
 .vg-call[data-mode="error"] .vg-status {
   max-width: none; white-space: normal; text-overflow: clip;
