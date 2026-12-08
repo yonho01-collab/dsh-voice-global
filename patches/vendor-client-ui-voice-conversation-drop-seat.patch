@@ -1,0 +1,37 @@
+# vendor/dsh-client-ui-voice-conversation: drop its composer seat registration
+#
+# Base: @deepseek-ai/dsh-client-ui-voice-conversation 0.3.10, built file
+# lib/client.js. Upstream source that produces this block:
+# packages/experimental/client-ui-voice-conversation/src/client/mount.ts,
+# the `conversation.input.activity` registration at the end of registerUi().
+#
+# Why: the package mounts the voiceSpeech and personalAgent Remotes this bundle
+# needs, but its own call UI targets the same single-value composer seat as
+# dsh-voice-global's panel. Keep the mount, drop the seat.
+#
+# Apply in the repository root:
+#   git apply patches/vendor-client-ui-voice-conversation-drop-seat.patch
+# Revert:
+#   git apply -R patches/vendor-client-ui-voice-conversation-drop-seat.patch
+# Both directions are wrapped by `npm run vendor:patch[:revert]`.
+#
+diff --git a/vendor/dsh-client-ui-voice-conversation/lib/client.js b/vendor/dsh-client-ui-voice-conversation/lib/client.js
+--- a/vendor/dsh-client-ui-voice-conversation/lib/client.js
++++ b/vendor/dsh-client-ui-voice-conversation/lib/client.js
+@@ -3325,11 +3325,11 @@ registerProcessor('dsh-voice-capture', VoiceCapture);`;
+ 				await Promise.allSettled([settings.dispose(), ...[...calls.values()].map((call) => call.dispose())]);
+ 				await Promise.allSettled([...closing]);
+ 			});
+-			ctx.slots.inject("conversation.input.activity", () => ctx.slots.register({
+-				name: "conversation.input.activity",
+-				locale: NS,
+-				inject: () => actions
+-			}, VoiceConversation));
++			// Patched by dsh-voice-global: this package mounts the speech and
++			// agent Remotes that the whole voice stack needs, but its own call
++			// UI targets the same single-value seat as the global plugin's
++			// composer panel. Keep the mount, drop the seat.
++			void VoiceConversation;
+ 		}
+ 		/**
+ 		* Mount optional Remote and UI.

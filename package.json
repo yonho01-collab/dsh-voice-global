@@ -47,9 +47,11 @@
   "license": "MIT",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check src/index.js && node --check index.js && node --check scripts/build.mjs",
+    "check": "node --check src/index.js && node --check index.js && node --check scripts/build.mjs && node --check scripts/vendor-patch.mjs",
     "test": "node test/harness.mjs && node test/pipeline.mjs && node test/host.mjs",
-    "test:ui": "node test/ui-smoke.mjs"
+    "test:ui": "node test/ui-smoke.mjs",
+    "vendor:patch": "node scripts/vendor-patch.mjs",
+    "vendor:patch:revert": "node scripts/vendor-patch.mjs --revert"
   },
   "dependencies": {
     "@deepseek-ai/dsh-client-ui-voice-conversation": "file:vendor/dsh-client-ui-voice-conversation",
