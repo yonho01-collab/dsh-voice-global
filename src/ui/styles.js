@@ -188,6 +188,28 @@ export const CALL_CSS = `
 .vg-call[data-size="compact"] .vg-status { max-width: 96px; }
 .vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+/* R3: a failure wraps and is never cut by the old 96px compact rule. */
+.vg-call[data-mode="error"] .vg-status {
+  max-width: none; white-space: normal; text-overflow: clip;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+.vg-error-card { margin: 0 10px 10px; padding: 9px 10px; border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--vg-red) 30%, var(--vg-line));
+  background: color-mix(in srgb, var(--vg-red) 7%, transparent); }
+.vg-error-card[hidden] { display: none; }
+.vg-error-head { font-size: 12px; font-weight: 600; color: var(--vg-red); }
+.vg-error-text { margin-top: 4px; font-size: 12px; line-height: 1.55; color: var(--vg-text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.vg-error-card[data-expanded="true"] .vg-error-text { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.vg-error-more { margin-top: 2px; padding: 0; border: 0; background: transparent; color: var(--vg-blue); font: inherit; font-size: 11px; cursor: pointer; }
+.vg-error-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.vg-error-btn { height: 26px; padding: 0 10px; border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--vg-line); background: var(--vg-solid); color: var(--vg-text); }
+.vg-error-btn.primary { border-color: transparent; background: var(--vg-btn); color: var(--vg-btn-fg); font-weight: 500; }
+.vg-error-btn:disabled { opacity: .55; cursor: default; }
+.vg-error-hint { margin-top: 6px; font-size: 11px; line-height: 1.5; color: var(--vg-muted); }
+.vg-error-hint[hidden] { display: none; }
 .vg-timer { flex: none; font-size: 12px; color: var(--vg-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
 .vg-icon-btn {
   width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 6px;
@@ -211,6 +233,10 @@ export const CALL_CSS = `
 .vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
 .vg-call[data-size="compact"] .vg-scene { display: none; }
 .vg-call[data-size="full"] { min-height: 300px; }
+/* In the readable form the status gets its own row, so a sentence is never cut to 96px. */
+.vg-call[data-size="full"] .vg-bar { flex-wrap: wrap; height: auto; min-height: 42px; padding-bottom: 4px; row-gap: 2px; }
+.vg-call[data-size="full"] .vg-status { flex: 1 1 100%; order: 9; min-width: 120px; white-space: normal; text-overflow: clip; }
+.vg-call[data-size="full"] .vg-status.vg-status-row { display: block; }
 .vg-call[data-size="full"] .vg-scene { flex: 0 1 auto; border-top: 1px solid var(--vg-line); padding-top: 10px; }
 
 /* 底部一格：麦克风 / 音量 / 挂断 */

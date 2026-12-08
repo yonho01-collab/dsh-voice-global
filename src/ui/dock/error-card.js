@@ -6,6 +6,7 @@
  * its element live here instead of inside the dock.
  */
 import { el } from '../dom.js'
+import { failureParts } from '../../shared/errors.js'
 import { t } from '../../shared/i18n.js'
 
 /**
@@ -59,4 +60,100 @@ export const statusFor = (state, compactStatus = false) => {
  */
 export function createStatusLine() {
   return el('div', 'vg-status', t('连接中…', 'Connecting…'))
+}
+
+
+/** Chinese stage label for a structured failure. */
+const STAGE_LABEL = { asr: '识别', tts: '合成', session: '会话', microphone: '麦克风', speech: '语音服务' }
+
+/**
+ * Build the error card that lives under the bar.
+ *
+ * `.vg-status` keeps the full error text for the frozen ui-visible gate; this
+ * card adds the 3-line clamp with an expand toggle and the two actions.
+ * @param {object} options - card inputs.
+ * @param {any} options.channel - live call channel.
+ * @returns {{node: HTMLElement, render: (state: object) => void}} card.
+ */
+export function createErrorCard({ channel }) {
+  const node = el('div', 'vg-error-card')
+  const head = el('div', 'vg-error-head')
+  const text = el('div', 'vg-error-text')
+  const more = el('button', 'vg-error-more', t('展开', 'Show more'))
+  more.type = 'button'
+  more.hidden = true
+  const actions = el('div', 'vg-error-actions')
+  const retry = el('button', 'vg-error-btn primary', t('重试', 'Retry'))
+  retry.type = 'button'
+  const settings = el('button', 'vg-error-btn', t('打开麦克风设置', 'Open microphone settings'))
+  settings.type = 'button'
+  const hint = el('div', 'vg-error-hint', t('打不开时：系统设置 → 隐私与安全性 → 麦克风 → 勾选 DeepSeek Harness。',
+    'If it does not open: System Settings → Privacy & Security → Microphone → enable DeepSeek Harness.'))
+  hint.hidden = true
+  actions.append(retry, settings)
+  node.append(head, text, more, actions, hint)
+
+  let expanded = false
+  let rendered = null
+  let retrying = false
+  more.addEventListener('click', () => {
+    expanded = !expanded
+    node.dataset.expanded = String(expanded)
+    more.textContent = expanded ? t('收起', 'Show less') : t('展开', 'Show more')
+  })
+  retry.addEventListener('click', async () => {
+    if (retrying) return
+    if (channel.getSnapshot?.().phase !== 'error') return
+    retrying = true
+    retry.disabled = true
+    retry.textContent = t('重试中…', 'Retrying…')
+    try {
+      const target = channel.targetSessionId ?? undefined
+      await channel.stop()
+      // A hang-up during teardown wins: never resurrect an ended call.
+      if (channel.getSnapshot?.().phase !== 'idle') return
+      await channel.start(target === undefined ? {} : { selfSessionId: target })
+    } finally {
+      retrying = false
+      retry.disabled = false
+      retry.textContent = t('重试', 'Retry')
+    }
+  })
+  settings.addEventListener('click', () => {
+    try {
+      const opened = globalThis.window?.open?.('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone', '_blank')
+      if (opened === null || opened === undefined) throw new Error('refused')
+    } catch {
+      settings.hidden = true
+      hint.hidden = false
+    }
+  })
+
+  /**
+   * Paint the card for one snapshot.
+   * @param {object} state - channel snapshot.
+   */
+  const render = state => {
+    if (state.phase !== 'error') {
+      node.hidden = true
+      rendered = null
+      return
+    }
+    node.hidden = false
+    if (state.error !== rendered) {
+      rendered = state.error
+      expanded = false
+      node.dataset.expanded = 'false'
+      more.textContent = t('展开', 'Show more')
+      const parts = failureParts(state.error)
+      const label = STAGE_LABEL[parts.details?.stage] ?? STAGE_LABEL[state.error?.stage] ?? ''
+      head.textContent = label === '' ? t('通话出错了', 'The call failed') : t(`${label}出错了`, `${label} failed`)
+      text.textContent = errorText(state)
+      // The written path is always useful for a microphone failure.
+      const mic = parts.code === 'microphone' || state.error?.stage === 'microphone'
+      hint.hidden = !(mic || settings.hidden)
+    }
+    if (text.scrollHeight > text.clientHeight + 1) more.hidden = false
+  }
+  return { node, render }
 }

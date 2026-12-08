@@ -11,6 +11,7 @@ import { loadSettings } from '../../shared/settings.js'
 import { clockText } from '../format.js'
 import { CHEVRON_ICON, MIC_ICON, PHONE_PATH, SPEAKER_ICON, el, icon } from '../dom.js'
 import { createBar } from './bar.js'
+import { createErrorCard } from './error-card.js'
 import { createPill } from './pill.js'
 import { statusFor } from './error-card.js'
 
@@ -31,6 +32,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       call.setAttribute('aria-label', t('语音通话', 'Voice call'))
 
       const { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang } = createBar()
+      const errorCard = createErrorCard({ channel })
 
       const scene = el('div', 'vg-scene')
       const row = (className, who) => {
@@ -66,6 +68,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       const hangControl = action(PHONE_PATH, t('挂断', 'Hang up'), 'hang')
 
       call.appendChild(bar)
+      call.appendChild(errorCard.node)
       call.appendChild(scene)
       call.appendChild(controls)
       layer.appendChild(call)
@@ -259,6 +262,8 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         const active = snapshot.phase !== 'idle'
         if (snapshot.phase === 'starting' && previousPhase === 'idle') minimized = false
         if (snapshot.phase === 'error') minimized = false
+        // R3: a failure opens the readable form without waiting for a manual resize.
+        if (snapshot.phase === 'error' && size !== 'full') size = 'full'
         previousPhase = snapshot.phase
 
         // The floating window is the call's home: it stays visible for the
@@ -282,6 +287,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
                 : 'listening'
         call.dataset.mode = mode
         status.textContent = statusFor(snapshot, size === 'compact')
+        errorCard.render(snapshot)
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
         pillTime.textContent = clock
