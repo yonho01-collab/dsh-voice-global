@@ -1676,6 +1676,8 @@ var CALL_CSS = `
 .vg-call[data-size="compact"] .vg-status { max-width: 96px; }
 .vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+/* the design panel owns its own spacing; the old card wrapper must not add any */
+.vg-set.sp { gap: 0; padding: 0; border: 0; background: transparent; box-shadow: none; max-width: none; }
 /* design parity: segment height, 40px result bars, three aligned fact columns */
 .vg-set .sp-seg button { height: 26px; min-height: 26px; padding: 0 12px; }
 .vg-set .sp-result { min-height: 40px; }
@@ -3764,20 +3766,15 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
           )
         ),
         h(
-          "p",
-          { className: "sp-hint" },
-          t(
-            "凭据存在宿主凭据库，不会回显；外观、快捷键、音量这些偏好存在本机浏览器。",
-            "Credentials live in the Host store and are never echoed; appearance, shortcuts and volume are stored in this browser."
-          )
-        ),
-        h(
           "div",
           { className: "sp-foot" },
           h(
-            "a",
-            { className: "sp-link", href: "https://console.volcengine.com/speech/service/8", target: "_blank", rel: "noreferrer" },
-            t("去豆包控制台开通 →", "Open Doubao console →")
+            "span",
+            { className: "sp-hint" },
+            t(
+              "凭据存在宿主凭据库，不会回显；外观、快捷键、音量这些偏好存在本机浏览器。",
+              "Credentials live in the Host store and are never echoed; preferences live in this browser."
+            )
           ),
           note ? h("span", { className: "sp-val" }, note) : null
         )
