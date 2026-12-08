@@ -113,7 +113,7 @@ Host 会在 `~/Documents/deepseek-harness/语音频道` 创建并注册这个文
 
 ## 状态与排错
 
-报错会带阶段标签（`speech` / `catalog` / `session` / `microphone`），先看标签再看下表。
+报错会带阶段标签（`microphone` / `speech` / `session`），先看标签再看下表。
 
 **打开调试追踪**：在浏览器控制台执行 `localStorage.setItem('dsh.voice-global.debug', '1')` 后刷新，插件会：
 
