@@ -36,6 +36,18 @@ import { createVadCard } from './ui/settings/cards/vad.js'
 import { createDeviceCard } from './ui/settings/cards/device.js'
 import { createAdvancedCard } from './ui/settings/cards/advanced.js'
 import { IDLE_SNAPSHOT } from './shared/channel-state.js'
+import { createGeneration } from './session/generation.js'
+import {
+  attachSession as attachSessionIn,
+  openSession as openSessionIn,
+  openSessionOnce as openSessionOnceIn,
+  resolveVoiceWorkspace as resolveWorkspaceIn,
+  sessionTitleForNow as sessionTitleOf,
+  stop as stopCall,
+  titleFromUtterance as titleFrom,
+  titleStamp as titleStampOf,
+  topicFromUtterance as topicOf,
+} from './session/lifecycle.js'
 import { unwrap } from './shared/remote.js'
 
 window.__ModuleLoader__.load({
@@ -308,7 +320,7 @@ window.__ModuleLoader__.load({
         /** In-flight session open, shared by call start and the first utterance. */
         this.sessionPromise = null
         /** Call identity; bumped by start and stop so late work can bail out. */
-        this.callGeneration = 0
+        this.generation = createGeneration()
         /** Abort handle for the recognition of the current utterance. */
         this.asrAbort = null
         /** Serializes utterances competing to own the next turn. */
@@ -411,6 +423,54 @@ window.__ModuleLoader__.load({
         this.state = { ...this.state, ...patch }
         for (const listener of this.listeners) listener()
       }
+
+      /** @returns {Promise<void>} resolves once the binding is installed. */
+      async openSession(token = this.generation.currentToken()) {
+        return openSessionIn(this, typeof token === 'number' ? this.generation.tokenOf(token) : token)
+      }
+
+      /** @param {object} token - call identity captured at start. */
+      openSessionOnce(token = this.generation.currentToken()) {
+        return openSessionOnceIn(this, typeof token === 'number' ? this.generation.tokenOf(token) : token)
+      }
+
+      /**
+       * Bind the call to one Session.
+       * @param {string} id - Session id.
+       * @param {object} token - call identity.
+       * @param {boolean} [rename] - retitle the Session.
+       * @returns {Promise<void>} resolves once bound.
+       */
+      async attachSession(id, token, rename = false) { return attachSessionIn(this, id, token, rename) }
+
+      /** @returns {Promise<string | null>} the voice workspace id. */
+      async resolveVoiceWorkspace() { return resolveWorkspaceIn(this) }
+
+      /** @returns {string} time prefix for a Session title. */
+      titleStamp() { return titleStampOf(this) }
+
+      /**
+       * @param {string} [summary] - short topic.
+       * @returns {string} Session title.
+       */
+      sessionTitleForNow(summary = '') { return sessionTitleOf(this, summary) }
+
+      /**
+       * @param {string} text - first utterance.
+       * @returns {string} short topic.
+       */
+      topicFromUtterance(text) { return topicOf(this, text) }
+
+      /** @param {string} text - first utterance. */
+      titleFromUtterance(text) { titleFrom(this, text) }
+
+      /**
+       * End the call and release every resource.
+       * @param {boolean} keepState - keep the current labels instead of resetting.
+       * @param {boolean} [keepSession] - keep the Session binding.
+       * @returns {Promise<void>} resolves once released.
+       */
+      async stop(keepState, keepSession) { return stopCall(this, keepState, keepSession) }
 
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
@@ -767,8 +827,7 @@ window.__ModuleLoader__.load({
        */
       async start(options = {}) {
         if (this.state.phase !== 'idle' && this.state.phase !== 'error') return
-        this.callGeneration += 1
-        const generation = this.callGeneration
+        const token = this.generation.next()
         // The target is fixed for the whole call: a conversation call must never
         // leak turns into 语音频道, and vice versa.
         this.targetSessionId = typeof options.selfSessionId === 'string' && options.selfSessionId !== ''
@@ -824,7 +883,7 @@ window.__ModuleLoader__.load({
         // Hanging up while the permission prompt was open: the microphone is
         // live, but this call is gone. Release it instead of booking a stream
         // onto a stopped channel.
-        if (generation !== this.callGeneration) {
+        if (token.isStale()) {
           this.stream?.getTracks().forEach(track => track.stop())
           this.stream = null
           return
@@ -850,7 +909,7 @@ window.__ModuleLoader__.load({
           this.catalog = unwrap(await speech.catalog(new AbortController().signal))
           return speech
         })()
-        const sessionLeg = this.openSessionOnce(generation)
+        const sessionLeg = this.openSessionOnce(token)
         // The session leg is awaited below; mark it handled in the meantime so
         // a fast failure is not reported as an unhandled rejection.
         sessionLeg.catch(() => {})
@@ -858,12 +917,12 @@ window.__ModuleLoader__.load({
         try {
           await speechLeg
         } catch (error) {
-          if (generation !== this.callGeneration) return
+          if (token.isStale()) return
           this.report('speech', error)
           await this.stop(true, false)
           return
         }
-        if (generation !== this.callGeneration) return
+        if (token.isStale()) return
         // Warm the cached filler while the user says their first sentence. The
         // phrase rotates between calls, so consecutive calls do not open with
         // the same recorded acknowledgement.
@@ -872,7 +931,7 @@ window.__ModuleLoader__.load({
         try {
           await sessionLeg
         } catch (error) {
-          if (generation !== this.callGeneration) return
+          if (token.isStale()) return
           this.report('session', error)
           await this.stop(true, false)
         }
@@ -890,80 +949,6 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * End the call and release every resource.
-       * @param {boolean} keepState - keep the current error/labels instead of resetting.
-       */
-      async stop(keepState, keepSession) {
-        // Anything still in flight belongs to the call that just ended.
-        this.callGeneration += 1
-        try { this.asrAbort?.abort() } catch { /* already settled */ }
-        this.asrAbort = null
-        this.recording = false
-        this.utterance = []
-        this.preroll = []
-        this.dropSpeculation('stop')
-        this.cutSpeech()
-        this.muted = false
-        // Without this the abandoned turn's promise never resolves, and the
-        // next call waits out the 8 s race timeout before it can prompt.
-        this.closeTurn()
-        this.turnTail = Promise.resolve()
-        this.turnRelease = null
-        this.interrupted = false
-        this.submitTail = Promise.resolve()
-        for (const controller of this.primeControllers) {
-          try { controller.abort() } catch { /* already settled */ }
-        }
-        this.primeControllers.clear()
-        if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null }
-        if (this.settleTimer !== null) { clearInterval(this.settleTimer); this.settleTimer = null }
-        this.stopCallClock()
-        this.stopWaitClock()
-        this.clearFiller()
-        this.fillerJob = null
-        this.closePresence()
-        this.stream?.getTracks().forEach(track => track.stop())
-        this.stream = null
-        if (this.processor !== null) {
-          this.processor.onaudioprocess = null
-          try { this.processor.disconnect() } catch { /* detached */ }
-          this.processor = null
-        }
-        if (this.source !== null) { try { this.source.disconnect() } catch { /* detached */ } this.source = null }
-        if (this.sink != null) { try { this.sink.disconnect() } catch { /* detached */ } this.sink = null }
-        this.speaker?.dispose()
-        this.speaker = null
-        if (!keepSession) {
-          // Only a global call owns its Session title; a conversation call is a
-          // guest in someone else's Session and must leave its name alone.
-          if (this.titleSummary !== '' && this.binding !== null && this.targetSessionId === null) {
-            // Renaming is cosmetic and must never hold the call open: a
-            // conversation-scoped call renames the Session the UI is also
-            // using, and a slow round trip there used to strand `stop()` before
-            // the idle transition, leaving the panel running forever.
-            try {
-              await Promise.race([
-                this.binding.session.rename(this.sessionTitleForNow()),
-                new Promise(resolve => setTimeout(resolve, 800)),
-              ])
-            } catch { /* cosmetic */ }
-          }
-          if (this.unsubscribeWindow !== null) { this.unsubscribeWindow(); this.unsubscribeWindow = null }
-          if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
-          this.binding = null
-          this.sessionPromise = null
-        }
-        this.awaiting = false
-        this.replyText = ''
-        this.pending = ''
-        this.speculation = null
-        if (keepState) return
-        this.endAgentWork()
-        this.update({ phase: 'idle', level: 0, error: null, activity: '', agentActive: false, agentMs: 0 })
-      }
-
-      /** Create or reopen the dedicated voice session and watch its replies. */
-      /**
        * Resolve the dedicated Workspace the Host prepared for call history.
        *
        * The Host half creates and registers a `语音频道` workspace at startup.
@@ -971,214 +956,6 @@ window.__ModuleLoader__.load({
        * moment before falling back to the active Workspace.
        * @returns {Promise<string | null>} the Workspace id, or null when absent.
        */
-      async resolveVoiceWorkspace() {
-        if (this.voiceWorkspaceId !== null) return this.voiceWorkspaceId
-        let list = null
-        try {
-          // Optional service: read it at call time instead of making it a hard
-          // activation dependency, so a profile without the Workspace UI still
-          // gets the call feature (sessions then fall back to the default
-          // Workspace). `get` also covers contexts that expose services lazily.
-          const workspaces = this.ctx.get?.('workspaces') ?? this.ctx.workspaces ?? null
-          list = workspaces?.list ?? null
-        } catch {
-          list = null
-        }
-        if (list === null || typeof list.getSnapshot !== 'function') {
-          trace('workspace:unavailable')
-          return null
-        }
-        const deadline = Date.now() + 2500
-        for (;;) {
-          const snapshot = list.getSnapshot()
-          if (snapshot?.phase === 'ready') {
-            const items = Array.isArray(snapshot.items) ? snapshot.items : []
-            const found = items.find(item => item.title === VOICE_WORKSPACE_TITLE)
-              ?? items.find(item => String(item.path ?? '').endsWith(`/${VOICE_WORKSPACE_TITLE}`))
-            if (found) {
-              this.voiceWorkspaceId = found.workspaceId
-              trace('workspace:found')
-              return found.workspaceId
-            }
-            trace('workspace:missing')
-            return null
-          }
-          if (Date.now() >= deadline) {
-            trace('workspace:pending')
-            return null
-          }
-          await new Promise(resolve => setTimeout(resolve, 120))
-        }
-      }
-
-      /**
-       * Time prefix for this call's Session title.
-       * @returns {string} e.g. `12-06 18:21`.
-       */
-      titleStamp() {
-        if (this.sessionStamp) return this.sessionStamp
-        const now = new Date()
-        const pad = value => String(value).padStart(2, '0')
-        return `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
-      }
-
-      /**
-       * Session title: time first, then a short topic once the user has spoken.
-       * @param {string} [summary] - optional topic overriding the stored one.
-       * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
-       */
-      sessionTitleForNow(summary = '') {
-        const base = this.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, 'Voice channel')
-        const topic = String(summary || this.titleSummary || base).replace(/\s+/g, ' ').trim()
-        return `${this.titleStamp()} · ${topic}`
-      }
-
-      /**
-       * Keep the call title readable: drop fillers/punctuation and cap it.
-       * @param {string} text - recognized first utterance.
-       * @returns {string} short topic, possibly empty.
-       */
-      topicFromUtterance(text) {
-        let value = String(text ?? '').replace(/[。！？!?，,、；;：:\s]+/g, ' ').trim()
-        value = value.replace(/^(嗯|啊|哦|喂|你好|那个|就是|麻烦)[\s,，]*/u, '').trim()
-        if (value === '') return ''
-        const chars = Array.from(value)
-        return chars.length > 22 ? `${chars.slice(0, 22).join('').trim()}…` : value
-      }
-
-      /**
-       * Rename the current Session after its first utterance: time + topic.
-       * @param {string} text - recognized user text.
-       */
-      titleFromUtterance(text) {
-        if (this.titleSummary !== '' || this.binding === null) return
-        const summary = this.topicFromUtterance(text)
-        if (summary === '') return
-        this.titleSummary = summary
-        this.voiceSessionTitle = this.sessionTitleForNow()
-        try {
-          void this.binding.session.rename(this.voiceSessionTitle).catch(() => {})
-        } catch { /* title is cosmetic */ }
-      }
-
-      /**
-       * Create one timestamped Session for this call.
-       *
-       * Every call gets its own Session, so the sidebar's 语音频道 folder is a
-       * chronological history: open any row to read that call's transcript.
-       * The microphone is already live when this runs; the first utterance
-       * waits on `openSessionOnce`, not on the microphone.
-       * @param {number} generation - call identity captured at start.
-       */
-      async openSession(generation = this.callGeneration) {
-        const sessions = this.ctx.sessions
-        // Everything below can await a host round trip. If the call was hung up
-        // in the meantime this open belongs to nobody: never install its
-        // binding, presence or subscription on the idle channel.
-        const stale = () => generation !== this.callGeneration
-        // A conversation call reuses the conversation that clicked the phone.
-        // Nothing is created and nothing is filed under 语音频道: the turns land
-        // in that Session's own transcript, next to whatever else is there.
-        if (this.targetSessionId !== null) {
-          await this.attachSession(this.targetSessionId, generation, stale)
-          return
-        }
-        const preset = this.settings?.agentPreset || ''
-        const workspaceId = await this.resolveVoiceWorkspace()
-        if (stale()) return
-        const target = workspaceId === null ? {} : { workspaceId }
-        let id
-        if (preset) {
-          try {
-            id = await sessions.create({ ...target, agentPreset: preset })
-          } catch (error) {
-            // A profile without this preset must still be able to call; the
-            // voice session then runs whatever the default preset is.
-            trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
-            this.update({ presetMissing: true })
-            id = await sessions.create(target)
-          }
-        } else {
-          id = await sessions.create(target)
-        }
-        if (stale()) return
-        await this.attachSession(id, generation, stale, true)
-      }
-
-      /**
-       * Bind the call to one Session and put it on the Host's call channel.
-       *
-       * Shared by both targets so a conversation call and a global call behave
-       * identically from here on: same presence stream, same reply window, same
-       * teardown.
-       * @param {string} id - Session id to talk in.
-       * @param {number} generation - call identity captured at start.
-       * @param {() => boolean} stale - whether the call ended meanwhile.
-       * @param {boolean} [rename] - retitle the Session for the call history.
-       *   A conversation keeps the title its owner gave it.
-       * @returns {Promise<void>} resolves once the binding is installed.
-       */
-      async attachSession(id, generation, stale, rename = false) {
-        const sessions = this.ctx.sessions
-        let reference = null
-        try {
-          reference = sessions.retain(id, { source: 'voice-global' })
-          await reference.ready
-        } catch (error) {
-          trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
-          reference = null
-        }
-        if (stale() || reference === null || !reference.binding) {
-          if (reference !== null) { try { reference.release() } catch { /* released */ } }
-          if (!stale()) {
-            trace('session:no-binding')
-            throw new Error(t('语音会话没有就绪，请点重试', 'The voice session did not become ready; retry'))
-          }
-          return
-        }
-        if (rename) {
-          this.sessionStamp = this.titleStamp()
-          this.titleSummary = ''
-          this.voiceSessionTitle = this.sessionTitleForNow()
-          try {
-            await reference.binding.session.rename(this.voiceSessionTitle)
-          } catch {
-            // The title is a convenience for the history list, never a blocker.
-          }
-          if (stale()) { try { reference.release() } catch { /* released */ } return }
-        }
-        this.reference = reference
-        this.binding = reference.binding
-        await this.openPresence(id)
-        if (stale()) {
-          this.closePresence()
-          this.binding = null
-          if (this.reference !== null) { try { this.reference.release() } catch { /* released */ } this.reference = null }
-          return
-        }
-        this.update({ sessionId: id })
-        this.unsubscribeWindow = this.binding.eventSource.subscribe(() => { this.onEventWindow() })
-      }
-
-      /**
-       * Open the dedicated session once per call.
-       *
-       * Call start runs this while the microphone is still being granted; the
-       * first utterance awaits the same promise instead of racing a second
-       * `openSession`, which used to create duplicate sessions under load.
-       * @returns {Promise<void>} resolves once the binding is usable.
-       */
-      openSessionOnce(generation = this.callGeneration) {
-        if (this.sessionPromise === null) {
-          this.sessionPromise = this.openSession(generation).catch(error => {
-            this.sessionPromise = null
-            throw error
-          })
-        }
-        return this.sessionPromise
-      }
-
-      /** Open the microphone and start the utterance state machine. */
       async openMicrophone() {
         const settings = this.settings ?? loadSettings()
         const deviceId = settings.inputDevice
@@ -1449,7 +1226,7 @@ window.__ModuleLoader__.load({
        *   transcript started during the endpoint wait, when one exists.
        */
       async recognize(wavBase64, speculative = null) {
-        const generation = this.callGeneration
+        const token = this.generation.currentToken()
         const speech = this.speech()
         if (speech === null) {
           this.update({ phase: 'listening' })
@@ -1499,15 +1276,15 @@ window.__ModuleLoader__.load({
         transcription.catch(() => {})
         if (this.binding === null) {
           try {
-            await this.openSessionOnce(generation)
+            await this.openSessionOnce(token)
           } catch (error) {
-            if (generation !== this.callGeneration) return
+            if (token.isStale()) return
             this.report('session', error)
             this.update({ phase: 'listening' })
             return
           }
           // Hanging up while the session was opening: this turn is gone.
-          if (generation !== this.callGeneration) return
+          if (token.isStale()) return
           if (this.binding === null) {
             this.update({ phase: 'listening' })
             return
@@ -1519,7 +1296,7 @@ window.__ModuleLoader__.load({
           // The call ended while the recognizer was running. Updating state
           // here used to bring a hung-up card back to `listening`, which then
           // made the next start() a no-op.
-          if (generation !== this.callGeneration) return
+          if (token.isStale()) return
           if (text === '') {
             this.update({ phase: 'listening' })
             return
@@ -1532,7 +1309,7 @@ window.__ModuleLoader__.load({
           const slot = this.acquireSubmit()
           try {
             await slot.wait
-            if (generation !== this.callGeneration) return
+            if (token.isStale()) return
             // Speech arriving while the previous answer is still streaming must
             // not seed a second turn: the old reply would land in the new one.
             // Let the old turn settle first; while it does, `muted` keeps the
@@ -1541,7 +1318,7 @@ window.__ModuleLoader__.load({
             const turnTimeout = new Promise(resolve => { turnWait = setTimeout(resolve, 8000) })
             await Promise.race([this.turnTail, turnTimeout])
             if (turnWait !== null) clearTimeout(turnWait)
-            if (generation !== this.callGeneration) return
+            if (token.isStale()) return
             this.closeTurn()
             this.awaiting = true
             this.muted = false
@@ -1572,7 +1349,7 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           this.asrAbort = null
-          if (generation !== this.callGeneration) return
+          if (token.isStale()) return
           this.stopWaitClock()
           this.awaiting = false
           this.turnOpen = false

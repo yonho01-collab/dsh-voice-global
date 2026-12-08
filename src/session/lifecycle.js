@@ -1,0 +1,293 @@
+/**
+ * Session lifecycle: the dedicated 语音频道 Session, conversation-bound calls,
+ * workspace resolution, titles and teardown.
+ *
+ * Methods take the live channel first, the same pattern as speech/tts.js, so
+ * the channel keeps only state and the public API.
+ */
+import { VOICE_WORKSPACE_TITLE } from '../shared/constants.js'
+import { trace } from '../shared/debug.js'
+import { t } from '../shared/i18n.js'
+
+      /**
+       * End the call and release every resource.
+       * @param {boolean} keepState - keep the current error/labels instead of resetting.
+       */
+      export async function stop(channel, keepState, keepSession) {
+        // Anything still in flight belongs to the call that just ended.
+        channel.generation.next()
+        try { channel.asrAbort?.abort() } catch { /* already settled */ }
+        channel.asrAbort = null
+        channel.recording = false
+        channel.utterance = []
+        channel.preroll = []
+        channel.dropSpeculation('stop')
+        channel.cutSpeech()
+        channel.muted = false
+        // Without this the abandoned turn's promise never resolves, and the
+        // next call waits out the 8 s race timeout before it can prompt.
+        channel.closeTurn()
+        channel.turnTail = Promise.resolve()
+        channel.turnRelease = null
+        channel.interrupted = false
+        channel.submitTail = Promise.resolve()
+        for (const controller of channel.primeControllers) {
+          try { controller.abort() } catch { /* already settled */ }
+        }
+        channel.primeControllers.clear()
+        if (channel.watchdog !== null) { clearTimeout(channel.watchdog); channel.watchdog = null }
+        if (channel.settleTimer !== null) { clearInterval(channel.settleTimer); channel.settleTimer = null }
+        channel.stopCallClock()
+        channel.stopWaitClock()
+        channel.clearFiller()
+        channel.fillerJob = null
+        channel.closePresence()
+        channel.stream?.getTracks().forEach(track => track.stop())
+        channel.stream = null
+        if (channel.processor !== null) {
+          channel.processor.onaudioprocess = null
+          try { channel.processor.disconnect() } catch { /* detached */ }
+          channel.processor = null
+        }
+        if (channel.source !== null) { try { channel.source.disconnect() } catch { /* detached */ } channel.source = null }
+        if (channel.sink != null) { try { channel.sink.disconnect() } catch { /* detached */ } channel.sink = null }
+        channel.speaker?.dispose()
+        channel.speaker = null
+        if (!keepSession) {
+          // Only a global call owns its Session title; a conversation call is a
+          // guest in someone else's Session and must leave its name alone.
+          if (channel.titleSummary !== '' && channel.binding !== null && channel.targetSessionId === null) {
+            // Renaming is cosmetic and must never hold the call open: a
+            // conversation-scoped call renames the Session the UI is also
+            // using, and a slow round trip there used to strand `stop()` before
+            // the idle transition, leaving the panel running forever.
+            try {
+              await Promise.race([
+                channel.binding.session.rename(sessionTitleForNow(channel)),
+                new Promise(resolve => setTimeout(resolve, 800)),
+              ])
+            } catch { /* cosmetic */ }
+          }
+          if (channel.unsubscribeWindow !== null) { channel.unsubscribeWindow(); channel.unsubscribeWindow = null }
+          if (channel.reference !== null) { try { channel.reference.release() } catch { /* released */ } channel.reference = null }
+          channel.binding = null
+          channel.sessionPromise = null
+        }
+        channel.awaiting = false
+        channel.replyText = ''
+        channel.pending = ''
+        channel.speculation = null
+        if (keepState) return
+        channel.endAgentWork()
+        channel.update({ phase: 'idle', level: 0, error: null, activity: '', agentActive: false, agentMs: 0 })
+      }
+
+      /** Create or reopen the dedicated voice session and watch its replies. */
+      export async function resolveVoiceWorkspace(channel) {
+        if (channel.voiceWorkspaceId !== null) return channel.voiceWorkspaceId
+        let list = null
+        try {
+          // Optional service: read it at call time instead of making it a hard
+          // activation dependency, so a profile without the Workspace UI still
+          // gets the call feature (sessions then fall back to the default
+          // Workspace). `get` also covers contexts that expose services lazily.
+          const workspaces = channel.ctx.get?.('workspaces') ?? channel.ctx.workspaces ?? null
+          list = workspaces?.list ?? null
+        } catch {
+          list = null
+        }
+        if (list === null || typeof list.getSnapshot !== 'function') {
+          trace('workspace:unavailable')
+          return null
+        }
+        const deadline = Date.now() + 2500
+        for (;;) {
+          const snapshot = list.getSnapshot()
+          if (snapshot?.phase === 'ready') {
+            const items = Array.isArray(snapshot.items) ? snapshot.items : []
+            const found = items.find(item => item.title === VOICE_WORKSPACE_TITLE)
+              ?? items.find(item => String(item.path ?? '').endsWith(`/${VOICE_WORKSPACE_TITLE}`))
+            if (found) {
+              channel.voiceWorkspaceId = found.workspaceId
+              trace('workspace:found')
+              return found.workspaceId
+            }
+            trace('workspace:missing')
+            return null
+          }
+          if (Date.now() >= deadline) {
+            trace('workspace:pending')
+            return null
+          }
+          await new Promise(resolve => setTimeout(resolve, 120))
+        }
+      }
+
+      /**
+       * Time prefix for this call's Session title.
+       * @returns {string} e.g. `12-06 18:21`.
+       */
+      export function titleStamp(channel) {
+        if (channel.sessionStamp) return channel.sessionStamp
+        const now = new Date()
+        const pad = value => String(value).padStart(2, '0')
+        return `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+      }
+
+      /**
+       * Session title: time first, then a short topic once the user has spoken.
+       * @param {string} [summary] - optional topic overriding the stored one.
+       * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
+       */
+      export function sessionTitleForNow(channel, summary = '') {
+        const base = channel.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, 'Voice channel')
+        const topic = String(summary || channel.titleSummary || base).replace(/\s+/g, ' ').trim()
+        return `${titleStamp(channel)} · ${topic}`
+      }
+
+      /**
+       * Keep the call title readable: drop fillers/punctuation and cap it.
+       * @param {string} text - recognized first utterance.
+       * @returns {string} short topic, possibly empty.
+       */
+      export function topicFromUtterance(channel, text) {
+        let value = String(text ?? '').replace(/[。！？!?，,、；;：:\s]+/g, ' ').trim()
+        value = value.replace(/^(嗯|啊|哦|喂|你好|那个|就是|麻烦)[\s,，]*/u, '').trim()
+        if (value === '') return ''
+        const chars = Array.from(value)
+        return chars.length > 22 ? `${chars.slice(0, 22).join('').trim()}…` : value
+      }
+
+      /**
+       * Rename the current Session after its first utterance: time + topic.
+       * @param {string} text - recognized user text.
+       */
+      export function titleFromUtterance(channel, text) {
+        if (channel.titleSummary !== '' || channel.binding === null) return
+        const summary = channel.topicFromUtterance(text)
+        if (summary === '') return
+        channel.titleSummary = summary
+        channel.voiceSessionTitle = channel.sessionTitleForNow()
+        try {
+          void channel.binding.session.rename(channel.voiceSessionTitle).catch(() => {})
+        } catch { /* title is cosmetic */ }
+      }
+
+      /**
+       * Create one timestamped Session for this call.
+       *
+       * Every call gets its own Session, so the sidebar's 语音频道 folder is a
+       * chronological history: open any row to read that call's transcript.
+       * The microphone is already live when this runs; the first utterance
+       * waits on `openSessionOnce`, not on the microphone.
+       * @param {number} generation - call identity captured at start.
+       */
+      export async function openSession(channel, token = channel.generation.currentToken()) {
+        const sessions = channel.ctx.sessions
+        // Everything below can await a host round trip. If the call was hung up
+        // in the meantime this open belongs to nobody: never install its
+        // binding, presence or subscription on the idle channel.
+        const stale = () => token.isStale()
+        // A conversation call reuses the conversation that clicked the phone.
+        // Nothing is created and nothing is filed under 语音频道: the turns land
+        // in that Session's own transcript, next to whatever else is there.
+        if (channel.targetSessionId !== null) {
+          await channel.attachSession(channel.targetSessionId, token)
+          return
+        }
+        const preset = channel.settings?.agentPreset || ''
+        const workspaceId = await channel.resolveVoiceWorkspace()
+        if (stale()) return
+        const target = workspaceId === null ? {} : { workspaceId }
+        let id
+        if (preset) {
+          try {
+            id = await sessions.create({ ...target, agentPreset: preset })
+          } catch (error) {
+            // A profile without this preset must still be able to call; the
+            // voice session then runs whatever the default preset is.
+            trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
+            channel.update({ presetMissing: true })
+            id = await sessions.create(target)
+          }
+        } else {
+          id = await sessions.create(target)
+        }
+        if (stale()) return
+        await channel.attachSession(id, token, true)
+      }
+
+      /**
+       * Bind the call to one Session and put it on the Host's call channel.
+       *
+       * Shared by both targets so a conversation call and a global call behave
+       * identically from here on: same presence stream, same reply window, same
+       * teardown.
+       * @param {string} id - Session id to talk in.
+       * @param {number} generation - call identity captured at start.
+       * @param {() => boolean} stale - whether the call ended meanwhile.
+       * @param {boolean} [rename] - retitle the Session for the call history.
+       *   A conversation keeps the title its owner gave it.
+       * @returns {Promise<void>} resolves once the binding is installed.
+       */
+      export async function attachSession(channel, id, token, rename = false) {
+        const sessions = channel.ctx.sessions
+        let reference = null
+        try {
+          reference = sessions.retain(id, { source: 'voice-global' })
+          await reference.ready
+        } catch (error) {
+          trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`)
+          reference = null
+        }
+        if (token.isStale() || reference === null || !reference.binding) {
+          if (reference !== null) { try { reference.release() } catch { /* released */ } }
+          if (!token.isStale()) {
+            trace('session:no-binding')
+            throw new Error(t('语音会话没有就绪，请点重试', 'The voice session did not become ready; retry'))
+          }
+          return
+        }
+        if (rename) {
+          channel.sessionStamp = channel.titleStamp()
+          channel.titleSummary = ''
+          channel.voiceSessionTitle = channel.sessionTitleForNow()
+          try {
+            await reference.binding.session.rename(channel.voiceSessionTitle)
+          } catch {
+            // The title is a convenience for the history list, never a blocker.
+          }
+          if (token.isStale()) { try { reference.release() } catch { /* released */ } return }
+        }
+        channel.reference = reference
+        channel.binding = reference.binding
+        await channel.openPresence(id)
+        if (token.isStale()) {
+          channel.closePresence()
+          channel.binding = null
+          if (channel.reference !== null) { try { channel.reference.release() } catch { /* released */ } channel.reference = null }
+          return
+        }
+        channel.update({ sessionId: id })
+        channel.unsubscribeWindow = channel.binding.eventSource.subscribe(() => { channel.onEventWindow() })
+      }
+
+      /**
+       * Open the dedicated session once per call.
+       *
+       * Call start runs this while the microphone is still being granted; the
+       * first utterance awaits the same promise instead of racing a second
+       * `openSession`, which used to create duplicate sessions under load.
+       * @returns {Promise<void>} resolves once the binding is usable.
+       */
+      export function openSessionOnce(channel, token = channel.generation.currentToken()) {
+        if (channel.sessionPromise === null) {
+          channel.sessionPromise = channel.openSession(token).catch(error => {
+            channel.sessionPromise = null
+            throw error
+          })
+        }
+        return channel.sessionPromise
+      }
+
+      /** Open the microphone and start the utterance state machine. */

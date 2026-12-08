@@ -178,9 +178,9 @@ export function startJob(channel, job) {
  * @returns {Promise<void>} resolves when the queue drains.
  */
 export async function playJobs(channel) {
-  const generation = channel.callGeneration
+  const token = channel.generation.currentToken()
   try {
-    while (channel.jobs.length > 0 && generation === channel.callGeneration) {
+    while (channel.jobs.length > 0 && !token.isStale()) {
       const job = channel.jobs[0]
       if (job.generation !== channel.speakGeneration || channel.speaker === null) {
         channel.jobs.shift()
@@ -192,7 +192,7 @@ export async function playJobs(channel) {
       try {
         while (
           job.generation === channel.speakGeneration
-          && generation === channel.callGeneration
+          && !token.isStale()
           && channel.speaker !== null
         ) {
           if (index < job.chunks.length) {
@@ -241,7 +241,7 @@ export async function playJobs(channel) {
     // A hang-up runs stop() first and leaves a null speaker; a late
     // continuation must never publish `listening` over the idle card.
     if (
-      generation === channel.callGeneration
+      !token.isStale()
       && channel.speaker !== null
       && !channel.awaiting
       && !channel.speaker.playing

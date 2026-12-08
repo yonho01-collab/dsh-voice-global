@@ -510,9 +510,9 @@ function startJob(channel, job) {
   })();
 }
 async function playJobs(channel) {
-  const generation = channel.callGeneration;
+  const token = channel.generation.currentToken();
   try {
-    while (channel.jobs.length > 0 && generation === channel.callGeneration) {
+    while (channel.jobs.length > 0 && !token.isStale()) {
       const job = channel.jobs[0];
       if (job.generation !== channel.speakGeneration || channel.speaker === null) {
         channel.jobs.shift();
@@ -522,7 +522,7 @@ async function playJobs(channel) {
       channel.enterSpeaking();
       let index = 0;
       try {
-        while (job.generation === channel.speakGeneration && generation === channel.callGeneration && channel.speaker !== null) {
+        while (job.generation === channel.speakGeneration && !token.isStale() && channel.speaker !== null) {
           if (index < job.chunks.length) {
             const chunk = job.chunks[index];
             index += 1;
@@ -561,7 +561,7 @@ async function playJobs(channel) {
     }
   } finally {
     channel.playerRunning = false;
-    if (generation === channel.callGeneration && channel.speaker !== null && !channel.awaiting && !channel.speaker.playing) {
+    if (!token.isStale() && channel.speaker !== null && !channel.awaiting && !channel.speaker.playing) {
       channel.update({ phase: "listening" });
     }
   }
@@ -2659,6 +2659,300 @@ function createAdvancedCard({ h }) {
   };
 }
 
+// src/session/generation.js
+function createGeneration() {
+  let current = 0;
+  const tokenOf = (value) => ({
+    value,
+    /** @returns {boolean} whether the call has ended or restarted since. */
+    isStale() {
+      return value !== current;
+    }
+  });
+  return {
+    /** Start a new call identity; every older token becomes stale. */
+    next() {
+      current += 1;
+      return tokenOf(current);
+    },
+    /** Token for work that belongs to the call already running. */
+    currentToken() {
+      return tokenOf(current);
+    },
+    /**
+     * Token for a raw generation captured outside this object.
+     *
+     * Kept for callers (the frozen pipeline test) that pass the old numeric
+     * generation into `openSession()`.
+     * @param {number} value - raw generation.
+     * @returns {{value: number, isStale: () => boolean}} token.
+     */
+    tokenOf(value) {
+      return tokenOf(value);
+    },
+    /** @returns {number} the raw generation, for diagnostics. */
+    get value() {
+      return current;
+    }
+  };
+}
+
+// src/session/lifecycle.js
+async function stop(channel, keepState, keepSession) {
+  channel.generation.next();
+  try {
+    channel.asrAbort?.abort();
+  } catch {
+  }
+  channel.asrAbort = null;
+  channel.recording = false;
+  channel.utterance = [];
+  channel.preroll = [];
+  channel.dropSpeculation("stop");
+  channel.cutSpeech();
+  channel.muted = false;
+  channel.closeTurn();
+  channel.turnTail = Promise.resolve();
+  channel.turnRelease = null;
+  channel.interrupted = false;
+  channel.submitTail = Promise.resolve();
+  for (const controller of channel.primeControllers) {
+    try {
+      controller.abort();
+    } catch {
+    }
+  }
+  channel.primeControllers.clear();
+  if (channel.watchdog !== null) {
+    clearTimeout(channel.watchdog);
+    channel.watchdog = null;
+  }
+  if (channel.settleTimer !== null) {
+    clearInterval(channel.settleTimer);
+    channel.settleTimer = null;
+  }
+  channel.stopCallClock();
+  channel.stopWaitClock();
+  channel.clearFiller();
+  channel.fillerJob = null;
+  channel.closePresence();
+  channel.stream?.getTracks().forEach((track) => track.stop());
+  channel.stream = null;
+  if (channel.processor !== null) {
+    channel.processor.onaudioprocess = null;
+    try {
+      channel.processor.disconnect();
+    } catch {
+    }
+    channel.processor = null;
+  }
+  if (channel.source !== null) {
+    try {
+      channel.source.disconnect();
+    } catch {
+    }
+    channel.source = null;
+  }
+  if (channel.sink != null) {
+    try {
+      channel.sink.disconnect();
+    } catch {
+    }
+    channel.sink = null;
+  }
+  channel.speaker?.dispose();
+  channel.speaker = null;
+  if (!keepSession) {
+    if (channel.titleSummary !== "" && channel.binding !== null && channel.targetSessionId === null) {
+      try {
+        await Promise.race([
+          channel.binding.session.rename(sessionTitleForNow(channel)),
+          new Promise((resolve) => setTimeout(resolve, 800))
+        ]);
+      } catch {
+      }
+    }
+    if (channel.unsubscribeWindow !== null) {
+      channel.unsubscribeWindow();
+      channel.unsubscribeWindow = null;
+    }
+    if (channel.reference !== null) {
+      try {
+        channel.reference.release();
+      } catch {
+      }
+      channel.reference = null;
+    }
+    channel.binding = null;
+    channel.sessionPromise = null;
+  }
+  channel.awaiting = false;
+  channel.replyText = "";
+  channel.pending = "";
+  channel.speculation = null;
+  if (keepState) return;
+  channel.endAgentWork();
+  channel.update({ phase: "idle", level: 0, error: null, activity: "", agentActive: false, agentMs: 0 });
+}
+async function resolveVoiceWorkspace(channel) {
+  if (channel.voiceWorkspaceId !== null) return channel.voiceWorkspaceId;
+  let list = null;
+  try {
+    const workspaces = channel.ctx.get?.("workspaces") ?? channel.ctx.workspaces ?? null;
+    list = workspaces?.list ?? null;
+  } catch {
+    list = null;
+  }
+  if (list === null || typeof list.getSnapshot !== "function") {
+    trace("workspace:unavailable");
+    return null;
+  }
+  const deadline = Date.now() + 2500;
+  for (; ; ) {
+    const snapshot = list.getSnapshot();
+    if (snapshot?.phase === "ready") {
+      const items = Array.isArray(snapshot.items) ? snapshot.items : [];
+      const found = items.find((item) => item.title === VOICE_WORKSPACE_TITLE) ?? items.find((item) => String(item.path ?? "").endsWith(`/${VOICE_WORKSPACE_TITLE}`));
+      if (found) {
+        channel.voiceWorkspaceId = found.workspaceId;
+        trace("workspace:found");
+        return found.workspaceId;
+      }
+      trace("workspace:missing");
+      return null;
+    }
+    if (Date.now() >= deadline) {
+      trace("workspace:pending");
+      return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+}
+function titleStamp(channel) {
+  if (channel.sessionStamp) return channel.sessionStamp;
+  const now = /* @__PURE__ */ new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+function sessionTitleForNow(channel, summary = "") {
+  const base = channel.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, "Voice channel");
+  const topic = String(summary || channel.titleSummary || base).replace(/\s+/g, " ").trim();
+  return `${titleStamp(channel)} · ${topic}`;
+}
+function topicFromUtterance(channel, text) {
+  let value = String(text ?? "").replace(/[。！？!?，,、；;：:\s]+/g, " ").trim();
+  value = value.replace(/^(嗯|啊|哦|喂|你好|那个|就是|麻烦)[\s,，]*/u, "").trim();
+  if (value === "") return "";
+  const chars = Array.from(value);
+  return chars.length > 22 ? `${chars.slice(0, 22).join("").trim()}…` : value;
+}
+function titleFromUtterance(channel, text) {
+  if (channel.titleSummary !== "" || channel.binding === null) return;
+  const summary = channel.topicFromUtterance(text);
+  if (summary === "") return;
+  channel.titleSummary = summary;
+  channel.voiceSessionTitle = channel.sessionTitleForNow();
+  try {
+    void channel.binding.session.rename(channel.voiceSessionTitle).catch(() => {
+    });
+  } catch {
+  }
+}
+async function openSession(channel, token = channel.generation.currentToken()) {
+  const sessions = channel.ctx.sessions;
+  const stale = () => token.isStale();
+  if (channel.targetSessionId !== null) {
+    await channel.attachSession(channel.targetSessionId, token);
+    return;
+  }
+  const preset = channel.settings?.agentPreset || "";
+  const workspaceId = await channel.resolveVoiceWorkspace();
+  if (stale()) return;
+  const target = workspaceId === null ? {} : { workspaceId };
+  let id;
+  if (preset) {
+    try {
+      id = await sessions.create({ ...target, agentPreset: preset });
+    } catch (error) {
+      trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`);
+      channel.update({ presetMissing: true });
+      id = await sessions.create(target);
+    }
+  } else {
+    id = await sessions.create(target);
+  }
+  if (stale()) return;
+  await channel.attachSession(id, token, true);
+}
+async function attachSession(channel, id, token, rename = false) {
+  const sessions = channel.ctx.sessions;
+  let reference = null;
+  try {
+    reference = sessions.retain(id, { source: "voice-global" });
+    await reference.ready;
+  } catch (error) {
+    trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`);
+    reference = null;
+  }
+  if (token.isStale() || reference === null || !reference.binding) {
+    if (reference !== null) {
+      try {
+        reference.release();
+      } catch {
+      }
+    }
+    if (!token.isStale()) {
+      trace("session:no-binding");
+      throw new Error(t("语音会话没有就绪，请点重试", "The voice session did not become ready; retry"));
+    }
+    return;
+  }
+  if (rename) {
+    channel.sessionStamp = channel.titleStamp();
+    channel.titleSummary = "";
+    channel.voiceSessionTitle = channel.sessionTitleForNow();
+    try {
+      await reference.binding.session.rename(channel.voiceSessionTitle);
+    } catch {
+    }
+    if (token.isStale()) {
+      try {
+        reference.release();
+      } catch {
+      }
+      return;
+    }
+  }
+  channel.reference = reference;
+  channel.binding = reference.binding;
+  await channel.openPresence(id);
+  if (token.isStale()) {
+    channel.closePresence();
+    channel.binding = null;
+    if (channel.reference !== null) {
+      try {
+        channel.reference.release();
+      } catch {
+      }
+      channel.reference = null;
+    }
+    return;
+  }
+  channel.update({ sessionId: id });
+  channel.unsubscribeWindow = channel.binding.eventSource.subscribe(() => {
+    channel.onEventWindow();
+  });
+}
+function openSessionOnce(channel, token = channel.generation.currentToken()) {
+  if (channel.sessionPromise === null) {
+    channel.sessionPromise = channel.openSession(token).catch((error) => {
+      channel.sessionPromise = null;
+      throw error;
+    });
+  }
+  return channel.sessionPromise;
+}
+
 // src/index.js
 window.__ModuleLoader__.load({
   id: "dsh-voice-global",
@@ -2831,7 +3125,7 @@ window.__ModuleLoader__.load({
         this.speculation = null;
         this.speculationCount = 0;
         this.sessionPromise = null;
-        this.callGeneration = 0;
+        this.generation = createGeneration();
         this.asrAbort = null;
         this.submitTail = Promise.resolve();
         this.primeControllers = /* @__PURE__ */ new Set();
@@ -2900,6 +3194,59 @@ window.__ModuleLoader__.load({
       update(patch) {
         this.state = { ...this.state, ...patch };
         for (const listener of this.listeners) listener();
+      }
+      /** @returns {Promise<void>} resolves once the binding is installed. */
+      async openSession(token = this.generation.currentToken()) {
+        return openSession(this, typeof token === "number" ? this.generation.tokenOf(token) : token);
+      }
+      /** @param {object} token - call identity captured at start. */
+      openSessionOnce(token = this.generation.currentToken()) {
+        return openSessionOnce(this, typeof token === "number" ? this.generation.tokenOf(token) : token);
+      }
+      /**
+       * Bind the call to one Session.
+       * @param {string} id - Session id.
+       * @param {object} token - call identity.
+       * @param {boolean} [rename] - retitle the Session.
+       * @returns {Promise<void>} resolves once bound.
+       */
+      async attachSession(id, token, rename = false) {
+        return attachSession(this, id, token, rename);
+      }
+      /** @returns {Promise<string | null>} the voice workspace id. */
+      async resolveVoiceWorkspace() {
+        return resolveVoiceWorkspace(this);
+      }
+      /** @returns {string} time prefix for a Session title. */
+      titleStamp() {
+        return titleStamp(this);
+      }
+      /**
+       * @param {string} [summary] - short topic.
+       * @returns {string} Session title.
+       */
+      sessionTitleForNow(summary = "") {
+        return sessionTitleForNow(this, summary);
+      }
+      /**
+       * @param {string} text - first utterance.
+       * @returns {string} short topic.
+       */
+      topicFromUtterance(text) {
+        return topicFromUtterance(this, text);
+      }
+      /** @param {string} text - first utterance. */
+      titleFromUtterance(text) {
+        titleFromUtterance(this, text);
+      }
+      /**
+       * End the call and release every resource.
+       * @param {boolean} keepState - keep the current labels instead of resetting.
+       * @param {boolean} [keepSession] - keep the Session binding.
+       * @returns {Promise<void>} resolves once released.
+       */
+      async stop(keepState, keepSession) {
+        return stop(this, keepState, keepSession);
       }
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
@@ -3235,8 +3582,7 @@ window.__ModuleLoader__.load({
        */
       async start(options = {}) {
         if (this.state.phase !== "idle" && this.state.phase !== "error") return;
-        this.callGeneration += 1;
-        const generation = this.callGeneration;
+        const token = this.generation.next();
         this.targetSessionId = typeof options.selfSessionId === "string" && options.selfSessionId !== "" ? options.selfSessionId : null;
         this.settings = loadSettings();
         this.endpoint.reset();
@@ -3288,7 +3634,7 @@ window.__ModuleLoader__.load({
           await this.stop(true, this.binding !== null);
           return;
         }
-        if (generation !== this.callGeneration) {
+        if (token.isStale()) {
           this.stream?.getTracks().forEach((track) => track.stop());
           this.stream = null;
           return;
@@ -3307,24 +3653,24 @@ window.__ModuleLoader__.load({
           this.catalog = unwrap(await speech.catalog(new AbortController().signal));
           return speech;
         })();
-        const sessionLeg = this.openSessionOnce(generation);
+        const sessionLeg = this.openSessionOnce(token);
         sessionLeg.catch(() => {
         });
         try {
           await speechLeg;
         } catch (error) {
-          if (generation !== this.callGeneration) return;
+          if (token.isStale()) return;
           this.report("speech", error);
           await this.stop(true, false);
           return;
         }
-        if (generation !== this.callGeneration) return;
+        if (token.isStale()) return;
         this.fillerPhrase = this.pickFillerPhrase();
         void this.primePhrase(this.fillerText());
         try {
           await sessionLeg;
         } catch (error) {
-          if (generation !== this.callGeneration) return;
+          if (token.isStale()) return;
           this.report("session", error);
           await this.stop(true, false);
         }
@@ -3340,107 +3686,6 @@ window.__ModuleLoader__.load({
         this.update({ phase: "error", error: `${stage} · ${detail}` });
       }
       /**
-       * End the call and release every resource.
-       * @param {boolean} keepState - keep the current error/labels instead of resetting.
-       */
-      async stop(keepState, keepSession) {
-        this.callGeneration += 1;
-        try {
-          this.asrAbort?.abort();
-        } catch {
-        }
-        this.asrAbort = null;
-        this.recording = false;
-        this.utterance = [];
-        this.preroll = [];
-        this.dropSpeculation("stop");
-        this.cutSpeech();
-        this.muted = false;
-        this.closeTurn();
-        this.turnTail = Promise.resolve();
-        this.turnRelease = null;
-        this.interrupted = false;
-        this.submitTail = Promise.resolve();
-        for (const controller of this.primeControllers) {
-          try {
-            controller.abort();
-          } catch {
-          }
-        }
-        this.primeControllers.clear();
-        if (this.watchdog !== null) {
-          clearTimeout(this.watchdog);
-          this.watchdog = null;
-        }
-        if (this.settleTimer !== null) {
-          clearInterval(this.settleTimer);
-          this.settleTimer = null;
-        }
-        this.stopCallClock();
-        this.stopWaitClock();
-        this.clearFiller();
-        this.fillerJob = null;
-        this.closePresence();
-        this.stream?.getTracks().forEach((track) => track.stop());
-        this.stream = null;
-        if (this.processor !== null) {
-          this.processor.onaudioprocess = null;
-          try {
-            this.processor.disconnect();
-          } catch {
-          }
-          this.processor = null;
-        }
-        if (this.source !== null) {
-          try {
-            this.source.disconnect();
-          } catch {
-          }
-          this.source = null;
-        }
-        if (this.sink != null) {
-          try {
-            this.sink.disconnect();
-          } catch {
-          }
-          this.sink = null;
-        }
-        this.speaker?.dispose();
-        this.speaker = null;
-        if (!keepSession) {
-          if (this.titleSummary !== "" && this.binding !== null && this.targetSessionId === null) {
-            try {
-              await Promise.race([
-                this.binding.session.rename(this.sessionTitleForNow()),
-                new Promise((resolve) => setTimeout(resolve, 800))
-              ]);
-            } catch {
-            }
-          }
-          if (this.unsubscribeWindow !== null) {
-            this.unsubscribeWindow();
-            this.unsubscribeWindow = null;
-          }
-          if (this.reference !== null) {
-            try {
-              this.reference.release();
-            } catch {
-            }
-            this.reference = null;
-          }
-          this.binding = null;
-          this.sessionPromise = null;
-        }
-        this.awaiting = false;
-        this.replyText = "";
-        this.pending = "";
-        this.speculation = null;
-        if (keepState) return;
-        this.endAgentWork();
-        this.update({ phase: "idle", level: 0, error: null, activity: "", agentActive: false, agentMs: 0 });
-      }
-      /** Create or reopen the dedicated voice session and watch its replies. */
-      /**
        * Resolve the dedicated Workspace the Host prepared for call history.
        *
        * The Host half creates and registers a `语音频道` workspace at startup.
@@ -3448,213 +3693,6 @@ window.__ModuleLoader__.load({
        * moment before falling back to the active Workspace.
        * @returns {Promise<string | null>} the Workspace id, or null when absent.
        */
-      async resolveVoiceWorkspace() {
-        if (this.voiceWorkspaceId !== null) return this.voiceWorkspaceId;
-        let list = null;
-        try {
-          const workspaces = this.ctx.get?.("workspaces") ?? this.ctx.workspaces ?? null;
-          list = workspaces?.list ?? null;
-        } catch {
-          list = null;
-        }
-        if (list === null || typeof list.getSnapshot !== "function") {
-          trace("workspace:unavailable");
-          return null;
-        }
-        const deadline = Date.now() + 2500;
-        for (; ; ) {
-          const snapshot = list.getSnapshot();
-          if (snapshot?.phase === "ready") {
-            const items = Array.isArray(snapshot.items) ? snapshot.items : [];
-            const found = items.find((item) => item.title === VOICE_WORKSPACE_TITLE) ?? items.find((item) => String(item.path ?? "").endsWith(`/${VOICE_WORKSPACE_TITLE}`));
-            if (found) {
-              this.voiceWorkspaceId = found.workspaceId;
-              trace("workspace:found");
-              return found.workspaceId;
-            }
-            trace("workspace:missing");
-            return null;
-          }
-          if (Date.now() >= deadline) {
-            trace("workspace:pending");
-            return null;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 120));
-        }
-      }
-      /**
-       * Time prefix for this call's Session title.
-       * @returns {string} e.g. `12-06 18:21`.
-       */
-      titleStamp() {
-        if (this.sessionStamp) return this.sessionStamp;
-        const now = /* @__PURE__ */ new Date();
-        const pad = (value) => String(value).padStart(2, "0");
-        return `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-      }
-      /**
-       * Session title: time first, then a short topic once the user has spoken.
-       * @param {string} [summary] - optional topic overriding the stored one.
-       * @returns {string} e.g. `12-06 18:21 · 语音频道` or `12-06 18:21 · 优化插件界面`.
-       */
-      sessionTitleForNow(summary = "") {
-        const base = this.settings?.sessionTitle || t(VOICE_WORKSPACE_TITLE, "Voice channel");
-        const topic = String(summary || this.titleSummary || base).replace(/\s+/g, " ").trim();
-        return `${this.titleStamp()} · ${topic}`;
-      }
-      /**
-       * Keep the call title readable: drop fillers/punctuation and cap it.
-       * @param {string} text - recognized first utterance.
-       * @returns {string} short topic, possibly empty.
-       */
-      topicFromUtterance(text) {
-        let value = String(text ?? "").replace(/[。！？!?，,、；;：:\s]+/g, " ").trim();
-        value = value.replace(/^(嗯|啊|哦|喂|你好|那个|就是|麻烦)[\s,，]*/u, "").trim();
-        if (value === "") return "";
-        const chars = Array.from(value);
-        return chars.length > 22 ? `${chars.slice(0, 22).join("").trim()}…` : value;
-      }
-      /**
-       * Rename the current Session after its first utterance: time + topic.
-       * @param {string} text - recognized user text.
-       */
-      titleFromUtterance(text) {
-        if (this.titleSummary !== "" || this.binding === null) return;
-        const summary = this.topicFromUtterance(text);
-        if (summary === "") return;
-        this.titleSummary = summary;
-        this.voiceSessionTitle = this.sessionTitleForNow();
-        try {
-          void this.binding.session.rename(this.voiceSessionTitle).catch(() => {
-          });
-        } catch {
-        }
-      }
-      /**
-       * Create one timestamped Session for this call.
-       *
-       * Every call gets its own Session, so the sidebar's 语音频道 folder is a
-       * chronological history: open any row to read that call's transcript.
-       * The microphone is already live when this runs; the first utterance
-       * waits on `openSessionOnce`, not on the microphone.
-       * @param {number} generation - call identity captured at start.
-       */
-      async openSession(generation = this.callGeneration) {
-        const sessions = this.ctx.sessions;
-        const stale = () => generation !== this.callGeneration;
-        if (this.targetSessionId !== null) {
-          await this.attachSession(this.targetSessionId, generation, stale);
-          return;
-        }
-        const preset = this.settings?.agentPreset || "";
-        const workspaceId = await this.resolveVoiceWorkspace();
-        if (stale()) return;
-        const target = workspaceId === null ? {} : { workspaceId };
-        let id;
-        if (preset) {
-          try {
-            id = await sessions.create({ ...target, agentPreset: preset });
-          } catch (error) {
-            trace(`session:preset-unsupported ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`);
-            this.update({ presetMissing: true });
-            id = await sessions.create(target);
-          }
-        } else {
-          id = await sessions.create(target);
-        }
-        if (stale()) return;
-        await this.attachSession(id, generation, stale, true);
-      }
-      /**
-       * Bind the call to one Session and put it on the Host's call channel.
-       *
-       * Shared by both targets so a conversation call and a global call behave
-       * identically from here on: same presence stream, same reply window, same
-       * teardown.
-       * @param {string} id - Session id to talk in.
-       * @param {number} generation - call identity captured at start.
-       * @param {() => boolean} stale - whether the call ended meanwhile.
-       * @param {boolean} [rename] - retitle the Session for the call history.
-       *   A conversation keeps the title its owner gave it.
-       * @returns {Promise<void>} resolves once the binding is installed.
-       */
-      async attachSession(id, generation, stale, rename = false) {
-        const sessions = this.ctx.sessions;
-        let reference = null;
-        try {
-          reference = sessions.retain(id, { source: "voice-global" });
-          await reference.ready;
-        } catch (error) {
-          trace(`session:retain-failed ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`);
-          reference = null;
-        }
-        if (stale() || reference === null || !reference.binding) {
-          if (reference !== null) {
-            try {
-              reference.release();
-            } catch {
-            }
-          }
-          if (!stale()) {
-            trace("session:no-binding");
-            throw new Error(t("语音会话没有就绪，请点重试", "The voice session did not become ready; retry"));
-          }
-          return;
-        }
-        if (rename) {
-          this.sessionStamp = this.titleStamp();
-          this.titleSummary = "";
-          this.voiceSessionTitle = this.sessionTitleForNow();
-          try {
-            await reference.binding.session.rename(this.voiceSessionTitle);
-          } catch {
-          }
-          if (stale()) {
-            try {
-              reference.release();
-            } catch {
-            }
-            return;
-          }
-        }
-        this.reference = reference;
-        this.binding = reference.binding;
-        await this.openPresence(id);
-        if (stale()) {
-          this.closePresence();
-          this.binding = null;
-          if (this.reference !== null) {
-            try {
-              this.reference.release();
-            } catch {
-            }
-            this.reference = null;
-          }
-          return;
-        }
-        this.update({ sessionId: id });
-        this.unsubscribeWindow = this.binding.eventSource.subscribe(() => {
-          this.onEventWindow();
-        });
-      }
-      /**
-       * Open the dedicated session once per call.
-       *
-       * Call start runs this while the microphone is still being granted; the
-       * first utterance awaits the same promise instead of racing a second
-       * `openSession`, which used to create duplicate sessions under load.
-       * @returns {Promise<void>} resolves once the binding is usable.
-       */
-      openSessionOnce(generation = this.callGeneration) {
-        if (this.sessionPromise === null) {
-          this.sessionPromise = this.openSession(generation).catch((error) => {
-            this.sessionPromise = null;
-            throw error;
-          });
-        }
-        return this.sessionPromise;
-      }
-      /** Open the microphone and start the utterance state machine. */
       async openMicrophone() {
         const settings = this.settings ?? loadSettings();
         const deviceId = settings.inputDevice;
@@ -3887,7 +3925,7 @@ window.__ModuleLoader__.load({
        *   transcript started during the endpoint wait, when one exists.
        */
       async recognize(wavBase64, speculative = null) {
-        const generation = this.callGeneration;
+        const token = this.generation.currentToken();
         const speech = this.speech();
         if (speech === null) {
           this.update({ phase: "listening" });
@@ -3925,14 +3963,14 @@ window.__ModuleLoader__.load({
         });
         if (this.binding === null) {
           try {
-            await this.openSessionOnce(generation);
+            await this.openSessionOnce(token);
           } catch (error) {
-            if (generation !== this.callGeneration) return;
+            if (token.isStale()) return;
             this.report("session", error);
             this.update({ phase: "listening" });
             return;
           }
-          if (generation !== this.callGeneration) return;
+          if (token.isStale()) return;
           if (this.binding === null) {
             this.update({ phase: "listening" });
             return;
@@ -3941,7 +3979,7 @@ window.__ModuleLoader__.load({
         try {
           const text = await transcription;
           this.asrAbort = null;
-          if (generation !== this.callGeneration) return;
+          if (token.isStale()) return;
           if (text === "") {
             this.update({ phase: "listening" });
             return;
@@ -3951,14 +3989,14 @@ window.__ModuleLoader__.load({
           const slot = this.acquireSubmit();
           try {
             await slot.wait;
-            if (generation !== this.callGeneration) return;
+            if (token.isStale()) return;
             let turnWait = null;
             const turnTimeout = new Promise((resolve) => {
               turnWait = setTimeout(resolve, 8e3);
             });
             await Promise.race([this.turnTail, turnTimeout]);
             if (turnWait !== null) clearTimeout(turnWait);
-            if (generation !== this.callGeneration) return;
+            if (token.isStale()) return;
             this.closeTurn();
             this.awaiting = true;
             this.muted = false;
@@ -3989,7 +4027,7 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           this.asrAbort = null;
-          if (generation !== this.callGeneration) return;
+          if (token.isStale()) return;
           this.stopWaitClock();
           this.awaiting = false;
           this.turnOpen = false;
@@ -4516,7 +4554,7 @@ window.__ModuleLoader__.load({
           }
         };
         ctx.effect(() => {
-          const stop = ctx.slots.inject(SLOTS.composer, () => {
+          const stop2 = ctx.slots.inject(SLOTS.composer, () => {
             if (mountComposerEntry()) return () => {
             };
             return () => {
@@ -4528,7 +4566,7 @@ window.__ModuleLoader__.load({
           return () => {
             clearInterval(timer);
             try {
-              stop?.();
+              stop2?.();
             } catch {
             }
             try {
