@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 构建 + 测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: 装依赖（按 lockfile）
+        run: npm ci --no-audit --no-fund
+
+      - name: 源码语法检查
+        run: npm run check
+
+      - name: 构建单文件产物
+        run: npm run build
+
+      - name: 产物必须与源码同步
+        run: |
+          if ! git diff --exit-code -- client.js; then
+            echo "::error::client.js 与 src/ 不同步：请在本地跑 npm run build 并提交产物"
+            exit 1
+          fi
+
+      - name: 安装与构建不能改动其它文件
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            echo "::error::工作区被安装或构建改动"
+            echo "$changed"
+            exit 1
+          fi
+
+      - name: 契约 + 模拟链路 + Host 测试
+        run: npm test
