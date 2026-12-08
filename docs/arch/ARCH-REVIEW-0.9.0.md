@@ -54,7 +54,7 @@
 | S8 | `README.md:191` | 教用户清 `dsh.voice-global.session`，但代码里只有 `.settings` / `.window` / `.debug`，这个 key 不存在 |
 | S9 | README / `docs/DETAIL.md` | 同一窗口两处尺寸：README 说通话条 300 宽，DETAIL 说 275×495 |
 | S10 | `docs/ROUTE-REVIEW.md` | 正文写死行号（`client.js:1165` 等），当前实际位置已漂移到 1626 等。文档要么不写行号，要么改成符号名 |
-| S11 | `README.md` 排错表 vs `client.js:1149/1193/1207/1933` | README 列了 4 个错误阶段，代码只 `report()` 出 3 个（`microphone`/`speech`/`session`），`catalog` 从不进 `phase='error'`。要么补实现要么改文档 |
+| S11 | `README.md` 排错表 vs `client.js:1149/1193/1207/1933` | README 列了 4 个错误阶段，代码只 `report()` 出 3 个（`microphone`/`speech`/`session`），`catalog` 从不进 `phase='error'`。**决定：删文档那行，不补实现**（见 REWORK-PLAN §3.3） |
 
 ---
 
