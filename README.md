@@ -51,22 +51,26 @@
 github:yonho01-collab/dsh-voice-global
 ```
 
-也可以用发布包里附带的预构建 tarball。这条命令**永远指向最新的 Release**，不用改版本号：
+也可以把仓库拉下来，用本地路径安装（不依赖任何已发布的 Release 资产）：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/latest/download/dsh-voice-global.tgz
+git clone https://github.com/yonho01-collab/dsh-voice-global.git
+cd dsh-voice-global
+dsh plugin --profile desktop add "$PWD"
 ```
 
-要固定到某个版本、或者回滚，换成带版本号的形式（`<tag>` 填 Release 页上的标签，如 `v0.9.0`）：
+> 目前**没有可用的发布包**：GitHub 上的 Release 资产停在旧版本，装它会拿到几版之前的代码。
 
-```sh
-dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/download/<tag>/dsh-voice-global-<版本号>.tgz
-```
+发布之后换成指向 Release 安装包的固定命令（永远指向最新版，不用改版本号）：
+>
+> ```sh
+> dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/latest/download/dsh-voice-global.tgz
+> ```
+>
+> 要固定版本或回滚，换成带 tag 的形式：`.../releases/download/<tag>/dsh-voice-global-<版本号>.tgz`。
 
-> 上面 `github:` 那条装的是 `main` 的最新提交，不是发版内容。只想用稳定版就用 tarball。
-> 发版、验证、回滚的完整流程见 [docs/delivery/README.md](docs/delivery/README.md)。
+**在 DSH 界面里装本地目录**
 
-**从本地目录（开发）**
 
 在 DSH 里：**插件 → 添加插件 → 本地目录**，选这个仓库的目录。
 

@@ -6,37 +6,133 @@
  * headless Chromium: client.js is loaded with the module-loader stub, the real
  * `attachDock` builds its DOM, and the script drives channel snapshots.
  *
- * Run with `npm run test:ui`. Playwright and a Chromium build are resolved from
- * the environment (same overrides as the e2e scripts); when neither is
- * available the script reports a skip instead of failing a machine without a
- * browser.
+ * Run with `npm run test:ui`.
+ *
+ * Playwright 与 Chromium 按下面的顺序解析，不依赖任何一台机器的绝对路径：
+ *   模块   —— VG_PLAYWRIGHT → 本仓库 node_modules → npx 缓存里装过的那份
+ *   浏览器 —— VG_CHROME → Playwright 自带的 executablePath() → ms-playwright 缓存
+ * 两个都拿不到时报告 skip（退出码 0，本地可以接受）；CI 里出现 skip 直接判失败。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
-const PLAYWRIGHT = process.env.VG_PLAYWRIGHT
-  || '/Users/yonhochen/.npm/_npx/31e32ef8478fbf80/node_modules/playwright'
-const CHROME = process.env.VG_CHROME
-  || '/Users/yonhochen/Library/Caches/ms-playwright/chromium-1217/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+
+/** 这个 smoke 覆盖的检查项；跳过时逐条列出来，避免「没跑」被当成「通过」。 */
+const COVERAGE = [
+  '通话窗口渲染（展开档 / 紧凑档 / 胶囊）',
+  '状态条拖动换位',
+  '麦克风与播放静音开关',
+  '收起 / 展开',
+  '卸载后的 DOM 与样式清理',
+]
+
+/**
+ * 报告跳过并退出。本地允许 skip，CI 用 `^skipped:` 把它判成失败。
+ * @param {string} reason - 为什么没跑起来。
+ * @returns {never}
+ */
+function skip(reason) {
+  console.log(`skipped: ${reason}`)
+  console.log('')
+  console.log('UI smoke 汇总')
+  console.log('  通过: 0 项')
+  console.log(`  跳过: ${COVERAGE.length} 项（未验证，不代表通过）`)
+  for (const item of COVERAGE) console.log(`    - ${item}`)
+  process.exit(0)
+}
+
+/**
+ * 找一份能 require 的 Playwright。
+ * @returns {string | null} 模块路径；找不到返回 null。
+ */
+function resolvePlaywright() {
+  const candidates = []
+  if (process.env.VG_PLAYWRIGHT) candidates.push(process.env.VG_PLAYWRIGHT)
+  for (const id of ['playwright', 'playwright-core']) {
+    try { candidates.push(require.resolve(id)) } catch { /* 本仓库没装 */ }
+  }
+  // 最后退回 npx 缓存：以前硬编码的就是这个位置，只是不写死用户名和哈希
+  const npxRoot = join(homedir(), '.npm', '_npx')
+  if (existsSync(npxRoot)) {
+    let entries = []
+    try { entries = readdirSync(npxRoot) } catch { entries = [] }
+    for (const entry of entries) {
+      const candidate = join(npxRoot, entry, 'node_modules', 'playwright')
+      if (existsSync(candidate)) candidates.push(candidate)
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      require(candidate)
+      return candidate
+    } catch { /* 换下一个 */ }
+  }
+  return null
+}
+
+/**
+ * 找一只能启动的 Chromium。
+ * @param {{ executablePath?: () => string }} chromium - Playwright 的 chromium 通道。
+ * @returns {string | null} 可执行文件路径；让 Playwright 自己决定时返回 null。
+ */
+function resolveChromium(chromium) {
+  if (process.env.VG_CHROME) return process.env.VG_CHROME
+  try {
+    const bundled = chromium.executablePath()
+    if (bundled && existsSync(bundled)) return bundled
+  } catch { /* 没装浏览器 */ }
+  const roots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
+    join(homedir(), '.cache', 'ms-playwright'),
+  ].filter(Boolean)
+  const relative = [
+    'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+    'chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+    'chrome-linux/chrome',
+    'chrome-linux64/chrome',
+  ]
+  for (const root of roots) {
+    if (!existsSync(root)) continue
+    let dirs = []
+    try { dirs = readdirSync(root).filter(name => name.startsWith('chromium-')) } catch { continue }
+    dirs.sort((a, b) => (Number(b.split('-').pop()) || 0) - (Number(a.split('-').pop()) || 0))
+    for (const dir of dirs) {
+      for (const rel of relative) {
+        const candidate = join(root, dir, rel)
+        if (existsSync(candidate)) return candidate
+      }
+    }
+  }
+  return null
+}
+
+const PLAYWRIGHT = resolvePlaywright()
+if (PLAYWRIGHT === null) {
+  skip('Playwright 未安装（npm install 或 set VG_PLAYWRIGHT）')
+}
 
 let chromium
 try {
   ({ chromium } = require(PLAYWRIGHT))
-} catch {
-  console.log('skipped: Playwright is not available (set VG_PLAYWRIGHT to run this smoke test)')
-  process.exit(0)
+} catch (error) {
+  skip(`Playwright 装上了但加载失败（${String(error?.message ?? error).split('\n')[0]}）`)
 }
+
+const CHROME = resolveChromium(chromium)
 
 let browser
 try {
-  browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--autoplay-policy=no-user-gesture-required'] })
+  const launchOptions = { headless: true, args: ['--autoplay-policy=no-user-gesture-required'] }
+  if (CHROME) launchOptions.executablePath = CHROME
+  browser = await chromium.launch(launchOptions)
 } catch (error) {
-  console.log(`skipped: Chromium is not available (${String(error?.message ?? error).split('\n')[0]})`)
-  process.exit(0)
+  skip(`Chromium 起不来（${String(error?.message ?? error).split('\n')[0]}）`)
 }
 
 let failures = 0
