@@ -1,6 +1,9 @@
 # 返工方案 · dsh-voice-global
 
-配套评审：`docs/arch/ARCH-REVIEW-0.9.0.md`（编号 M1-M3 / S1-S10 在本文被引用）
+配套评审：`docs/arch/ARCH-REVIEW-0.9.0.md`（编号 M1-M3 / S1-S11 在本文被引用）
+分批评审记录：`docs/arch/REVIEW-BATCH1.md`（T1/T2/T10）
+
+> **行号口径（重要）**：`client.js` 自 T1（`061adf9`）起是构建产物，本文所有 `client.js:行号` 一律按 `src/index.js` 读——T1 时两者字节一致，定位仍然准确。T4/T8 之后改成符号名，不再写行号。
 
 ## 1. 目标与边界
 
