@@ -188,6 +188,13 @@ export const CALL_CSS = `
 .vg-call[data-size="compact"] .vg-status { max-width: 96px; }
 .vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
+/* design parity: segment height, 40px result bars, three aligned fact columns */
+.vg-set .sp-seg button { height: 26px; min-height: 26px; padding: 0 12px; }
+.vg-set .sp-result { min-height: 40px; }
+.vg-set .sp-row { align-items: center; }
+.vg-set .sp-row .sp-key { flex: 0 0 104px; }
+.vg-set .sp-row .sp-ctl { flex: 0 0 auto; }
+.vg-set .sp-row .sp-val { flex: 1 1 auto; text-align: right; }
 /* control hit-area floor (design values, enforced after panel.css) */
 .vg-set .sp-input { height: 30px; min-height: 30px; }
 .vg-set .sp-seg button { min-height: 26px; }
