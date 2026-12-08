@@ -3017,6 +3017,37 @@ function createControls({ h, draft, set }) {
   return { row, numberInput, range, toggle, select, segment, skinSegment };
 }
 
+// src/ui/settings/status.js
+function computeStatus({ dirty = 0, saveResult = null, check = null, credentials = "unknown" } = {}) {
+  if (dirty > 0) {
+    return { text: `未保存的改动 ${dirty} 项`, state: "dirty", expandable: false, detail: [] };
+  }
+  const failures = Array.isArray(saveResult?.failures) ? saveResult.failures : [];
+  if (failures.length > 0) {
+    const total = Number(saveResult.total) || 0;
+    const applied = Math.max(0, total - failures.length);
+    return {
+      text: `已保存 ${applied}/${total}：${failures[0]}未生效`,
+      state: "partial",
+      expandable: true,
+      detail: failures
+    };
+  }
+  if (check?.state === "ok") {
+    return { text: `合成可用 · ${check.provider}`, state: "verified", expandable: false, detail: [] };
+  }
+  if (check?.state === "fail") {
+    return {
+      text: `合成失败 · ${check.provider}${check.reason ? ` · ${check.reason}` : ""}`,
+      state: "failed",
+      expandable: false,
+      detail: []
+    };
+  }
+  if (credentials === "missing") return { text: "未配置", state: "unset", expandable: false, detail: [] };
+  return { text: "已保存 · 未验证", state: "unverified", expandable: false, detail: [] };
+}
+
 // src/ui/settings/page.js
 function createSettingsPage({ h, React, cards, speechOf }) {
   return function VoiceGlobalSettings() {
@@ -3025,6 +3056,11 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const [note, setNote] = React.useState("");
     const [microphones, setMicrophones] = React.useState([]);
     const [serviceCheck, setServiceCheck] = React.useState(null);
+    const [savedDraft, setSavedDraft] = React.useState(() => loadSettings());
+    const [serviceDirty, setServiceDirty] = React.useState(0);
+    const [saveResult, setSaveResult] = React.useState(null);
+    const [saving, setSaving] = React.useState(false);
+    const serviceApi = React.useRef({});
     const [tab, setTab] = React.useState("service");
     React.useEffect(() => {
       navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
@@ -3052,14 +3088,40 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       };
     }, []);
     const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
-    const save = () => {
-      setDraft(saveSettings(draft));
-      appBus.emit(BUS.skinChanged);
-      appBus.emit(BUS.settingsChanged);
-      setNote(t("已保存", "Saved"));
-      setTimeout(() => setNote(""), 1600);
+    const prefDirty = Object.keys({ ...draft, ...savedDraft }).filter((key) => !Object.is(draft[key], savedDraft[key])).length;
+    const dirtyCount = prefDirty + serviceDirty;
+    const save = async () => {
+      if (saving) return;
+      setSaving(true);
+      setNote("");
+      let result = { ok: true, total: 0, failures: [] };
+      try {
+        const run = serviceApi.current?.save;
+        if (typeof run === "function") result = await run() ?? result;
+        const next = saveSettings(draft);
+        setDraft(next);
+        setSavedDraft(next);
+        appBus.emit(BUS.skinChanged);
+        appBus.emit(BUS.settingsChanged);
+        if (result.total > 0) {
+          setSaveResult(result);
+          if (result.ok) setServiceCheck(null);
+        }
+        setNote(t("已保存", "Saved"));
+        setTimeout(() => setNote(""), 1600);
+      } finally {
+        setSaving(false);
+      }
     };
-    const badge = serviceCheck?.state === "ok" ? { text: t(`合成可用 · ${serviceCheck.provider}`, `Synthesis works · ${serviceCheck.provider}`), bad: false } : serviceCheck?.state === "fail" ? { text: t(`合成失败 · ${serviceCheck.provider}`, `Synthesis failed · ${serviceCheck.provider}`), bad: true } : status?.available ? { text: t("已保存 · 未验证", "Saved · not verified"), bad: false } : status === null ? { text: t("检查中…", "Checking…"), bad: false } : { text: t("不可用", "Unavailable"), bad: true };
+    const statusLine = computeStatus({
+      dirty: dirtyCount,
+      saveResult,
+      check: serviceCheck,
+      credentials: status?.available && catalogCredentialMissing(status) === true ? "missing" : "unknown"
+    });
+    function catalogCredentialMissing(speechStatus) {
+      return speechStatus?.catalog?.credentialRefs === void 0 ? void 0 : false;
+    }
     const controls = createControls({ h, draft, set });
     const hostTheme = () => typeof document !== "undefined" && (document.documentElement?.dataset?.theme === "dark" || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? ""))) ? "dark" : "light";
     const [theme, setTheme] = React.useState(hostTheme);
@@ -3099,13 +3161,13 @@ function createSettingsPage({ h, React, cards, speechOf }) {
         h("h2", { className: "sp-title" }, t(VOICE_WORKSPACE_TITLE, "Voice channel")),
         h(
           "span",
-          { className: "sp-status", "data-state": badge.bad ? "failed" : "unverified", role: "status" },
-          note || badge.text
+          { className: "sp-status", "data-state": statusLine.state, role: "status" },
+          note || statusLine.text
         ),
         h(
           "div",
           { className: "sp-save" },
-          h("button", { type: "button", className: "sp-btn primary", onClick: save }, t("保存", "Save"))
+          h("button", { type: "button", className: "sp-btn primary", disabled: saving, onClick: () => void save() }, saving ? t("保存中…", "Saving…") : t("保存", "Save"))
         )
       ),
       h(
@@ -3135,7 +3197,6 @@ function createSettingsPage({ h, React, cards, speechOf }) {
               type: "button",
               className: "vg-set-btn",
               onClick: () => {
-                localStorage.removeItem(STORAGE.settings);
                 setDraft({ ...DEFAULT_SETTINGS });
                 setNote(t("已恢复默认，点保存生效", "Defaults restored — save to apply"));
               }
@@ -3226,6 +3287,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     const [busy, setBusy] = React.useState(false);
     const [check, setCheck] = React.useState(null);
     const [checking, setChecking] = React.useState(false);
+    const [dirtyCount, setDirtyCount] = React.useState(0);
     const formRef = React.useRef(null);
     const load = React.useCallback(async () => {
       setFailure("");
@@ -3292,36 +3354,57 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     }, [load]);
     const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken);
     const save = async () => {
-      if (busy) return;
+      if (busy) return { ok: true, total: 0, failures: [] };
       setNote("");
+      setFailure("");
       setBusy(true);
+      const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider };
+      const failures = [];
+      let total = 0;
       try {
         const remote = ctx.remote;
         const refs = catalog?.credentialRefs;
-        if (saved && remote?.credentials && refs) {
-          const entries = [];
-          if (draft.apiKey) entries.push([refs.apiKey, draft.apiKey]);
-          if (draft.appId) entries.push([refs.appId, draft.appId]);
-          if (draft.accessToken) entries.push([refs.accessToken, draft.accessToken]);
+        const entries = [];
+        if (draft.apiKey) entries.push([refs?.apiKey, draft.apiKey]);
+        if (draft.appId) entries.push([refs?.appId, draft.appId]);
+        if (draft.accessToken) entries.push([refs?.accessToken, draft.accessToken]);
+        total += entries.length;
+        if (entries.length > 0 && remote?.credentials && refs) {
           for (const [ref, value] of entries) {
-            await remote.credentials.set(ref, value);
+            if (!ref) continue;
+            try {
+              await remote.credentials.set(ref, value);
+            } catch {
+              failures.push(t("凭据", "credentials"));
+            }
           }
         }
         const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? "") || providers.ttsProvider !== (formState?.value?.ttsProvider ?? "");
+        if (changed) total += 1;
         if (changed && formRef.current?.update) {
           const accepted = await formRef.current.update({
             ...formState?.value ?? {},
             asrProvider: providers.asrProvider,
             ttsProvider: providers.ttsProvider
           });
-          if (!accepted) throw new Error(t("语音服务拒绝了这组设置", "The speech service refused these settings"));
+          if (!accepted) failures.push(t("厂商", "provider"));
+        } else if (changed) {
+          failures.push(t("厂商", "provider"));
         }
         setDraft({ apiKey: "", appId: "", accessToken: "" });
-        setNote(t("已应用", "Applied"));
-        await load();
-        setTimeout(() => setNote(""), 1600);
+        if (failures.length === 0) {
+          setNote(t("已应用", "Applied"));
+          setTimeout(() => setNote(""), 1600);
+          await load();
+        }
+        const result = { ok: failures.length === 0, total, failures };
+        props.onSaved?.(result);
+        return result;
       } catch (error) {
         setFailure(String(error?.message ?? error));
+        const result = { ok: false, total: Math.max(1, total), failures: [t("厂商", "provider")] };
+        props.onSaved?.(result);
+        return result;
       } finally {
         setBusy(false);
       }
@@ -3363,6 +3446,16 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       autoComplete: "off",
       placeholder: nowConfigured ? t("已配置（留空保留）", "Configured (leave empty to keep)") : t("未填写", "Not configured"),
       onChange: (event) => setDraft({ ...draft, [key]: event.target.value })
+    });
+    React.useEffect(() => {
+      const providerChanges = formState?.value ? (providers.asrProvider !== formState.value.asrProvider ? 1 : 0) + (providers.ttsProvider !== formState.value.ttsProvider ? 1 : 0) : 0;
+      const credentialChanges = [draft.apiKey, draft.appId, draft.accessToken].filter(Boolean).length;
+      const count = providerChanges + credentialChanges;
+      setDirtyCount(count);
+      props.onDirtyChange?.(count);
+    });
+    React.useEffect(() => {
+      if (props.api) props.api.save = save;
     });
     const apiKeyConfigured = credentials?.apiKey?.configured === true;
     const providerLabel = providers.ttsProvider === "doubao" ? t("豆包", "Doubao") : "DeepSeek";
@@ -3527,12 +3620,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             { className: "sp-link", href: "https://console.volcengine.com/speech/service/8", target: "_blank", rel: "noreferrer" },
             t("去豆包控制台开通 →", "Open Doubao console →")
           ),
-          note ? h("span", { className: "sp-val" }, note) : null,
-          h(
-            "button",
-            { type: "button", className: "sp-btn", disabled: busy, onClick: () => void save() },
-            busy ? t("保存中…", "Saving…") : t("应用", "Apply")
-          )
+          note ? h("span", { className: "sp-val" }, note) : null
         )
       )
     );

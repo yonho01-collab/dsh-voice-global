@@ -32,6 +32,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
         /** In-memory self-check result: null | {state:'ok'|'fail', provider, reason}. */
         const [check, setCheck] = React.useState(null)
         const [checking, setChecking] = React.useState(false)
+        const [dirtyCount, setDirtyCount] = React.useState(0)
         const formRef = React.useRef(null)
 
         const load = React.useCallback(async () => {
@@ -99,37 +100,54 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
 
         const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken)
         const save = async () => {
-          if (busy) return
+          if (busy) return { ok: true, total: 0, failures: [] }
           setNote('')
+          setFailure('')
           setBusy(true)
+          const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider }
+          const failures = []
+          let total = 0
           try {
             const remote = ctx.remote
             const refs = catalog?.credentialRefs
-            if (saved && remote?.credentials && refs) {
-              const entries = []
-              if (draft.apiKey) entries.push([refs.apiKey, draft.apiKey])
-              if (draft.appId) entries.push([refs.appId, draft.appId])
-              if (draft.accessToken) entries.push([refs.accessToken, draft.accessToken])
+            const entries = []
+            if (draft.apiKey) entries.push([refs?.apiKey, draft.apiKey])
+            if (draft.appId) entries.push([refs?.appId, draft.appId])
+            if (draft.accessToken) entries.push([refs?.accessToken, draft.accessToken])
+            total += entries.length
+            if (entries.length > 0 && remote?.credentials && refs) {
               for (const [ref, value] of entries) {
-                await remote.credentials.set(ref, value)
+                if (!ref) continue
+                try { await remote.credentials.set(ref, value) } catch { failures.push(t('凭据', 'credentials')) }
               }
             }
             const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? '')
               || providers.ttsProvider !== (formState?.value?.ttsProvider ?? '')
+            if (changed) total += 1
             if (changed && formRef.current?.update) {
               const accepted = await formRef.current.update({
                 ...(formState?.value ?? {}),
                 asrProvider: providers.asrProvider,
                 ttsProvider: providers.ttsProvider,
               })
-              if (!accepted) throw new Error(t('语音服务拒绝了这组设置', 'The speech service refused these settings'))
+              if (!accepted) failures.push(t('厂商', 'provider'))
+            } else if (changed) {
+              failures.push(t('厂商', 'provider'))
             }
             setDraft({ apiKey: '', appId: '', accessToken: '' })
-            setNote(t('已应用', 'Applied'))
-            await load()
-            setTimeout(() => setNote(''), 1600)
+            if (failures.length === 0) {
+              setNote(t('已应用', 'Applied'))
+              setTimeout(() => setNote(''), 1600)
+              await load()
+            }
+            const result = { ok: failures.length === 0, total, failures }
+            props.onSaved?.(result)
+            return result
           } catch (error) {
             setFailure(String(error?.message ?? error))
+            const result = { ok: false, total: Math.max(1, total), failures: [t('厂商', 'provider')] }
+            props.onSaved?.(result)
+            return result
           } finally {
             setBusy(false)
           }
@@ -180,6 +198,20 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             ? t('已配置（留空保留）', 'Configured (leave empty to keep)')
             : t('未填写', 'Not configured'),
           onChange: event => setDraft({ ...draft, [key]: event.target.value }),
+        })
+
+        React.useEffect(() => {
+          const providerChanges = formState?.value
+            ? (providers.asrProvider !== formState.value.asrProvider ? 1 : 0)
+              + (providers.ttsProvider !== formState.value.ttsProvider ? 1 : 0)
+            : 0
+          const credentialChanges = [draft.apiKey, draft.appId, draft.accessToken].filter(Boolean).length
+          const count = providerChanges + credentialChanges
+          setDirtyCount(count)
+          props.onDirtyChange?.(count)
+        })
+        React.useEffect(() => {
+          if (props.api) props.api.save = save
         })
 
         const apiKeyConfigured = credentials?.apiKey?.configured === true
@@ -263,9 +295,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             h('div', { className: 'sp-foot' },
               h('a', { className: 'sp-link', href: 'https://console.volcengine.com/speech/service/8', target: '_blank', rel: 'noreferrer' },
                 t('去豆包控制台开通 →', 'Open Doubao console →')),
-              note ? h('span', { className: 'sp-val' }, note) : null,
-              h('button', { type: 'button', className: 'sp-btn', disabled: busy, onClick: () => void save() },
-                busy ? t('保存中…', 'Saving…') : t('应用', 'Apply'))),
+              note ? h('span', { className: 'sp-val' }, note) : null),
           ),
         )
       }

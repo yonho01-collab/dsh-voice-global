@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../../shared/setti
 import { t } from '../../shared/i18n.js'
 import { unwrap } from '../../shared/remote.js'
 import { createControls } from './controls.js'
+import { computeStatus } from './status.js'
 
     /**
      * Settings page for the call preferences this plugin owns.
@@ -21,6 +22,12 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [microphones, setMicrophones] = React.useState([])
         /** Latest in-memory self-check result from the speech card. */
         const [serviceCheck, setServiceCheck] = React.useState(null)
+        const [savedDraft, setSavedDraft] = React.useState(() => loadSettings())
+        const [serviceDirty, setServiceDirty] = React.useState(0)
+        const [saveResult, setSaveResult] = React.useState(null)
+        const [saving, setSaving] = React.useState(false)
+        /** The speech card registers its save action here. */
+        const serviceApi = React.useRef({})
         /** 610 panel group tab: service / general / advanced. */
         const [tab, setTab] = React.useState('service')
 
@@ -50,26 +57,57 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
 
         /** Write one setting into the local draft. */
         const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
-        const save = () => {
-          setDraft(saveSettings(draft))
-          bus.emit(BUS.skinChanged)
-          // The composer phone button reads its own switch; tell it to repaint.
-          bus.emit(BUS.settingsChanged)
-          setNote(t('已保存', 'Saved'))
-          setTimeout(() => setNote(''), 1600)
+        /** Fields the local draft changed since the last save (one per key). */
+        const prefDirty = Object.keys({ ...draft, ...savedDraft })
+          .filter(key => !Object.is(draft[key], savedDraft[key])).length
+        const dirtyCount = prefDirty + serviceDirty
+
+        /**
+         * The page's only submit: the speech card first (credentials and
+         * providers), then the local preferences. One action, one storage path.
+         */
+        const save = async () => {
+          if (saving) return
+          setSaving(true)
+          setNote('')
+          let result = { ok: true, total: 0, failures: [] }
+          try {
+            const run = serviceApi.current?.save
+            if (typeof run === 'function') result = (await run()) ?? result
+            const next = saveSettings(draft)
+            setDraft(next)
+            setSavedDraft(next)
+            bus.emit(BUS.skinChanged)
+            // The composer phone button reads its own switch; tell it to repaint.
+            bus.emit(BUS.settingsChanged)
+            if (result.total > 0) {
+              setSaveResult(result)
+              // A fully successful save invalidates the old self-check result.
+              if (result.ok) setServiceCheck(null)
+            }
+            setNote(t('已保存', 'Saved'))
+            setTimeout(() => setNote(''), 1600)
+          } finally {
+            setSaving(false)
+          }
         }
 
-        // D19 single status: (② half-saved comes with R2) ③ self-check result,
-        // ④ saved-but-unverified fallback.
-        const badge = serviceCheck?.state === 'ok'
-          ? { text: t(`合成可用 · ${serviceCheck.provider}`, `Synthesis works · ${serviceCheck.provider}`), bad: false }
-          : serviceCheck?.state === 'fail'
-            ? { text: t(`合成失败 · ${serviceCheck.provider}`, `Synthesis failed · ${serviceCheck.provider}`), bad: true }
-            : status?.available
-              ? { text: t('已保存 · 未验证', 'Saved · not verified'), bad: false }
-              : status === null
-                ? { text: t('检查中…', 'Checking…'), bad: false }
-                : { text: t('不可用', 'Unavailable'), bad: true }
+        // D19 single status function: dirty → partial → self-check → fallback.
+        const statusLine = computeStatus({
+          dirty: dirtyCount,
+          saveResult,
+          check: serviceCheck,
+          credentials: status?.available && catalogCredentialMissing(status) === true ? 'missing' : 'unknown',
+        })
+
+        /**
+         * Whether the speech card knows that no credential is configured.
+         * @param {object} speechStatus - catalog status state.
+         * @returns {boolean} true only when explicitly unconfigured.
+         */
+        function catalogCredentialMissing(speechStatus) {
+          return speechStatus?.catalog?.credentialRefs === undefined ? undefined : false
+        }
 
         const controls = createControls({ h, draft, set })
 
@@ -109,10 +147,10 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         },
           h('header', { className: 'sp-head' },
             h('h2', { className: 'sp-title' }, t(VOICE_WORKSPACE_TITLE, 'Voice channel')),
-            h('span', { className: 'sp-status', 'data-state': badge.bad ? 'failed' : 'unverified', role: 'status' },
-              note || badge.text),
+            h('span', { className: 'sp-status', 'data-state': statusLine.state, role: 'status' },
+              note || statusLine.text),
             h('div', { className: 'sp-save' },
-              h('button', { type: 'button', className: 'sp-btn primary', onClick: save }, t('保存', 'Save')),
+              h('button', { type: 'button', className: 'sp-btn primary', disabled: saving, onClick: () => void save() }, saving ? t('保存中…', 'Saving…') : t('保存', 'Save')),
             ),
           ),
           h('nav', { className: 'sp-tabs', role: 'tablist', 'aria-label': t('设置分组', 'Settings groups') },
@@ -134,7 +172,7 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
                     type: 'button',
                     className: 'vg-set-btn',
                     onClick: () => {
-                      localStorage.removeItem(STORAGE.settings)
+                      // Draft only: the pending count shows it, the save applies it.
                       setDraft({ ...DEFAULT_SETTINGS })
                       setNote(t('已恢复默认，点保存生效', 'Defaults restored — save to apply'))
                     },
