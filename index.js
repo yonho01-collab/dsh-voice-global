@@ -6,20 +6,24 @@
  * 1. One durable home for the conversations: a `语音频道` folder registered as a
  *    Workspace. The Client discovers that Workspace by title and creates one
  *    timestamped Session per call inside it.
- * 2. A guard so the bundle never takes the Host down. The speech stack is
- *    composed through this package's patch; if one of those rows cannot resolve
- *    on a machine (for example a profile that lost the link pnpm installs for
- *    file: dependencies), the loader would fail the bundle and every other
- *    plugin mounted after it. The guard asks the loader for an entry without a
- *    name once: a healthy profile answers "unknown service"; a missing package
- *    surfaces npm's MODULE_NOT_FOUND. The run then resolves the speech rows from
- *    this package's own `node_modules` and steps aside if that cannot work.
+ * 2. A guard so an incomplete speech stack is reported instead of half-enabling
+ *    the feature. The speech rows are inserted by this package's patch, and the
+ *    Host loader resolves those names from the *profile* scope (the nearest
+ *    package.json above the loader config) — not from this package's own
+ *    `node_modules`. Resolving them from here would prove nothing about the
+ *    loader, so the guard runs the same scope-relative resolution and steps
+ *    aside when a row cannot be found: no Workspace is registered, and the
+ *    console names the package to reinstall.
+ *
+ *    When the resolution scope cannot be determined (a different Host embedding
+ *    without a loader baseUrl) the guard stays off rather than guess: an
+ *    unverifiable profile keeps the feature instead of losing it.
  */
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Workspace title the Client looks for. */
@@ -53,77 +57,96 @@ function candidateDirectories() {
 }
 
 /**
- * Directory packages load from: the installed copy when the profile linked
- * this package, otherwise the repository checkout.
- * @returns {string} absolute package directory.
+ * Nearest ancestor directory of `start` that owns a package.json.
+ * @param {string} start - absolute directory to search from.
+ * @returns {string | null} the package scope, or null at the filesystem root.
  */
-function packageDirectory() {
-  try {
-    return dirname(fileURLToPath(import.meta.url))
-  } catch {
-    return process.cwd()
+function findPackageScope(start) {
+  let dir = start
+  for (;;) {
+    if (existsSync(join(dir, 'package.json'))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) return null
+    dir = parent
   }
 }
 
 /**
- * Ask the loader whether one of the speech rows resolves, by probing for a
- * name no bundle uses.
+ * The loader's config base URL: where the Host anchors module resolution for
+ * the patch rows this package inserts.
  *
- * A healthy loader throws the "unknown" error. A row whose package is missing
- * makes the probe throw npm's MODULE_NOT_FOUND instead, because the probe still
- * walks the entry table. Errors carrying neither signal are treated as healthy
- * so an unexpected loader shape never disables the feature.
- * @param {any} registry - Host loader (Cordis registry).
- * @returns {string | null} the missing package name, or null when the rows are fine.
+ * `ctx.baseUrl` is inherited from the loader's context; the other two are the
+ * same value read through the loader service and the owning entry, for Hosts
+ * that keep it only there.
+ * @param {any} ctx - Host plugin context.
+ * @returns {string} the base URL, or an empty string when this Host has none.
  */
-function missingSpeechPackage(registry) {
-  if (!registry || typeof registry.get !== 'function') return null
+function loaderBaseUrl(ctx) {
+  const candidates = [
+    ctx?.baseUrl,
+    ctx?.loader?.config?.baseUrl,
+    ctx?.fiber?.entry?.parent?.tree?.ctx?.baseUrl,
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate !== '') return candidate
+  }
+  return ''
+}
+
+/**
+ * Directory the loader resolves bare specifiers from.
+ *
+ * The base URL is usually the config file, but a directory URL is accepted too;
+ * both normalise to the directory that holds the config.
+ * @param {string} baseUrl - loader config base URL.
+ * @returns {string | null} the package scope, or null when it cannot be known.
+ */
+function resolutionScope(baseUrl) {
+  if (!baseUrl.startsWith('file:')) return null
+  let path
   try {
-    registry.get('dsh-voice-global/speech-probe')
+    path = fileURLToPath(baseUrl)
+  } catch {
     return null
-  } catch (error) {
-    if (error?.code !== 'MODULE_NOT_FOUND') return null
-    const message = String(error?.message ?? '')
-    for (const row of SPEECH_ROWS) {
-      if (message.includes(row.name)) return row.name
-    }
-    return message.slice(0, 200)
   }
+  try {
+    if (statSync(path).isDirectory()) return findPackageScope(path)
+  } catch {
+    // The config file need not exist yet; fall through to its directory.
+  }
+  const start = path.endsWith(sep) || path.endsWith('/') ? path : dirname(path)
+  return findPackageScope(start)
 }
 
 /**
- * Resolve the speech rows from this package instead of the profile.
+ * Check the speech rows against the scope the loader itself resolves from.
  *
- * The probe above proves at least one row cannot be found the way the loader
- * looks for it. Every profile links a package's declared dependencies, so this
- * works whenever the speech rows live in this package's dependency tree. When
- * it cannot find all three, the bundle steps aside instead of retrying the
- * composition that was about to fail.
- * @param {string[]} names - package names the speech rows load.
- * @returns {boolean} whether the rows can be resolved from here.
+ * A missing row is proof the composition will fail for it, and this bundle must
+ * step aside instead of registering half a feature. Any other resolution error
+ * is not proof and leaves the feature alone.
+ * @param {any} ctx - Host plugin context.
+ * @returns {string | null} the first unresolvable row name, or null.
  */
-function speechResolvableHere(names) {
-  const root = packageDirectory()
-  let requireFromPackage
+function missingSpeechPackage(ctx) {
+  const scope = resolutionScope(loaderBaseUrl(ctx))
+  if (scope === null) return null
+  let resolveFromScope
   try {
-    requireFromPackage = createRequire(join(root, 'index.js'))
+    resolveFromScope = createRequire(join(scope, 'package.json'))
   } catch {
-    return false
+    return null
   }
-  for (const name of names) {
+  for (const row of SPEECH_ROWS) {
     try {
-      requireFromPackage.resolve(name)
-      continue
-    } catch {
-      // Fall through to the checkout's own node_modules.
-    }
-    try {
-      requireFromPackage.resolve(name, { paths: [join(root, 'node_modules')] })
-    } catch {
-      return false
+      resolveFromScope.resolve(row.name)
+    } catch (error) {
+      if (error?.code === 'MODULE_NOT_FOUND' || error?.code === 'ERR_MODULE_NOT_FOUND') return row.name
+      // A permission or exports-map failure says nothing about whether the
+      // loader can load the row; do not disable the plugin on a guess.
+      console.warn('[voice-global] speech row %s could not be checked: %s', row.name, error?.message ?? error)
     }
   }
-  return true
+  return null
 }
 
 /**
@@ -182,20 +205,14 @@ function ensureFolder() {
  */
 export function apply(ctx) {
   try {
-    const missing = missingSpeechPackage(ctx.registry)
+    const missing = missingSpeechPackage(ctx)
     if (missing !== null) {
-      if (speechResolvableHere(SPEECH_ROWS.map(row => row.name))) {
-        // Everything the speech rows need is installed under this package, so
-        // a missing name above only pointed at the loader's search path.
-        console.warn('[voice-global] speech rows resolved through the package directory; loading continues')
-      } else {
-        console.error(
-          '[voice-global] speech stack is incomplete (%s). Reinstall the plugin so its dependencies are installed, '
-          + 'then restart the app. The plugin steps aside so the rest of Harness still loads.',
-          missing,
-        )
-        return
-      }
+      console.error(
+        '[voice-global] speech stack is incomplete (%s). Reinstall the plugin so its dependencies are installed, '
+        + 'then restart the app. The plugin steps aside so the rest of Harness still loads.',
+        missing,
+      )
+      return
     }
   } catch (error) {
     // The guard must never be the reason a Host fails to start.
