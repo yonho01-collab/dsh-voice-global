@@ -723,6 +723,10 @@ function clockText(total) {
 var PANEL = `/* 设置页面板 · 结构层
    一份标记，三套气质：差异全部落在 tokens.css 的变量和文末的方向覆盖里。 */
 
+/* 组件自带盒模型，脱离设计板也能像素一致（插件里只在面板内部生效，不外泄） */
+.sp, .sp *, .sp *::before, .sp *::after,
+.err, .err *, .err *::before, .err *::after { box-sizing: border-box; }
+
 .sp {
   box-sizing: border-box;
   width: 610px;   /* = DSH 设置弹窗里插件槽位实测宽 */
@@ -3689,7 +3693,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             credential("apiKey", "apiKey", apiKeyConfigured),
             h(
               "details",
-              { className: "sp-more", open: !apiKeyConfigured },
+              { className: "sp-more" },
               h("summary", null, t("旧版控制台凭据（App ID + Access Token）", "Legacy console credentials")),
               h(
                 "div",

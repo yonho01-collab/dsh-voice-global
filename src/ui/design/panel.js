@@ -1,6 +1,10 @@
-/** Ported verbatim from the 0.10.0 design handoff (panel.css); values are the contract. */
+/** Ported verbatim from the 0.10.0 design handoff (panel.css). */
 export const PANEL = `/* 设置页面板 · 结构层
    一份标记，三套气质：差异全部落在 tokens.css 的变量和文末的方向覆盖里。 */
+
+/* 组件自带盒模型，脱离设计板也能像素一致（插件里只在面板内部生效，不外泄） */
+.sp, .sp *, .sp *::before, .sp *::after,
+.err, .err *, .err *::before, .err *::after { box-sizing: border-box; }
 
 .sp {
   box-sizing: border-box;

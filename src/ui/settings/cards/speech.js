@@ -278,7 +278,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
               h('span', { className: 'sp-key' }, t('豆包 API Key', 'Doubao API key')),
               h('div', { className: 'sp-ctl', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
                 credential('apiKey', 'apiKey', apiKeyConfigured),
-                h('details', { className: 'sp-more', open: !apiKeyConfigured },
+                h('details', { className: 'sp-more' },
                   h('summary', null, t('旧版控制台凭据（App ID + Access Token）', 'Legacy console credentials')),
                   h('div', { className: 'sp-more-body' },
                     credential('appId', 'appId', credentials?.appId?.configured === true),

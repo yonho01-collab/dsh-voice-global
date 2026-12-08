@@ -1,4 +1,4 @@
-/** Ported verbatim from the 0.10.0 design handoff (tokens.css); values are the contract. */
+/** Ported verbatim from the 0.10.0 design handoff (tokens.css). */
 export const TOKENS = `/* dsh-voice-global 0.10.0 · 设置页设计变量
    一套结构变量 + 三个方向的配色（A 克制专业 / B 温暖亲和 / C 极简高对比），
    深浅两套主题。页面用 <html data-dir="a" data-theme="light"> 选。
