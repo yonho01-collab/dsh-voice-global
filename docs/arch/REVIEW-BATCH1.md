@@ -70,3 +70,36 @@
 ## 五、`docs/arch` 的行号口径（我改，已在本文件同一提交里说明）
 
 `client.js` 自 `061adf9` 起是**产物**。文档里所有 `client.js:行号` 一律按 `src/index.js` 读（两者在 T1 时字节一致，按 `src/` 读的定位仍然准确）。T4/T8 之后的引用改用符号名，不再写行号。
+
+---
+
+## 六、复审（第二轮）：**可合并**
+
+- 复审对象：分支 `rework/batch1-fixups` 顶端 `4ffa8ee`（含 `dbdd946` merge、`f72e4b1` B1、`4ffa8ee` N1-N5）
+- 复审方式：干净 clone 全量重跑
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm ci` / `npm run check` / `npm run build` | 通过，产物 186919 字节 |
+| `git diff --exit-code -- client.js` | 退出码 0（产物与源码同步） |
+| `git status --porcelain` | 空 |
+| `npm test` | 通过，171 条 ok / 0 FAIL |
+| `test/` 相对 main | 未改 ✔ |
+| `cordis.patch.yml`、`package.json` 的 `dsh` 块 | 未动 ✔ |
+| B1 悬空引用 | `VOICE-CALL-MUTE` / `voice-call-mute` 全仓库（除本评审记录）已无引用 ✔ |
+| B2 `catalog` 行 | README:116 已是 3 项；DETAIL 阶段表 3 行，无 `catalog` ✔ |
+| N1 构建守卫 | 从唯一 `factory(requireN)` 签名取别名；守卫扫 `metafile.inputs` 全部源码；断言只有 1 个 `factory(require)`、无 `requireN` 残留 ✔ |
+| N2 `.gitattributes` | 独立实验确认 `-diff` 不改变 `git diff --exit-code` 语义：改一字节 exit 1，恢复 exit 0；`git diff --stat` 仍以 `Bin` 形式显示 ✔ |
+| N3 `engines` | `>=22` ✔ |
+| N4 第三方声明 | 补「反向逐字节精确、正向未校验」✔ |
+| N5 `check` | 已含 `node --check client.js` ✔ |
+
+**结论：可合并。** 无必须改项。
+
+### 关于 B2 的事实更正
+
+`31c8f28`（23:10:45 落地 B2）早于我提交评审的时间（830f8fd，23:13:06），但我是先读树、后写评审，读的是 `a8f5ead`（23:10:09）。**责任在我**：评审没有锁 commit，对「分支」而不是「某个提交」做了结论。以后评审结论必须写明所依据的确切提交号，并在提交评审前 `git fetch` 一次。B2 本身是真问题（在 `a8f5ead` 上确实存在），只是在写评审时已被修掉。
+
+### 唯一残留（可以不管）
+
+`scripts/build.mjs` 里拿到别名后仍做一次无作用域限制的全局替换（`new RegExp(alias, 'g')`）。因为守卫已保证所有被打包源码不含 `requireN`、且断言只有 1 个 `factory(require)`、esbuild 版本已固定，残留风险可忽略。真要收紧，只需把替换限定在签名那一处。
