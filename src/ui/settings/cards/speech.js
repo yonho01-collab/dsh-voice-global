@@ -293,11 +293,8 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                   h('summary', null, t('App ID + Access Token', 'App ID + Access Token')),
                   h('div', { className: 'sp-more-body' },
                     credential('appId', 'appId', credentials?.appId?.configured === true),
-                    credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true),
-                    h('p', { className: 'sp-hint' },
-                      t('API Key 优先；旧版凭据同样有效，保存在宿主凭据库，不会回显。',
-                        'The API key takes priority; legacy credentials also work and are never echoed.')))))),
-
+                    credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true)))),
+            ),
             h('div', { className: 'sp-row' },
               h('span', { className: 'sp-key' }, t('没有 Key？', 'No key?')),
               h('div', { className: 'sp-ctl' },
