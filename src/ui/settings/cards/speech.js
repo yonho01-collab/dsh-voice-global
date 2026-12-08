@@ -3,6 +3,7 @@
  */
 import { t } from '../../../shared/i18n.js'
 import { CREDENTIAL_REFS } from '../../../shared/constants.js'
+import { RECOGNITION_SELF_CHECK_HINT, runSynthesisCheck } from '../../../speech/selfcheck.js'
 import { unwrap } from '../../../shared/remote.js'
 
 export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
@@ -17,7 +18,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
      * @param {any} ctx - client plugin context.
      * @returns {Function} React component.
      */
-  return function VoiceServiceSettings() {
+  return function VoiceServiceSettings(props = {}) {
         const [catalog, setCatalog] = React.useState(null)
         const [credentials, setCredentials] = React.useState(null)
         /** DeepSeek ref is not in catalog(); undefined means "cannot tell". */
@@ -28,6 +29,9 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
         const [failure, setFailure] = React.useState('')
         const [note, setNote] = React.useState('')
         const [busy, setBusy] = React.useState(false)
+        /** In-memory self-check result: null | {state:'ok'|'fail', provider, reason}. */
+        const [check, setCheck] = React.useState(null)
+        const [checking, setChecking] = React.useState(false)
         const formRef = React.useRef(null)
 
         const load = React.useCallback(async () => {
@@ -131,6 +135,28 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           }
         }
 
+        /**
+         * Synthesize one short sentence for real. Never touches the call
+         * channel (C12); the result stays in memory only.
+         */
+        const runCheck = async () => {
+          if (checking || busy) return
+          const speech = speechOf() ?? remoteService(ctx, 'voiceSpeech')
+          const label = providers.ttsProvider === 'doubao' ? t('豆包', 'Doubao') : 'DeepSeek'
+          setChecking(true)
+          setCheck(null)
+          try {
+            const result = await runSynthesisCheck({ speech })
+            const next = result.ok
+              ? { state: 'ok', provider: label }
+              : { state: 'fail', provider: label, reason: result.reason || t('未知原因', 'unknown reason') }
+            setCheck(next)
+            props.onCheck?.(next)
+          } finally {
+            setChecking(false)
+          }
+        }
+
         const provider = (key, label) => h('div', { className: 'vg-set-seg', role: 'group', 'aria-label': label },
           h('button', {
             type: 'button',
@@ -161,17 +187,37 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           h('div', { className: 'vg-set-card-head' },
             t('语音服务', 'Speech service'),
             h('span', { className: 'sub' }, catalog
-              ? t('豆包 · 已连接', 'Doubao · connected')
+              ? t('豆包 · 已保存 · 未验证', 'Doubao · saved · not verified')
               : failure ? t('不可用', 'Unavailable') : t('检查中…', 'Checking…')),
           ),
           h('div', { className: 'vg-set-row' },
             h('span', { className: 'vg-set-key' }, t('识别', 'Recognition'), h('small', null, t('你在说什么', 'What you say'))),
             h('div', { className: 'vg-set-ctl' }, provider('asrProvider', t('识别', 'Recognition'))),
-            h('span', { className: 'vg-set-val' }, ready ? t('可用', 'Ready') : failure ? t('不可用', 'Down') : '—'),
+            h('span', { className: 'vg-set-val' }, failure ? t('不可用', 'Down') : RECOGNITION_SELF_CHECK_HINT),
           ),
           h('div', { className: 'vg-set-row' },
             h('span', { className: 'vg-set-key' }, t('合成', 'Synthesis'), h('small', null, t('它用什么声音', 'How it sounds'))),
             h('div', { className: 'vg-set-ctl' }, provider('ttsProvider', t('合成', 'Synthesis'))),
+          ),
+          h('div', { className: 'vg-set-row', style: { alignItems: 'flex-start' } },
+            h('span', { className: 'vg-set-key' }, t('自检', 'Self-check'), h('small', null, t('真的合成一句', 'A real synthesis request'))),
+            h('div', { className: 'vg-set-ctl', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
+              h('button', {
+                type: 'button',
+                className: 'vg-set-btn',
+                disabled: checking || busy,
+                onClick: () => void runCheck(),
+              }, checking ? t('测试中…', 'Testing…') : t('试一句', 'Try it')),
+              h('div', { className: 'vg-set-check', 'data-state': check?.state ?? 'idle' },
+                checking
+                  ? t('正在合成一句「测试」…', 'Synthesizing one short sentence…')
+                  : check === null
+                    ? t('还没验证：点「试一句」会真合成一小段音频，结果只留这次打开里。',
+                      'Not verified yet: “Try it” synthesizes one short sentence; the result is not saved.')
+                    : check.state === 'ok'
+                      ? t(`合成可用 · ${check.provider}`, `Synthesis works · ${check.provider}`)
+                      : t(`合成失败 · ${check.provider} · ${check.reason}`, `Synthesis failed · ${check.provider} · ${check.reason}`)),
+            ),
           ),
           failure ? h('div', { className: 'vg-set-error' }, failure) : null,
           h('details', { className: 'vg-set-details', open: !(credentials?.apiKey?.configured ?? false) },

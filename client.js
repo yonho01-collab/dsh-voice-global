@@ -2239,6 +2239,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const [status, setStatus] = React.useState(null);
     const [note, setNote] = React.useState("");
     const [microphones, setMicrophones] = React.useState([]);
+    const [serviceCheck, setServiceCheck] = React.useState(null);
     React.useEffect(() => {
       navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
         setMicrophones(devices.filter((device) => device.kind === "audioinput" && device.deviceId));
@@ -2272,7 +2273,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       setNote(t("已保存", "Saved"));
       setTimeout(() => setNote(""), 1600);
     };
-    const badge = status?.available ? { text: t("可用", "Ready"), bad: false } : status === null ? { text: t("检查中…", "Checking…"), bad: false } : { text: t("不可用", "Unavailable"), bad: true };
+    const badge = serviceCheck?.state === "ok" ? { text: t(`合成可用 · ${serviceCheck.provider}`, `Synthesis works · ${serviceCheck.provider}`), bad: false } : serviceCheck?.state === "fail" ? { text: t(`合成失败 · ${serviceCheck.provider}`, `Synthesis failed · ${serviceCheck.provider}`), bad: true } : status?.available ? { text: t("已保存 · 未验证", "Saved · not verified"), bad: false } : status === null ? { text: t("检查中…", "Checking…"), bad: false } : { text: t("不可用", "Unavailable"), bad: true };
     const controls = createControls({ h, draft, set });
     return h(
       "div",
@@ -2288,7 +2289,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           badge.text
         )
       ),
-      h(cards.speech, { key: "service" }),
+      h(cards.speech, { key: "service", onCheck: setServiceCheck }),
       h(cards.params, { key: "params", controls, draft, set }),
       h(cards.vad, { key: "vad", controls, draft, set }),
       h(cards.device, { key: "device", controls, draft, set, status, microphones }),
@@ -2312,9 +2313,74 @@ function createSettingsPage({ h, React, cards, speechOf }) {
   };
 }
 
+// src/speech/selfcheck.js
+var SELF_CHECK_TIMEOUT_MS = 15e3;
+async function runSynthesisCheck({ speech, text = "测试", timeoutMs = SELF_CHECK_TIMEOUT_MS } = {}) {
+  if (!speech || typeof speech.synthesize !== "function") {
+    return { ok: false, reason: "语音服务还没挂载", code: "not-mounted" };
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      controller.abort();
+    } catch {
+    }
+  }, timeoutMs);
+  const consume2 = async () => {
+    const response = await speech.synthesize({ text }, controller.signal);
+    let stream = response;
+    if (response && typeof response === "object" && "ok" in response) {
+      if (!response.ok) {
+        const failure = response.error ?? {};
+        const error = new Error(String(failure.code ?? "speech failure"));
+        error.code = failure.code;
+        error.details = failure.details ?? failure.data ?? {};
+        throw error;
+      }
+      stream = response.value;
+    }
+    for await (const chunk of stream) {
+      if (typeof chunk?.audio === "string" && chunk.audio !== "") return true;
+      if (timedOut) break;
+    }
+    return false;
+  };
+  let timeoutTimer = null;
+  try {
+    const timeout = new Promise((_resolve, reject) => {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        try {
+          controller.abort();
+        } catch {
+        }
+        reject(Object.assign(new Error("timeout"), { code: "timeout" }));
+      }, timeoutMs);
+    });
+    const gotAudio = await Promise.race([consume2(), timeout]);
+    if (!gotAudio) return { ok: false, reason: "语音服务没有返回音频", code: "no-audio" };
+    return { ok: true };
+  } catch (error) {
+    if (timedOut || error?.code === "timeout") return { ok: false, reason: "请求超时", code: "timeout" };
+    const { code, details } = failureParts(error);
+    const reason = failureReason(code, details) ?? (error?.message || "合成失败");
+    return { ok: false, reason, code };
+  } finally {
+    clearTimeout(timeoutTimer);
+    clearTimeout(timer);
+    try {
+      controller.abort();
+    } catch {
+    }
+  }
+}
+var RECOGNITION_SELF_CHECK_HINT = "识别 · 0.11.0 提供 · 需要 Key 与一段录音";
+
 // src/ui/settings/cards/speech.js
 function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speechOf }) {
-  return function VoiceServiceSettings() {
+  return function VoiceServiceSettings(props = {}) {
     const [catalog, setCatalog] = React.useState(null);
     const [credentials, setCredentials] = React.useState(null);
     const [deepseek, setDeepseek] = React.useState(null);
@@ -2324,6 +2390,8 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     const [failure, setFailure] = React.useState("");
     const [note, setNote] = React.useState("");
     const [busy, setBusy] = React.useState(false);
+    const [check, setCheck] = React.useState(null);
+    const [checking, setChecking] = React.useState(false);
     const formRef = React.useRef(null);
     const load = React.useCallback(async () => {
       setFailure("");
@@ -2424,6 +2492,21 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         setBusy(false);
       }
     };
+    const runCheck = async () => {
+      if (checking || busy) return;
+      const speech = speechOf() ?? remoteService2(ctx, "voiceSpeech");
+      const label = providers.ttsProvider === "doubao" ? t("豆包", "Doubao") : "DeepSeek";
+      setChecking(true);
+      setCheck(null);
+      try {
+        const result = await runSynthesisCheck({ speech });
+        const next = result.ok ? { state: "ok", provider: label } : { state: "fail", provider: label, reason: result.reason || t("未知原因", "unknown reason") };
+        setCheck(next);
+        props.onCheck?.(next);
+      } finally {
+        setChecking(false);
+      }
+    };
     const provider = (key, label) => h(
       "div",
       { className: "vg-set-seg", role: "group", "aria-label": label },
@@ -2455,20 +2538,43 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         "div",
         { className: "vg-set-card-head" },
         t("语音服务", "Speech service"),
-        h("span", { className: "sub" }, catalog ? t("豆包 · 已连接", "Doubao · connected") : failure ? t("不可用", "Unavailable") : t("检查中…", "Checking…"))
+        h("span", { className: "sub" }, catalog ? t("豆包 · 已保存 · 未验证", "Doubao · saved · not verified") : failure ? t("不可用", "Unavailable") : t("检查中…", "Checking…"))
       ),
       h(
         "div",
         { className: "vg-set-row" },
         h("span", { className: "vg-set-key" }, t("识别", "Recognition"), h("small", null, t("你在说什么", "What you say"))),
         h("div", { className: "vg-set-ctl" }, provider("asrProvider", t("识别", "Recognition"))),
-        h("span", { className: "vg-set-val" }, ready ? t("可用", "Ready") : failure ? t("不可用", "Down") : "—")
+        h("span", { className: "vg-set-val" }, failure ? t("不可用", "Down") : RECOGNITION_SELF_CHECK_HINT)
       ),
       h(
         "div",
         { className: "vg-set-row" },
         h("span", { className: "vg-set-key" }, t("合成", "Synthesis"), h("small", null, t("它用什么声音", "How it sounds"))),
         h("div", { className: "vg-set-ctl" }, provider("ttsProvider", t("合成", "Synthesis")))
+      ),
+      h(
+        "div",
+        { className: "vg-set-row", style: { alignItems: "flex-start" } },
+        h("span", { className: "vg-set-key" }, t("自检", "Self-check"), h("small", null, t("真的合成一句", "A real synthesis request"))),
+        h(
+          "div",
+          { className: "vg-set-ctl", style: { flexDirection: "column", alignItems: "stretch", gap: 6 } },
+          h("button", {
+            type: "button",
+            className: "vg-set-btn",
+            disabled: checking || busy,
+            onClick: () => void runCheck()
+          }, checking ? t("测试中…", "Testing…") : t("试一句", "Try it")),
+          h(
+            "div",
+            { className: "vg-set-check", "data-state": check?.state ?? "idle" },
+            checking ? t("正在合成一句「测试」…", "Synthesizing one short sentence…") : check === null ? t(
+              "还没验证：点「试一句」会真合成一小段音频，结果只留这次打开里。",
+              "Not verified yet: “Try it” synthesizes one short sentence; the result is not saved."
+            ) : check.state === "ok" ? t(`合成可用 · ${check.provider}`, `Synthesis works · ${check.provider}`) : t(`合成失败 · ${check.provider} · ${check.reason}`, `Synthesis failed · ${check.provider} · ${check.reason}`)
+          )
+        )
       ),
       failure ? h("div", { className: "vg-set-error" }, failure) : null,
       h(

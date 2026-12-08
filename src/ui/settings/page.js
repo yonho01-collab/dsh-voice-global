@@ -19,6 +19,8 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [status, setStatus] = React.useState(null)
         const [note, setNote] = React.useState('')
         const [microphones, setMicrophones] = React.useState([])
+        /** Latest in-memory self-check result from the speech card. */
+        const [serviceCheck, setServiceCheck] = React.useState(null)
 
         React.useEffect(() => {
           navigator.mediaDevices?.enumerateDevices?.().then(devices => {
@@ -55,11 +57,17 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           setTimeout(() => setNote(''), 1600)
         }
 
-        const badge = status?.available
-          ? { text: t('可用', 'Ready'), bad: false }
-          : status === null
-            ? { text: t('检查中…', 'Checking…'), bad: false }
-            : { text: t('不可用', 'Unavailable'), bad: true }
+        // D19 single status: (② half-saved comes with R2) ③ self-check result,
+        // ④ saved-but-unverified fallback.
+        const badge = serviceCheck?.state === 'ok'
+          ? { text: t(`合成可用 · ${serviceCheck.provider}`, `Synthesis works · ${serviceCheck.provider}`), bad: false }
+          : serviceCheck?.state === 'fail'
+            ? { text: t(`合成失败 · ${serviceCheck.provider}`, `Synthesis failed · ${serviceCheck.provider}`), bad: true }
+            : status?.available
+              ? { text: t('已保存 · 未验证', 'Saved · not verified'), bad: false }
+              : status === null
+                ? { text: t('检查中…', 'Checking…'), bad: false }
+                : { text: t('不可用', 'Unavailable'), bad: true }
 
         const controls = createControls({ h, draft, set })
 
@@ -70,7 +78,7 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
               h('i'), badge.text),
           ),
 
-          h(cards.speech, { key: 'service' }),
+          h(cards.speech, { key: 'service', onCheck: setServiceCheck }),
 
           h(cards.params, { key: 'params', controls, draft, set }),
 
