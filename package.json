@@ -45,9 +45,12 @@
     "tts"
   ],
   "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check src/index.js && node --check index.js && node --check scripts/build.mjs && node --check scripts/vendor-patch.mjs",
+    "check": "node --check src/index.js && node --check client.js && node --check index.js && node --check scripts/build.mjs && node --check scripts/vendor-patch.mjs",
     "test": "node test/harness.mjs && node test/pipeline.mjs && node test/host.mjs",
     "test:ui": "node test/ui-smoke.mjs",
     "vendor:patch": "node scripts/vendor-patch.mjs",

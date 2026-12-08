@@ -1,0 +1,4 @@
+# client.js is a build artifact (source lives in src/ and is compiled by
+# scripts/build.mjs). Keep its diffs out of review noise; CI asserts the
+# artifact stays in sync with the source via `git diff --exit-code -- client.js`.
+client.js linguist-generated=true -diff

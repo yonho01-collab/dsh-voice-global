@@ -34,4 +34,11 @@ Base file: the package's published `lib/client.js` built from
 (release `0.3.10`). Apply or revert from the repository root with
 `npm run vendor:patch` / `npm run vendor:patch:revert`; both are idempotent.
 
+Known limitation: the reverse direction (this repository's vendor file →
+pristine `0.3.10`) is byte-exact and is what `npm run vendor:patch:revert`
+verifies. The forward direction (a freshly published `0.3.10` build → patched
+file) has not been verified; it depends on how upstream's build formats the
+dropped registration. Re-check with `git apply` if a pristine tarball becomes
+available.
+
 The other two vendored packages are used without modification.
