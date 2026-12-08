@@ -37,3 +37,12 @@ export const CLIENT_INJECT = ['slots', 'sessions', 'remote', 'remote.credentials
 
 /** Prefix for diagnostic labels and remote error messages. */
 export const LOG_TAG = 'voice-global'
+
+/** Audio before the detected onset kept in the pre-roll, in ms. */
+export const PREROLL_MS = 320
+/** How long after the microphone opens the room is measured, in ms. */
+export const CALIBRATION_MS = 250
+/** Shortest gap between two placeholders within one call, in ms. */
+export const FILLER_MIN_INTERVAL_MS = 25000
+/** Hard cap for one synthesis request, lowered by the provider catalog. */
+export const DEFAULT_MAX_TEXT = 600

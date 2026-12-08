@@ -18,6 +18,10 @@ var SLOTS = {
 };
 var CLIENT_INJECT = ["slots", "sessions", "remote", "remote.credentials"];
 var LOG_TAG = "voice-global";
+var PREROLL_MS = 320;
+var CALIBRATION_MS = 250;
+var FILLER_MIN_INTERVAL_MS = 25e3;
+var DEFAULT_MAX_TEXT = 600;
 
 // src/bus.js
 var BUS = BUS_EVENTS;
@@ -200,7 +204,7 @@ function createEndpointDetector(options = {}) {
 
 // src/audio/context.js
 var audioRuntime = { context: null };
-function sharedAudioContext() {
+function sharedAudioContext2() {
   if (audioRuntime.context === null || audioRuntime.context.state === "closed") audioRuntime.context = new AudioContext();
   if (audioRuntime.context.state === "suspended") void audioRuntime.context.resume();
   return audioRuntime.context;
@@ -297,7 +301,7 @@ var Speaker = class {
   }
   /** @returns {AudioContext} a running context, created on first use. */
   contextOf() {
-    this.context = sharedAudioContext();
+    this.context = sharedAudioContext2();
     return this.context;
   }
   /**
@@ -318,9 +322,9 @@ var Speaker = class {
     gain.gain.value = this.volume;
     source.connect(gain);
     gain.connect(context.destination);
-    const start = Math.max(context.currentTime + 0.02, this.cursor);
-    source.start(start);
-    this.cursor = start + buffer.duration;
+    const start2 = Math.max(context.currentTime + 0.02, this.cursor);
+    source.start(start2);
+    this.cursor = start2 + buffer.duration;
     this.sources.set(source, { source, gain, tag });
     source.onended = () => {
       this.sources.delete(source);
@@ -402,6 +406,18 @@ function unwrap(value) {
     return value.value;
   }
   return value;
+}
+var speechHolder = { service: null };
+var personalHolder = { service: null };
+function remoteService(ctx, name) {
+  try {
+    const namespaces = ctx?.remote?.namespaces;
+    if (!namespaces) return null;
+    const entry = namespaces instanceof Map ? namespaces.get(name) : namespaces[name];
+    return entry?.service ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // src/speech/tts.js
@@ -2227,7 +2243,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
 }
 
 // src/ui/settings/cards/speech.js
-function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
+function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speechOf }) {
   return function VoiceServiceSettings() {
     const [catalog, setCatalog] = React.useState(null);
     const [credentials, setCredentials] = React.useState(null);
@@ -2240,7 +2256,7 @@ function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
     const formRef = React.useRef(null);
     const load = React.useCallback(async () => {
       setFailure("");
-      const speech = speechOf() ?? remoteService(ctx, "voiceSpeech");
+      const speech = speechOf() ?? remoteService2(ctx, "voiceSpeech");
       if (!speech) {
         setFailure(t(
           "语音服务还没挂载：重启一次应用，或检查插件是否启用。",
@@ -2952,6 +2968,873 @@ function openSessionOnce(channel, token = channel.generation.currentToken()) {
   }
   return channel.sessionPromise;
 }
+async function start(channel, options = {}) {
+  if (channel.state.phase !== "idle" && channel.state.phase !== "error") return;
+  const token = channel.generation.next();
+  channel.targetSessionId = typeof options.selfSessionId === "string" && options.selfSessionId !== "" ? options.selfSessionId : null;
+  channel.settings = loadSettings();
+  channel.endpoint.reset();
+  channel.calibrateUntil = 0;
+  channel.micMuted = false;
+  channel.autoMuted = false;
+  channel.autoMuteOverride = false;
+  channel.speakerMuted = false;
+  channel.unmutedVolume = Number(channel.settings.volume) || 1;
+  channel.speaker = new Speaker(channel.unmutedVolume);
+  channel.speaker.onIdle = () => channel.settlePlayback();
+  channel.fillerPhrase = null;
+  channel.lastFillerAt = 0;
+  channel.turnIndex = 0;
+  channel.sessionStamp = "";
+  channel.titleSummary = "";
+  channel.update({
+    phase: "starting",
+    error: null,
+    userText: "",
+    assistantText: "",
+    recording: false,
+    stage: "",
+    waitedMs: 0,
+    activity: "",
+    agentActive: false,
+    agentMs: 0,
+    firstResponseMs: 0,
+    latency: null,
+    micMuted: false,
+    autoMuted: false,
+    speakerMuted: false
+  });
+  try {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error(t("这个界面拿不到麦克风：请用桌面端或 HTTPS 打开", "Microphone unavailable: use the desktop app or an HTTPS origin"));
+    }
+    await channel.openMicrophone();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    const friendly = name === "NotAllowedError" ? new Error(t(
+      "麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试",
+      "Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry"
+    )) : name === "NotFoundError" || name === "OverconstrainedError" ? new Error(t(
+      "没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认",
+      "No microphone found: check the device, or pick System default under Settings → Voice channel"
+    )) : error;
+    channel.report("microphone", friendly);
+    await channel.stop(true, channel.binding !== null);
+    return;
+  }
+  if (token.isStale()) {
+    channel.stream?.getTracks().forEach((track) => track.stop());
+    channel.stream = null;
+    return;
+  }
+  channel.calibrateUntil = Date.now() + CALIBRATION_MS;
+  channel.startCallClock();
+  channel.update({ phase: "listening" });
+  const speechLeg = (async () => {
+    const speech = channel.speech() ?? await channel.waitForSpeech(3e3);
+    if (speech === null) {
+      throw new Error(t(
+        `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${channel.remoteSummary()}）`,
+        `No speech plugin is mounted (mounted: ${channel.remoteSummary()})`
+      ));
+    }
+    channel.catalog = unwrap(await speech.catalog(new AbortController().signal));
+    return speech;
+  })();
+  const sessionLeg = channel.openSessionOnce(token);
+  sessionLeg.catch(() => {
+  });
+  try {
+    await speechLeg;
+  } catch (error) {
+    if (token.isStale()) return;
+    channel.report("speech", error);
+    await channel.stop(true, false);
+    return;
+  }
+  if (token.isStale()) return;
+  channel.fillerPhrase = channel.pickFillerPhrase();
+  void channel.primePhrase(channel.fillerText());
+  try {
+    await sessionLeg;
+  } catch (error) {
+    if (token.isStale()) return;
+    channel.report("session", error);
+    await channel.stop(true, false);
+  }
+}
+function report(channel, stage, error) {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  console.error(`[voice-global] ${stage} failed`, error);
+  channel.update({ phase: "error", error: `${stage} · ${detail}` });
+}
+
+// src/speech/filler.js
+async function primePhrase(channel, text) {
+  const speech = channel.speech();
+  if (speech === null) return;
+  const key = channel.phraseKey(text);
+  if (audioCache.has(key)) return;
+  const controller = new AbortController();
+  channel.primeControllers.add(controller);
+  const timeout = setTimeout(() => controller.abort(), 15e3);
+  const chunks = [];
+  try {
+    const stream = unwrap(speech.synthesize(channel.synthesisRequest(text), controller.signal));
+    for await (const chunk of stream) {
+      if (chunk?.audio) chunks.push(chunk);
+    }
+    if (chunks.length > 0) {
+      rememberPhrase(key, chunks);
+      trace("speech:primed");
+    }
+  } catch {
+  } finally {
+    clearTimeout(timeout);
+    channel.primeControllers.delete(controller);
+  }
+}
+function fillerPhrases(channel) {
+  return [
+    t("嗯，我看一下。", "Mm, let me look."),
+    t("稍等，我看一下。", "One moment, let me look."),
+    t("好，我想想。", "Okay, let me think.")
+  ];
+}
+function pickFillerPhrase(channel) {
+  const phrases = channel.fillerPhrases();
+  const phrase = phrases[channel.fillerCursor % phrases.length];
+  channel.fillerCursor += 1;
+  return phrase;
+}
+function fillerText(channel) {
+  return channel.fillerPhrase ?? channel.fillerPhrases()[0];
+}
+function armFiller(channel) {
+  channel.clearFiller();
+  const settings = channel.settings ?? loadSettings();
+  const delay = Number(settings.fillerDelayMs ?? 1500);
+  if (!(delay > 0)) return;
+  channel.fillerTimer = setTimeout(() => {
+    channel.fillerTimer = null;
+    if (!channel.awaiting || channel.replyText !== "" || channel.muted) return;
+    if (channel.turnIndex > 1) return;
+    if (Date.now() - channel.lastFillerAt < FILLER_MIN_INTERVAL_MS) return;
+    channel.lastFillerAt = Date.now();
+    trace("filler:sent");
+    void channel.speak(channel.fillerText(), "filler");
+  }, delay);
+}
+function clearFiller(channel) {
+  if (channel.fillerTimer !== null) {
+    clearTimeout(channel.fillerTimer);
+    channel.fillerTimer = null;
+  }
+  const job = channel.fillerJob;
+  channel.fillerJob = null;
+  if (job === null) return;
+  job.done = true;
+  job.chunks = [];
+  try {
+    job.controller.abort();
+  } catch {
+  }
+  channel.speaker?.stopTag(job.tag);
+  const index = channel.jobs.indexOf(job);
+  if (index >= 0) channel.jobs.splice(index, 1);
+  channel.wakeJob(job);
+  job.resolve?.();
+  trace("filler:cut");
+}
+
+// src/session/presence.js
+function openPresence(channel, sessionId) {
+  const service = personalHolder.service ?? remoteService(channel.ctx, "personalAgent");
+  if (!service || typeof service.call !== "function" || !sessionId) return;
+  channel.closePresence();
+  const abort = new AbortController();
+  channel.presenceAbort = abort;
+  try {
+    const stream = service.call(sessionId, abort.signal);
+    channel.presenceStream = stream;
+    const ready = Promise.withResolvers();
+    void (async () => {
+      try {
+        for await (const _ of stream) ready.resolve();
+      } catch {
+      } finally {
+        ready.resolve();
+      }
+    })();
+    trace("presence:open");
+    return Promise.race([
+      ready.promise,
+      new Promise((resolve) => setTimeout(resolve, 2e3))
+    ]);
+  } catch (error) {
+    trace(`presence:failed ${String(error?.message ?? error).slice(0, 80)}`);
+  }
+}
+function closePresence(channel) {
+  try {
+    channel.presenceStream?.dispose?.();
+  } catch {
+  }
+  try {
+    channel.presenceAbort?.abort();
+  } catch {
+  }
+  channel.presenceStream = null;
+  channel.presenceAbort = null;
+}
+function trackAgentEvents(channel, entries) {
+  for (const entry of entries ?? []) {
+    const event = entry?.event;
+    if (!event?.type) continue;
+    const key = channel.entryKey(entry);
+    if (channel.seenAgentEvents.has(key)) continue;
+    channel.seenAgentEvents.add(key);
+    if (event.type === "turn/start" || event.type === "step/start") {
+      channel.touchAgent();
+      channel.setAutoMuted(true);
+    } else if (event.type === "tool/call") {
+      channel.touchAgent();
+      const toolName = String(event.data?.name ?? "");
+      if (toolName === "ask_user_question") {
+        channel.setAutoMuted(false);
+        channel.update({ activity: t("正在等你回答", "Waiting for your answer") });
+      } else {
+        channel.update({ activity: channel.activityFromTool(toolName, event.data?.arguments) });
+      }
+    } else if (event.type === "turn/end" || event.type === "turn/failed") {
+      channel.endAgentWork();
+      channel.update({ activity: "" });
+    }
+  }
+}
+function noteToolCall(channel, data) {
+  if (!channel.awaiting) return;
+  const activity = channel.activityFromTool(String(data?.name ?? ""), data?.arguments);
+  channel.update({ activity });
+}
+function touchAgent(channel) {
+  if (channel.agentActive) return;
+  channel.agentActive = true;
+  channel.agentSince = Date.now();
+  channel.agentClock = setInterval(() => {
+    channel.update({ agentMs: Date.now() - channel.agentSince });
+  }, 500);
+  channel.update({ agentActive: true, agentMs: 0 });
+  channel.setAutoMuted(true);
+}
+function endAgentWork(channel) {
+  if (channel.agentClock !== null) {
+    clearInterval(channel.agentClock);
+    channel.agentClock = null;
+  }
+  if (!channel.agentActive) return;
+  channel.agentActive = false;
+  channel.autoMuteOverride = false;
+  channel.setAutoMuted(false);
+  channel.update({ agentActive: false, agentMs: 0 });
+}
+function activityFromTool(channel, name, rawArguments) {
+  let args = null;
+  try {
+    args = rawArguments ? JSON.parse(rawArguments) : null;
+  } catch {
+    args = null;
+  }
+  const path = String(args?.file_path ?? args?.path ?? "");
+  const file = path === "" ? "" : path.split("/").pop();
+  const labels = {
+    write: "正在写文件",
+    edit: "正在改文件",
+    read: "正在读文件",
+    bash: "正在执行命令",
+    shell: "正在执行命令",
+    grep: "正在查找内容",
+    glob: "正在查找文件",
+    job_output: "正在等任务结果",
+    job_kill: "正在停止任务",
+    subagent: "正在等子代理",
+    wait_agent: "正在等子代理",
+    send_message: "正在联系代理",
+    ask_user_question: "正在等你回答",
+    preview_page: "正在预览页面",
+    look_design: "正在检查页面",
+    check_design: "正在检查页面",
+    read_image: "正在看图",
+    todo_write: "正在整理步骤"
+  };
+  const label = labels[name] ?? "正在处理";
+  const text = file === "" ? label : `${label} ${file}`;
+  return Array.from(text).length > 26 ? `${Array.from(text).slice(0, 26).join("")}…` : text;
+}
+function onEventWindow(channel) {
+  if (channel.binding === null) return;
+  const snapshot = channel.binding.eventSource.getSnapshot();
+  const change = snapshot.change;
+  if (!change) return;
+  channel.trackAgentEvents(change.entries ?? (change.entry ? [change.entry] : []));
+  const fold = (entries, settled) => {
+    if (!channel.awaiting) return;
+    const fresh = (entries ?? []).filter((entry) => {
+      const id = channel.entryKey(entry);
+      if (channel.seenEntries.has(id)) return false;
+      channel.seenEntries.add(id);
+      return true;
+    });
+    channel.consume(fresh, settled);
+  };
+  if (change.kind === "append") fold(change.entries, false);
+  else if (change.kind === "settle-assistant") fold(change.entry ? [change.entry] : [], true);
+  else if (change.kind === "replace") fold(change.entries, false);
+}
+function consume(channel, entries, settled) {
+  if (!channel.awaiting) return;
+  for (const entry of entries ?? []) {
+    if (entry.type === "transient") {
+      const chunk = entry.event?.data?.chunk;
+      if (!chunk || chunk.type !== "text-delta") continue;
+      channel.appendReply(chunk.text, false);
+      continue;
+    }
+    const event = entry.event;
+    if (!event) continue;
+    if (event.type === "tool/call") {
+      channel.noteToolCall(event.data);
+      continue;
+    }
+    if (event.type === "tool/result") continue;
+    if (event.type === "assistant/message") {
+      if (channel.replyText.trim() === "") {
+        const text = channel.assistantTextOf(event);
+        if (text) channel.appendReply(text, true);
+      }
+      channel.flushReply();
+      channel.awaiting = false;
+      channel.closeTurn();
+      channel.stopWaitClock();
+      if (channel.watchdog !== null) {
+        clearTimeout(channel.watchdog);
+        channel.watchdog = null;
+      }
+      channel.setAutoMuted(false);
+      channel.update({ phase: channel.speaker?.playing ? "speaking" : "listening", activity: "" });
+    } else if (event.type === "turn/end" || event.type === "turn/failed") {
+      channel.flushReply();
+      channel.update({ activity: "" });
+    }
+  }
+  if (settled && channel.speaker?.playing) channel.enterSpeaking();
+}
+function appendReply(channel, text, flush) {
+  if (String(text).trim() !== "") channel.clearFiller();
+  if (!text) return;
+  if (channel.turnMarks !== null && channel.turnMarks.promptAt !== void 0 && channel.turnMarks.deltaAt === void 0) {
+    channel.turnMarks.deltaAt = Date.now();
+  }
+  channel.replyText += text;
+  channel.pending += text;
+  channel.update({ assistantText: channel.replyText });
+  channel.flushSentences(flush);
+}
+function flushSentences(channel, flush) {
+  const settings = channel.settings ?? loadSettings();
+  const maxChars = Number(settings.maxChars ?? channel.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT);
+  const eager = channel.spokenSentences === 0 ? Number(settings.firstChunkChars ?? 0) : 0;
+  const { sentences, rest } = channel.splitSentences(channel.pending, flush, maxChars, eager);
+  channel.pending = rest;
+  const cap = Number(settings.maxSpokenSentences ?? 0);
+  const budget = cap > 0 ? cap : Infinity;
+  for (const sentence of sentences) {
+    const clean = channel.speakableSentence(sentence);
+    if (clean === "") continue;
+    if (channel.muted) continue;
+    if (channel.spokenSentences >= budget) {
+      if (!channel.spokenOverflow) {
+        channel.spokenOverflow = true;
+        channel.update({ truncated: true });
+      }
+      continue;
+    }
+    channel.spokenSentences += 1;
+    void channel.speak(clean, "answer");
+  }
+}
+function flushReply(channel) {
+  channel.flushSentences(true);
+  channel.awaiting = false;
+  channel.stopWaitClock();
+  if (channel.watchdog !== null) {
+    clearTimeout(channel.watchdog);
+    channel.watchdog = null;
+  }
+  if (!channel.speaker?.playing) channel.update({ phase: "listening" });
+}
+function markFirstAudio(channel) {
+  const marks = channel.turnMarks;
+  if (marks === null || marks.audioAt !== void 0) return;
+  marks.audioAt = Date.now();
+  const total = marks.audioAt - marks.endAt;
+  channel.firstResponseMs = total;
+  const latency = {
+    total,
+    asr: marks.asrAt !== void 0 ? Math.max(0, marks.asrAt - marks.endAt) : null,
+    model: marks.promptAt !== void 0 && marks.deltaAt !== void 0 ? Math.max(0, marks.deltaAt - marks.promptAt) : null,
+    tts: marks.deltaAt !== void 0 ? Math.max(0, marks.audioAt - marks.deltaAt) : null
+  };
+  trace(`latency:first-audio ${total}ms (asr ${latency.asr ?? "—"} / model ${latency.model ?? "—"} / tts ${latency.tts ?? "—"})`);
+  channel.update({ firstResponseMs: total, latency });
+}
+function scheduleSettle(channel) {
+  if (channel.settleTimer !== null) return;
+  channel.settleTimer = setInterval(() => {
+    channel.settlePlayback();
+    if (channel.state.phase !== "speaking" || channel.speaker === null) {
+      clearInterval(channel.settleTimer);
+      channel.settleTimer = null;
+    }
+  }, 400);
+}
+function enterSpeaking(channel) {
+  if (channel.autoMuted) channel.setAutoMuted(false);
+  channel.update({ phase: "speaking" });
+}
+function settlePlayback(channel) {
+  if (channel.awaiting) return;
+  if (channel.speaker?.playing) return;
+  if (channel.state.phase === "speaking") channel.update({ phase: "listening" });
+}
+function startWaitClock(channel) {
+  channel.stopWaitClock();
+  const startedAt = Date.now();
+  channel.waitTimer = setInterval(() => {
+    channel.update({ waitedMs: Date.now() - startedAt });
+  }, 200);
+}
+function stopWaitClock(channel) {
+  if (channel.waitTimer !== null) {
+    clearInterval(channel.waitTimer);
+    channel.waitTimer = null;
+  }
+}
+function startCallClock(channel) {
+  channel.stopCallClock();
+  channel.durationStartedAt = Date.now();
+  channel.durationSec = 0;
+  channel.update({ duration: 0 });
+  channel.durationTimer = setInterval(() => {
+    channel.durationSec = Math.floor((Date.now() - channel.durationStartedAt) / 1e3);
+    channel.update({ duration: channel.durationSec });
+  }, 1e3);
+}
+function stopCallClock(channel) {
+  if (channel.durationTimer !== null) {
+    clearInterval(channel.durationTimer);
+    channel.durationTimer = null;
+  }
+}
+async function withDeadline(channel, promise, ms, fallback) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      })
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+function acquireSubmit(channel) {
+  let release = () => {
+  };
+  const done = new Promise((resolve) => {
+    release = resolve;
+  });
+  const wait = channel.submitTail;
+  channel.submitTail = done;
+  return { wait, release };
+}
+function closeTurn(channel) {
+  channel.turnOpen = false;
+  if (channel.watchdog !== null) {
+    clearTimeout(channel.watchdog);
+    channel.watchdog = null;
+  }
+  const release = channel.turnRelease;
+  channel.turnRelease = null;
+  if (typeof release === "function") release();
+}
+function armWatchdog(channel) {
+  if (!channel.awaiting) return;
+  if (channel.watchdog !== null) clearTimeout(channel.watchdog);
+  channel.watchdog = setTimeout(() => {
+    channel.awaiting = false;
+    channel.closeTurn();
+    channel.cutSpeech();
+    channel.update({ phase: "listening", error: t("回复超时", "Reply timed out") });
+  }, 12e4);
+}
+
+// src/speech/asr.js
+async function recognize(channel, wavBase64, speculative = null) {
+  const token = channel.generation.currentToken();
+  const speech = channel.speech();
+  if (speech === null) {
+    channel.update({ phase: "listening" });
+    return;
+  }
+  channel.update({ phase: "thinking", stage: "transcribing", sentAt: 0, waitedMs: 0 });
+  channel.startWaitClock();
+  const marks = channel.turnMarks ?? (channel.turnMarks = { endAt: Date.now() });
+  const transcription = (async () => {
+    let text = "";
+    if (speculative !== null) {
+      text = await channel.withDeadline(speculative.promise, 1e4, "");
+    }
+    if (text === "") {
+      marks.asrStart = Date.now();
+      const controller = new AbortController();
+      channel.asrAbort = controller;
+      const abort = setTimeout(() => controller.abort(), 12e3);
+      try {
+        const result = unwrap(await channel.withDeadline(
+          speech.transcribe({ wavBase64 }, controller.signal),
+          12e3,
+          { value: { text: "" } }
+        ));
+        text = String(result?.text ?? "").trim();
+      } finally {
+        clearTimeout(abort);
+        channel.asrAbort = null;
+      }
+    }
+    marks.asrAt = Date.now();
+    return text;
+  })();
+  transcription.catch(() => {
+  });
+  if (channel.binding === null) {
+    try {
+      await channel.openSessionOnce(token);
+    } catch (error) {
+      if (token.isStale()) return;
+      channel.report("session", error);
+      channel.update({ phase: "listening" });
+      return;
+    }
+    if (token.isStale()) return;
+    if (channel.binding === null) {
+      channel.update({ phase: "listening" });
+      return;
+    }
+  }
+  try {
+    const text = await transcription;
+    channel.asrAbort = null;
+    if (token.isStale()) return;
+    if (text === "") {
+      channel.update({ phase: "listening" });
+      return;
+    }
+    channel.update({ userText: text, assistantText: "", stage: "queued" });
+    channel.titleFromUtterance(text);
+    const slot = channel.acquireSubmit();
+    try {
+      await slot.wait;
+      if (token.isStale()) return;
+      let turnWait = null;
+      const turnTimeout = new Promise((resolve) => {
+        turnWait = setTimeout(resolve, 8e3);
+      });
+      await Promise.race([channel.turnTail, turnTimeout]);
+      if (turnWait !== null) clearTimeout(turnWait);
+      if (token.isStale()) return;
+      channel.closeTurn();
+      channel.awaiting = true;
+      channel.muted = false;
+      channel.replyText = "";
+      channel.pending = "";
+      channel.seenEntries = /* @__PURE__ */ new Set();
+      channel.spokenSentences = 0;
+      channel.spokenOverflow = false;
+      channel.update({ truncated: false });
+      channel.turnTail = new Promise((resolve) => {
+        channel.turnRelease = resolve;
+      });
+      channel.turnOpen = true;
+      const mode = channel.interrupted && channel.awaiting ? "steer" : "queue";
+      channel.interrupted = false;
+      marks.deltaAt = void 0;
+      marks.promptAt = Date.now();
+      trace(`prompt:${mode}`);
+      channel.update({ stage: "sent", sentAt: Date.now() });
+      channel.turnIndex += 1;
+      channel.autoMuteOverride = false;
+      channel.setAutoMuted(true);
+      channel.armFiller();
+      await channel.binding.session.prompt([{ type: "text", text }], mode);
+      channel.armWatchdog();
+    } finally {
+      slot.release();
+    }
+  } catch (error) {
+    channel.asrAbort = null;
+    if (token.isStale()) return;
+    channel.stopWaitClock();
+    channel.awaiting = false;
+    channel.turnOpen = false;
+    channel.clearFiller();
+    channel.closeTurn();
+    channel.update({ phase: "listening", error: error instanceof Error ? error.message : String(error) });
+  }
+}
+function maybeSpeculate(channel, settings) {
+  const prefill = Number(settings.prefillSilenceMs ?? 250);
+  if (!(prefill > 0)) return;
+  if (channel.speculation !== null) return;
+  if (channel.speculationCount >= 2) return;
+  if (channel.endpoint.silentMs < prefill) return;
+  const voiced = channel.endpoint.elapsedMs - channel.endpoint.silentMs;
+  if (voiced < 320) return;
+  if (channel.utterance.length === 0) return;
+  const speech = channel.speech();
+  if (speech === null) return;
+  const controller = new AbortController();
+  const frames = channel.utterance.slice();
+  const startedAt = Date.now();
+  const promise = (async () => {
+    try {
+      const result = unwrap(await speech.transcribe({ wavBase64: wavOfFrames(frames, channel.deviceRate || 48e3) }, controller.signal));
+      const text = String(result?.text ?? "").trim();
+      trace(`asr:speculated ${Date.now() - startedAt}ms ${text ? "hit" : "empty"}`);
+      return text;
+    } catch {
+      return "";
+    }
+  })();
+  channel.speculation = { controller, promise, startedAt };
+  channel.speculationCount += 1;
+  trace(`asr:speculate ${Math.round(voiced)}ms`);
+}
+function dropSpeculation(channel, reason) {
+  const speculation = channel.speculation;
+  if (speculation === null) return;
+  channel.speculation = null;
+  try {
+    speculation.controller.abort();
+  } catch {
+  }
+  trace(`asr:speculation-drop ${reason}`);
+}
+
+// src/audio/capture.js
+async function openMicrophone(channel) {
+  const settings = channel.settings ?? loadSettings();
+  const deviceId = settings.inputDevice;
+  const audio = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    ...deviceId ? { deviceId: { exact: deviceId } } : {}
+  };
+  const stream = await navigator.mediaDevices.getUserMedia({ audio });
+  channel.stream = stream;
+  const context = channel.speaker.contextOf();
+  channel.deviceRate = context.sampleRate;
+  channel.source = context.createMediaStreamSource(stream);
+  channel.analyser = context.createAnalyser();
+  channel.analyser.fftSize = 1024;
+  channel.source.connect(channel.analyser);
+  const processor = context.createScriptProcessor(2048, 1, 1);
+  channel.processor = processor;
+  processor.onaudioprocess = (event) => {
+    channel.onFrame(event.inputBuffer.getChannelData(0), context.sampleRate);
+  };
+  const sink = context.createGain();
+  sink.gain.value = 0;
+  channel.sink = sink;
+  channel.source.connect(processor);
+  processor.connect(sink);
+  sink.connect(context.destination);
+}
+function onFrame(channel, frame, rate) {
+  if (channel.micIsMuted()) {
+    if (channel.state.level !== 0) channel.update({ level: 0 });
+    return;
+  }
+  const catalog = channel.catalog ?? {};
+  const settings = channel.settings ?? loadSettings();
+  const serverLimit = Number(catalog.maxUtteranceMs ?? 15e3);
+  const maxUtteranceMs = Math.max(1e3, Math.min(Number(settings.maxUtteranceMs ?? serverLimit), serverLimit) - 500);
+  const frameMs = frame.length / rate * 1e3;
+  const level = loudness(frame);
+  if (!channel.recording && level > 2e-3) channel.update({ level: Math.min(1, level * 14) });
+  if (!channel.recording) {
+    channel.preroll.push(new Float32Array(frame));
+    const keep = Math.ceil(PREROLL_MS / frameMs);
+    if (channel.preroll.length > keep) channel.preroll.shift();
+  }
+  const result = channel.endpoint.push({
+    level,
+    frameMs,
+    nowMs: Date.now(),
+    recording: channel.recording,
+    threshold: Number(settings.threshold ?? catalog.threshold ?? 0.012),
+    silenceMs: Number(settings.silenceMs ?? catalog.silenceMs ?? 900),
+    minSpeechMs: Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0),
+    maxUtteranceMs,
+    calibrationEnd: channel.calibrateUntil,
+    playing: channel.speaker?.playing === true,
+    speaking: channel.state.phase === "speaking",
+    playbackGuardUntil: channel.playbackGuardUntil,
+    lastPlaybackAt: channel.lastPlaybackAt
+  });
+  if (channel.recording) {
+    channel.utterance.push(new Float32Array(frame));
+    if (result.voiced) {
+      channel.dropSpeculation("resumed");
+    } else {
+      channel.maybeSpeculate(settings);
+    }
+    if (result.event === "endpoint" || result.event === "max-length") {
+      trace(`utterance:end ${Math.round(channel.endpoint.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(channel.endpoint.silentMs)})`);
+      channel.finishUtterance();
+    }
+    return;
+  }
+  if (result.event === "onset") {
+    channel.beginUtterance();
+    return;
+  }
+  if (result.event === "barge-in") {
+    channel.cutSpeech();
+    channel.clearFiller();
+    channel.interrupted = true;
+    channel.muted = true;
+    channel.update({ phase: "listening" });
+    channel.beginUtterance();
+  }
+}
+function beginUtterance(channel) {
+  channel.recording = true;
+  channel.clearFiller();
+  channel.dropSpeculation("new-utterance");
+  channel.speculationCount = 0;
+  channel.update({ recording: true });
+  channel.utterance = channel.preroll.slice();
+  channel.preroll = [];
+  channel.endpoint.resetUtterance();
+  channel.turnMarks = null;
+  channel.update({ phase: "listening" });
+}
+function finishUtterance(channel) {
+  if (!channel.recording) return;
+  channel.recording = false;
+  channel.update({ recording: false });
+  channel.endpoint.resetUtterance();
+  const frames = channel.utterance;
+  channel.utterance = [];
+  if (frames.length === 0) return;
+  const rate = channel.deviceRate || 48e3;
+  const speculative = channel.speculation;
+  channel.speculation = null;
+  channel.turnMarks = { endAt: Date.now() };
+  channel.playTick();
+  void channel.recognize(wavOfFrames(frames, rate), speculative);
+}
+function playTick(channel) {
+  try {
+    channel.playbackGuardUntil = Math.max(channel.playbackGuardUntil, Date.now() + 180);
+    const context = channel.speaker?.contextOf() ?? sharedAudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 880;
+    gain.gain.setValueAtTime(1e-4, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.05, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(1e-4, context.currentTime + 0.09);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.1);
+  } catch {
+  }
+}
+async function waitForSpeech(channel, timeoutMs = 6e3) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = channel.speech();
+    if (found !== null) {
+      trace("speech:waited");
+      return found;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return null;
+}
+function cutSpeech(channel) {
+  channel.speakGeneration += 1;
+  channel.lastPlaybackAt = 0;
+  const jobs = channel.jobs;
+  channel.jobs = [];
+  for (const job of jobs) {
+    job.done = true;
+    try {
+      job.controller.abort();
+    } catch {
+    }
+    channel.wakeJob(job);
+    job.resolve?.();
+  }
+  channel.fillerJob = null;
+  channel.speaker?.stop();
+}
+
+// src/speech/voice.js
+function voicePreference(channel) {
+  const settings = channel.settings ?? loadSettings();
+  const catalog = channel.catalog ?? {};
+  const speaker = settings.speaker || catalog.voice?.speaker;
+  if (!speaker) return null;
+  const known = Array.isArray(catalog.voices) ? catalog.voices.find((v) => v.speaker === speaker) : void 0;
+  const styles = known?.styles ?? ["natural"];
+  const style = styles.includes(settings.style) ? settings.style : styles[0];
+  return {
+    speaker,
+    speechRate: Number(settings.speechRate) || 0,
+    pitch: Number(settings.pitch) || 0,
+    style
+  };
+}
+function remoteSummary(channel) {
+  try {
+    const namespaces = channel.ctx?.remote?.namespaces;
+    if (!namespaces) return "none";
+    const names = namespaces instanceof Map ? [...namespaces.keys()] : Object.keys(namespaces);
+    const voice = names.filter((name) => /voice|speech/i.test(name));
+    return `${names.length} 个，语音相关 ${voice.length ? voice.join("/") : "无"}`;
+  } catch {
+    return "unreadable";
+  }
+}
+function voiceKey(channel) {
+  const catalog = channel.catalog ?? {};
+  return JSON.stringify([catalog.ttsProvider ?? "", catalog.sampleRate ?? 0, channel.voicePreference()]);
+}
+function phraseKey(channel, text) {
+  return `${channel.voiceKey()}|${text}`;
+}
+function synthesisRequest(channel, text) {
+  const request = { text };
+  const voice = channel.voicePreference();
+  if (voice !== null) request.voice = voice;
+  return request;
+}
 
 // src/index.js
 window.__ModuleLoader__.load({
@@ -2960,18 +3843,6 @@ window.__ModuleLoader__.load({
     const React = require("react");
     const h = React.createElement;
     const bus = appBus;
-    const speechHolder = { service: null };
-    function remoteService(ctx, name) {
-      try {
-        const namespaces = ctx?.remote?.namespaces;
-        if (!namespaces) return null;
-        const entry = namespaces instanceof Map ? namespaces.get(name) : namespaces[name];
-        return entry?.service ?? null;
-      } catch {
-        return null;
-      }
-    }
-    const personalHolder = { service: null };
     function matchesHotkey(event, spec) {
       const parts = String(spec || "").split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
       if (parts.length < 2) return false;
@@ -2986,10 +3857,6 @@ window.__ModuleLoader__.load({
       if (needShift !== event.shiftKey) return false;
       return event.key.toLowerCase() === key;
     }
-    const DEFAULT_MAX_TEXT = 600;
-    const PREROLL_MS = 320;
-    const CALIBRATION_MS = 250;
-    const FILLER_MIN_INTERVAL_MS = 25e3;
     function entryKey(entry) {
       if (entry.type === "transient") {
         const data = entry.event?.data ?? {};
@@ -3081,7 +3948,6 @@ window.__ModuleLoader__.load({
           sessionId: null,
           duration: 0,
           truncated: false,
-          recording: false,
           stage: "",
           waitedMs: 0,
           activity: "",
@@ -3117,7 +3983,6 @@ window.__ModuleLoader__.load({
         this.watchdog = null;
         this.deviceRate = 48e3;
         this.seenEntries = /* @__PURE__ */ new Set();
-        this.interrupted = false;
         this.speakGeneration = 0;
         this.jobs = [];
         this.playerRunning = false;
@@ -3178,21 +4043,30 @@ window.__ModuleLoader__.load({
       }
       /** @returns {object} the current immutable state. */
       getSnapshot() {
-        return this.state ?? (this.state = {
-          phase: "idle",
-          level: 0,
-          userText: "",
-          assistantText: "",
-          error: null,
-          sessionId: null
-        });
+        if (this.state === void 0) {
+          this.state = {
+            phase: "idle",
+            level: 0,
+            userText: "",
+            assistantText: "",
+            error: null,
+            sessionId: null
+          };
+        }
+        return { ...this.state, recording: this.recording };
       }
       /**
        * Publish a partial state update.
        * @param {object} patch - fields to replace.
        */
       update(patch) {
-        this.state = { ...this.state, ...patch };
+        if ("recording" in patch) {
+          this.recording = patch.recording;
+          const { recording, ...rest } = patch;
+          this.state = { ...this.state, ...rest };
+        } else {
+          this.state = { ...this.state, ...patch };
+        }
         for (const listener of this.listeners) listener();
       }
       /** @returns {Promise<void>} resolves once the binding is installed. */
@@ -3248,6 +4122,22 @@ window.__ModuleLoader__.load({
       async stop(keepState, keepSession) {
         return stop(this, keepState, keepSession);
       }
+      /** @see splitSentences in the entry scope (frozen harness extracts it). */
+      splitSentences(buffer, flush, maxChars, eager = 0) {
+        return splitSentences(buffer, flush, maxChars, eager);
+      }
+      /** @see speakableSentence in the entry scope. */
+      speakableSentence(text) {
+        return speakableSentence(text);
+      }
+      /** @see entryKey in the entry scope. */
+      entryKey(entry) {
+        return entryKey(entry);
+      }
+      /** @see assistantTextOf in the entry scope. */
+      assistantTextOf(event) {
+        return assistantTextOf(event);
+      }
       /** @returns {any} the speech service namespace, when the profile has one. */
       speech() {
         let service = speechHolder.service ?? remoteService(this.ctx, "voiceSpeech");
@@ -3271,1052 +4161,147 @@ window.__ModuleLoader__.load({
        * Compose the per-request voice selection.
        * @returns {object | null} a complete preference, or null to keep Host defaults.
        */
-      voicePreference() {
-        const settings = this.settings ?? loadSettings();
-        const catalog = this.catalog ?? {};
-        const speaker = settings.speaker || catalog.voice?.speaker;
-        if (!speaker) return null;
-        const known = Array.isArray(catalog.voices) ? catalog.voices.find((v) => v.speaker === speaker) : void 0;
-        const styles = known?.styles ?? ["natural"];
-        const style = styles.includes(settings.style) ? settings.style : styles[0];
-        return {
-          speaker,
-          speechRate: Number(settings.speechRate) || 0,
-          pitch: Number(settings.pitch) || 0,
-          style
-        };
+      voicePreference(...args) {
+        return voicePreference(this, ...args);
       }
-      /** @returns {string} a short inventory of mounted remote namespaces. */
-      remoteSummary() {
-        try {
-          const namespaces = this.ctx?.remote?.namespaces;
-          if (!namespaces) return "none";
-          const names = namespaces instanceof Map ? [...namespaces.keys()] : Object.keys(namespaces);
-          const voice = names.filter((name) => /voice|speech/i.test(name));
-          return `${names.length} 个，语音相关 ${voice.length ? voice.join("/") : "无"}`;
-        } catch {
-          return "unreadable";
-        }
+      remoteSummary(...args) {
+        return remoteSummary(this, ...args);
       }
-      /**
-       * Identity of the current voice selection, so cached audio is never read
-       * back in a voice the user switched away from.
-       * @returns {string} cache namespace.
-       */
-      voiceKey() {
-        const catalog = this.catalog ?? {};
-        return JSON.stringify([catalog.ttsProvider ?? "", catalog.sampleRate ?? 0, this.voicePreference()]);
+      voiceKey(...args) {
+        return voiceKey(this, ...args);
       }
-      /**
-       * Cache key for one short phrase.
-       * @param {string} text - speakable text.
-       * @returns {string} cache key.
-       */
-      phraseKey(text) {
-        return `${this.voiceKey()}|${text}`;
+      phraseKey(...args) {
+        return phraseKey(this, ...args);
       }
-      /**
-       * Build one synthesis request for the current voice selection.
-       * @param {string} text - speakable text.
-       * @returns {object} synthesis request.
-       */
-      synthesisRequest(text) {
-        const request = { text };
-        const voice = this.voicePreference();
-        if (voice !== null) request.voice = voice;
-        return request;
+      synthesisRequest(...args) {
+        return synthesisRequest(this, ...args);
       }
-      /**
-       * Synthesize a short phrase into the shared cache.
-       *
-       * Runs at call start, before the user has said anything, so the first
-       * filler or greeting is already on hand and the synthesis connection is
-       * warm. Best effort: a failure only means the later request pays setup.
-       * @param {string} text - phrase to prepare.
-       * @returns {Promise<void>} resolves when the phrase is cached or skipped.
-       */
-      async primePhrase(text) {
-        const speech = this.speech();
-        if (speech === null) return;
-        const key = this.phraseKey(text);
-        if (audioCache.has(key)) return;
-        const controller = new AbortController();
-        this.primeControllers.add(controller);
-        const timeout = setTimeout(() => controller.abort(), 15e3);
-        const chunks = [];
-        try {
-          const stream = unwrap(speech.synthesize(this.synthesisRequest(text), controller.signal));
-          for await (const chunk of stream) {
-            if (chunk?.audio) chunks.push(chunk);
-          }
-          if (chunks.length > 0) {
-            rememberPhrase(key, chunks);
-            trace("speech:primed");
-          }
-        } catch {
-        } finally {
-          clearTimeout(timeout);
-          this.primeControllers.delete(controller);
-        }
+      primePhrase(...args) {
+        return primePhrase(this, ...args);
       }
-      /** The short spoken placeholders a call can need before the answer. */
-      fillerPhrases() {
-        return [
-          t("嗯，我看一下。", "Mm, let me look."),
-          t("稍等，我看一下。", "One moment, let me look."),
-          t("好，我想想。", "Okay, let me think.")
-        ];
+      fillerPhrases(...args) {
+        return fillerPhrases(this, ...args);
       }
-      /**
-       * Pick the placeholder for this call, rotating between calls.
-       * @returns {string} one short phrase.
-       */
-      pickFillerPhrase() {
-        const phrases = this.fillerPhrases();
-        const phrase = phrases[this.fillerCursor % phrases.length];
-        this.fillerCursor += 1;
-        return phrase;
+      pickFillerPhrase(...args) {
+        return pickFillerPhrase(this, ...args);
       }
-      /** The phrase prepared for this call. */
-      fillerText() {
-        return this.fillerPhrase ?? this.fillerPhrases()[0];
+      fillerText(...args) {
+        return fillerText(this, ...args);
       }
-      /**
-       * Say something if the model is slow.
-       *
-       * A phone call cannot go silent for five seconds; a short filler keeps the
-       * conversation alive and tells the user the turn was accepted. The phrase
-       * was synthesized at call start, so it starts without another round trip.
-       */
-      armFiller() {
-        this.clearFiller();
-        const settings = this.settings ?? loadSettings();
-        const delay = Number(settings.fillerDelayMs ?? 1500);
-        if (!(delay > 0)) return;
-        this.fillerTimer = setTimeout(() => {
-          this.fillerTimer = null;
-          if (!this.awaiting || this.replyText !== "" || this.muted) return;
-          if (this.turnIndex > 1) return;
-          if (Date.now() - this.lastFillerAt < FILLER_MIN_INTERVAL_MS) return;
-          this.lastFillerAt = Date.now();
-          trace("filler:sent");
-          void this.speak(this.fillerText(), "filler");
-        }, delay);
+      armFiller(...args) {
+        return armFiller(this, ...args);
       }
-      /**
-       * Cancel the pending filler.
-       *
-       * If the answer starts while the placeholder is still playing, the
-       * placeholder is cut: the user wants the answer, not the rest of an
-       * acknowledgement booked for a slow model.
-       */
-      clearFiller() {
-        if (this.fillerTimer !== null) {
-          clearTimeout(this.fillerTimer);
-          this.fillerTimer = null;
-        }
-        const job = this.fillerJob;
-        this.fillerJob = null;
-        if (job === null) return;
-        job.done = true;
-        job.chunks = [];
-        try {
-          job.controller.abort();
-        } catch {
-        }
-        this.speaker?.stopTag(job.tag);
-        const index = this.jobs.indexOf(job);
-        if (index >= 0) this.jobs.splice(index, 1);
-        this.wakeJob(job);
-        job.resolve?.();
-        trace("filler:cut");
+      clearFiller(...args) {
+        return clearFiller(this, ...args);
       }
-      /** Drive the "waited Ns" counter shown while an answer is pending. */
-      startWaitClock() {
-        this.stopWaitClock();
-        const startedAt = Date.now();
-        this.waitTimer = setInterval(() => {
-          this.update({ waitedMs: Date.now() - startedAt });
-        }, 200);
+      startWaitClock(...args) {
+        return startWaitClock(this, ...args);
       }
-      /** Stop the pending-answer counter. */
-      stopWaitClock() {
-        if (this.waitTimer !== null) {
-          clearInterval(this.waitTimer);
-          this.waitTimer = null;
-        }
+      stopWaitClock(...args) {
+        return stopWaitClock(this, ...args);
       }
-      /**
-       * A short tick the moment the utterance is closed.
-       *
-       * Silence after speaking is what makes a call feel dead; a 40 ms blip
-       * confirms the utterance was captured before recognition has answered.
-       */
-      playTick() {
-        try {
-          this.playbackGuardUntil = Math.max(this.playbackGuardUntil, Date.now() + 180);
-          const context = this.speaker?.contextOf() ?? sharedAudioContext();
-          const oscillator = context.createOscillator();
-          const gain = context.createGain();
-          oscillator.frequency.value = 880;
-          gain.gain.setValueAtTime(1e-4, context.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.05, context.currentTime + 0.01);
-          gain.gain.exponentialRampToValueAtTime(1e-4, context.currentTime + 0.09);
-          oscillator.connect(gain);
-          gain.connect(context.destination);
-          oscillator.start();
-          oscillator.stop(context.currentTime + 0.1);
-        } catch {
-        }
+      playTick(...args) {
+        return playTick(this, ...args);
       }
-      /**
-       * Wait for the speech namespace to appear.
-       * @param {number} timeoutMs - how long to keep polling.
-       * @returns {Promise<any>} the service, or null when it never shows up.
-       */
-      async waitForSpeech(timeoutMs = 6e3) {
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          const found = this.speech();
-          if (found !== null) {
-            trace("speech:waited");
-            return found;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        }
-        return null;
+      waitForSpeech(...args) {
+        return waitForSpeech(this, ...args);
       }
-      /** Tell the Host this session is on a call, so it injects the call prompt. */
-      openPresence(sessionId) {
-        const service = personalHolder.service ?? remoteService(this.ctx, "personalAgent");
-        if (!service || typeof service.call !== "function" || !sessionId) return;
-        this.closePresence();
-        const abort = new AbortController();
-        this.presenceAbort = abort;
-        try {
-          const stream = service.call(sessionId, abort.signal);
-          this.presenceStream = stream;
-          const ready = Promise.withResolvers();
-          void (async () => {
-            try {
-              for await (const _ of stream) ready.resolve();
-            } catch {
-            } finally {
-              ready.resolve();
-            }
-          })();
-          trace("presence:open");
-          return Promise.race([
-            ready.promise,
-            new Promise((resolve) => setTimeout(resolve, 2e3))
-          ]);
-        } catch (error) {
-          trace(`presence:failed ${String(error?.message ?? error).slice(0, 80)}`);
-        }
+      openPresence(...args) {
+        return openPresence(this, ...args);
       }
-      /** Close the personal-agent call channel, restoring the normal prompt. */
-      closePresence() {
-        try {
-          this.presenceStream?.dispose?.();
-        } catch {
-        }
-        try {
-          this.presenceAbort?.abort();
-        } catch {
-        }
-        this.presenceStream = null;
-        this.presenceAbort = null;
+      closePresence(...args) {
+        return closePresence(this, ...args);
       }
-      /** Abandon whatever is queued or still streaming to the speaker. */
-      cutSpeech() {
-        this.speakGeneration += 1;
-        this.lastPlaybackAt = 0;
-        const jobs = this.jobs;
-        this.jobs = [];
-        for (const job of jobs) {
-          job.done = true;
-          try {
-            job.controller.abort();
-          } catch {
-          }
-          this.wakeJob(job);
-          job.resolve?.();
-        }
-        this.fillerJob = null;
-        this.speaker?.stop();
+      cutSpeech(...args) {
+        return cutSpeech(this, ...args);
       }
-      /** Run the call timer and publish elapsed seconds once per tick. */
-      startCallClock() {
-        this.stopCallClock();
-        this.durationStartedAt = Date.now();
-        this.durationSec = 0;
-        this.update({ duration: 0 });
-        this.durationTimer = setInterval(() => {
-          this.durationSec = Math.floor((Date.now() - this.durationStartedAt) / 1e3);
-          this.update({ duration: this.durationSec });
-        }, 1e3);
+      startCallClock(...args) {
+        return startCallClock(this, ...args);
       }
-      /** Stop the call timer and keep the last elapsed value. */
-      stopCallClock() {
-        if (this.durationTimer !== null) {
-          clearInterval(this.durationTimer);
-          this.durationTimer = null;
-        }
+      stopCallClock(...args) {
+        return stopCallClock(this, ...args);
       }
-      /**
-       * Start a call.
-       *
-       * The microphone is opened first and alone: that is the leg the user
-       * waits on before they can say anything. The speech catalog and the
-       * dedicated session are independent, so they run in the background and
-       * the dock switches to `listening` the moment the microphone is live.
-       * A slow session therefore costs nothing to the first sentence.
-       */
-      /**
-       * Dial.
-       * @param {{selfSessionId?: string}} [options] - target mode. An empty
-       *   target dials the global channel: a fresh timestamped Session inside
-       *   the 语音频道 folder. A target binds the call to that existing
-       *   conversation, and every turn then lands in its own transcript.
-       * @returns {Promise<void>} resolves once dialling settles.
-       */
       async start(options = {}) {
-        if (this.state.phase !== "idle" && this.state.phase !== "error") return;
-        const token = this.generation.next();
-        this.targetSessionId = typeof options.selfSessionId === "string" && options.selfSessionId !== "" ? options.selfSessionId : null;
-        this.settings = loadSettings();
-        this.endpoint.reset();
-        this.calibrateUntil = 0;
-        this.micMuted = false;
-        this.autoMuted = false;
-        this.autoMuteOverride = false;
-        this.speakerMuted = false;
-        this.unmutedVolume = Number(this.settings.volume) || 1;
-        this.speaker = new Speaker(this.unmutedVolume);
-        this.speaker.onIdle = () => this.settlePlayback();
-        this.fillerPhrase = null;
-        this.lastFillerAt = 0;
-        this.turnIndex = 0;
-        this.sessionStamp = "";
-        this.titleSummary = "";
-        this.update({
-          phase: "starting",
-          error: null,
-          userText: "",
-          assistantText: "",
-          recording: false,
-          stage: "",
-          waitedMs: 0,
-          activity: "",
-          agentActive: false,
-          agentMs: 0,
-          firstResponseMs: 0,
-          latency: null,
-          micMuted: false,
-          autoMuted: false,
-          speakerMuted: false
-        });
-        try {
-          if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-            throw new Error(t("这个界面拿不到麦克风：请用桌面端或 HTTPS 打开", "Microphone unavailable: use the desktop app or an HTTPS origin"));
-          }
-          await this.openMicrophone();
-        } catch (error) {
-          const name = error instanceof Error ? error.name : "";
-          const friendly = name === "NotAllowedError" ? new Error(t(
-            "麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试",
-            "Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry"
-          )) : name === "NotFoundError" || name === "OverconstrainedError" ? new Error(t(
-            "没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认",
-            "No microphone found: check the device, or pick System default under Settings → Voice channel"
-          )) : error;
-          this.report("microphone", friendly);
-          await this.stop(true, this.binding !== null);
-          return;
-        }
-        if (token.isStale()) {
-          this.stream?.getTracks().forEach((track) => track.stop());
-          this.stream = null;
-          return;
-        }
-        this.calibrateUntil = Date.now() + CALIBRATION_MS;
-        this.startCallClock();
-        this.update({ phase: "listening" });
-        const speechLeg = (async () => {
-          const speech = this.speech() ?? await this.waitForSpeech(3e3);
-          if (speech === null) {
-            throw new Error(t(
-              `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${this.remoteSummary()}）`,
-              `No speech plugin is mounted (mounted: ${this.remoteSummary()})`
-            ));
-          }
-          this.catalog = unwrap(await speech.catalog(new AbortController().signal));
-          return speech;
-        })();
-        const sessionLeg = this.openSessionOnce(token);
-        sessionLeg.catch(() => {
-        });
-        try {
-          await speechLeg;
-        } catch (error) {
-          if (token.isStale()) return;
-          this.report("speech", error);
-          await this.stop(true, false);
-          return;
-        }
-        if (token.isStale()) return;
-        this.fillerPhrase = this.pickFillerPhrase();
-        void this.primePhrase(this.fillerText());
-        try {
-          await sessionLeg;
-        } catch (error) {
-          if (token.isStale()) return;
-          this.report("session", error);
-          await this.stop(true, false);
-        }
+        return start(this, options);
       }
-      /**
-       * Publish a stage-tagged failure and keep the detail in the console.
-       * @param {string} stage - pipeline stage that failed.
-       * @param {unknown} error - thrown value.
-       */
       report(stage, error) {
-        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-        console.error(`[voice-global] ${stage} failed`, error);
-        this.update({ phase: "error", error: `${stage} · ${detail}` });
+        return report(this, stage, error);
       }
-      /**
-       * Resolve the dedicated Workspace the Host prepared for call history.
-       *
-       * The Host half creates and registers a `语音频道` workspace at startup.
-       * Its list can still be loading when the first call begins, so wait a
-       * moment before falling back to the active Workspace.
-       * @returns {Promise<string | null>} the Workspace id, or null when absent.
-       */
-      async openMicrophone() {
-        const settings = this.settings ?? loadSettings();
-        const deviceId = settings.inputDevice;
-        const audio = {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          ...deviceId ? { deviceId: { exact: deviceId } } : {}
-        };
-        const stream = await navigator.mediaDevices.getUserMedia({ audio });
-        this.stream = stream;
-        const context = this.speaker.contextOf();
-        this.deviceRate = context.sampleRate;
-        this.source = context.createMediaStreamSource(stream);
-        this.analyser = context.createAnalyser();
-        this.analyser.fftSize = 1024;
-        this.source.connect(this.analyser);
-        const processor = context.createScriptProcessor(2048, 1, 1);
-        this.processor = processor;
-        processor.onaudioprocess = (event) => {
-          this.onFrame(event.inputBuffer.getChannelData(0), context.sampleRate);
-        };
-        const sink = context.createGain();
-        sink.gain.value = 0;
-        this.sink = sink;
-        this.source.connect(processor);
-        processor.connect(sink);
-        sink.connect(context.destination);
+      openMicrophone(...args) {
+        return openMicrophone(this, ...args);
       }
-      /**
-       * Classify one analysis frame and drive recording or barge-in.
-       * @param {Float32Array} frame - time-domain samples.
-       * @param {number} rate - context sample rate in Hz.
-       */
-      onFrame(frame, rate) {
-        if (this.micIsMuted()) {
-          if (this.state.level !== 0) this.update({ level: 0 });
-          return;
-        }
-        const catalog = this.catalog ?? {};
-        const settings = this.settings ?? loadSettings();
-        const serverLimit = Number(catalog.maxUtteranceMs ?? 15e3);
-        const maxUtteranceMs = Math.max(1e3, Math.min(Number(settings.maxUtteranceMs ?? serverLimit), serverLimit) - 500);
-        const frameMs = frame.length / rate * 1e3;
-        const level = loudness(frame);
-        if (!this.recording && level > 2e-3) this.update({ level: Math.min(1, level * 14) });
-        if (!this.recording) {
-          this.preroll.push(new Float32Array(frame));
-          const keep = Math.ceil(PREROLL_MS / frameMs);
-          if (this.preroll.length > keep) this.preroll.shift();
-        }
-        const result = this.endpoint.push({
-          level,
-          frameMs,
-          nowMs: Date.now(),
-          recording: this.recording,
-          threshold: Number(settings.threshold ?? catalog.threshold ?? 0.012),
-          silenceMs: Number(settings.silenceMs ?? catalog.silenceMs ?? 900),
-          minSpeechMs: Number(settings.minSpeechMs ?? catalog.minSpeechMs ?? 0),
-          maxUtteranceMs,
-          calibrationEnd: this.calibrateUntil,
-          playing: this.speaker?.playing === true,
-          speaking: this.state.phase === "speaking",
-          playbackGuardUntil: this.playbackGuardUntil,
-          lastPlaybackAt: this.lastPlaybackAt
-        });
-        if (this.recording) {
-          this.utterance.push(new Float32Array(frame));
-          if (result.voiced) {
-            this.dropSpeculation("resumed");
-          } else {
-            this.maybeSpeculate(settings);
-          }
-          if (result.event === "endpoint" || result.event === "max-length") {
-            trace(`utterance:end ${Math.round(this.endpoint.elapsedMs)}ms of ${Math.round(maxUtteranceMs)}ms (silent ${Math.round(this.endpoint.silentMs)})`);
-            this.finishUtterance();
-          }
-          return;
-        }
-        if (result.event === "onset") {
-          this.beginUtterance();
-          return;
-        }
-        if (result.event === "barge-in") {
-          this.cutSpeech();
-          this.clearFiller();
-          this.interrupted = true;
-          this.muted = true;
-          this.update({ phase: "listening" });
-          this.beginUtterance();
-        }
+      onFrame(...args) {
+        return onFrame(this, ...args);
       }
-      /** Promote the pre-roll buffer into a fresh utterance. */
-      beginUtterance() {
-        this.recording = true;
-        this.clearFiller();
-        this.dropSpeculation("new-utterance");
-        this.speculationCount = 0;
-        this.update({ recording: true });
-        this.utterance = this.preroll.slice();
-        this.preroll = [];
-        this.endpoint.resetUtterance();
-        this.turnMarks = null;
-        this.update({ phase: "listening" });
+      beginUtterance(...args) {
+        return beginUtterance(this, ...args);
       }
-      /**
-       * Ask recognition about the audio captured so far, without closing the
-       * utterance.
-       *
-       * A natural pause usually lasts longer than the endpoint timer, so the
-       * request can run during that wait; when the pause does become the end of
-       * the utterance the transcript is already on its way. One proviso: the
-       * request only covers audio up to the start of this silence gap, which is
-       * exactly the speech that matters at an endpoint.
-       * @param {object} settings - current call settings.
-       */
-      maybeSpeculate(settings) {
-        const prefill = Number(settings.prefillSilenceMs ?? 250);
-        if (!(prefill > 0)) return;
-        if (this.speculation !== null) return;
-        if (this.speculationCount >= 2) return;
-        if (this.endpoint.silentMs < prefill) return;
-        const voiced = this.endpoint.elapsedMs - this.endpoint.silentMs;
-        if (voiced < 320) return;
-        if (this.utterance.length === 0) return;
-        const speech = this.speech();
-        if (speech === null) return;
-        const controller = new AbortController();
-        const frames = this.utterance.slice();
-        const startedAt = Date.now();
-        const promise = (async () => {
-          try {
-            const result = unwrap(await speech.transcribe({ wavBase64: wavOfFrames(frames, this.deviceRate || 48e3) }, controller.signal));
-            const text = String(result?.text ?? "").trim();
-            trace(`asr:speculated ${Date.now() - startedAt}ms ${text ? "hit" : "empty"}`);
-            return text;
-          } catch {
-            return "";
-          }
-        })();
-        this.speculation = { controller, promise, startedAt };
-        this.speculationCount += 1;
-        trace(`asr:speculate ${Math.round(voiced)}ms`);
+      maybeSpeculate(...args) {
+        return maybeSpeculate(this, ...args);
       }
-      /**
-       * Invalidate the provisional transcript, cancelling its request.
-       * @param {string} reason - why it was dropped, for the trace.
-       */
-      dropSpeculation(reason) {
-        const speculation = this.speculation;
-        if (speculation === null) return;
-        this.speculation = null;
-        try {
-          speculation.controller.abort();
-        } catch {
-        }
-        trace(`asr:speculation-drop ${reason}`);
+      dropSpeculation(...args) {
+        return dropSpeculation(this, ...args);
       }
-      /**
-       * Record the moment the answer's first audio is scheduled.
-       *
-       * Numbers are kept per turn so the dock can show where the delay went
-       * instead of only how long it felt.
-       */
-      markFirstAudio() {
-        const marks = this.turnMarks;
-        if (marks === null || marks.audioAt !== void 0) return;
-        marks.audioAt = Date.now();
-        const total = marks.audioAt - marks.endAt;
-        this.firstResponseMs = total;
-        const latency = {
-          total,
-          asr: marks.asrAt !== void 0 ? Math.max(0, marks.asrAt - marks.endAt) : null,
-          model: marks.promptAt !== void 0 && marks.deltaAt !== void 0 ? Math.max(0, marks.deltaAt - marks.promptAt) : null,
-          tts: marks.deltaAt !== void 0 ? Math.max(0, marks.audioAt - marks.deltaAt) : null
-        };
-        trace(`latency:first-audio ${total}ms (asr ${latency.asr ?? "—"} / model ${latency.model ?? "—"} / tts ${latency.tts ?? "—"})`);
-        this.update({ firstResponseMs: total, latency });
+      markFirstAudio(...args) {
+        return markFirstAudio(this, ...args);
       }
-      /** Watch the playback queue until it empties, then publish `listening`. */
-      scheduleSettle() {
-        if (this.settleTimer !== null) return;
-        this.settleTimer = setInterval(() => {
-          this.settlePlayback();
-          if (this.state.phase !== "speaking" || this.speaker === null) {
-            clearInterval(this.settleTimer);
-            this.settleTimer = null;
-          }
-        }, 400);
+      scheduleSettle(...args) {
+        return scheduleSettle(this, ...args);
       }
-      /**
-       * The assistant's own voice starts. Auto-mute steps aside for the whole
-       * playback so the user can barge in; a turn/step/tool event arms it again.
-       */
-      enterSpeaking() {
-        if (this.autoMuted) this.setAutoMuted(false);
-        this.update({ phase: "speaking" });
+      enterSpeaking(...args) {
+        return enterSpeaking(this, ...args);
       }
-      /**
-       * Leave `speaking` once the queue has drained; idempotent and safe to
-       * call from a timer, since the queue can run dry after the last promise
-       * has already settled.
-       */
-      settlePlayback() {
-        if (this.awaiting) return;
-        if (this.speaker?.playing) return;
-        if (this.state.phase === "speaking") this.update({ phase: "listening" });
+      settlePlayback(...args) {
+        return settlePlayback(this, ...args);
       }
-      /** Close the current utterance and send it for recognition. */
-      finishUtterance() {
-        if (!this.recording) return;
-        this.recording = false;
-        this.update({ recording: false });
-        this.endpoint.resetUtterance();
-        const frames = this.utterance;
-        this.utterance = [];
-        if (frames.length === 0) return;
-        const rate = this.deviceRate || 48e3;
-        const speculative = this.speculation;
-        this.speculation = null;
-        this.turnMarks = { endAt: Date.now() };
-        this.playTick();
-        void this.recognize(wavOfFrames(frames, rate), speculative);
+      finishUtterance(...args) {
+        return finishUtterance(this, ...args);
       }
-      /**
-       * Transcribe one utterance and submit it to the voice session.
-       * @param {string} wavBase64 - canonical base64 16 kHz WAV.
-       * @param {{ promise: Promise<string> } | null} speculative - provisional
-       *   transcript started during the endpoint wait, when one exists.
-       */
-      async recognize(wavBase64, speculative = null) {
-        const token = this.generation.currentToken();
-        const speech = this.speech();
-        if (speech === null) {
-          this.update({ phase: "listening" });
-          return;
-        }
-        this.update({ phase: "thinking", stage: "transcribing", sentAt: 0, waitedMs: 0 });
-        this.startWaitClock();
-        const marks = this.turnMarks ?? (this.turnMarks = { endAt: Date.now() });
-        const transcription = (async () => {
-          let text = "";
-          if (speculative !== null) {
-            text = await this.withDeadline(speculative.promise, 1e4, "");
-          }
-          if (text === "") {
-            marks.asrStart = Date.now();
-            const controller = new AbortController();
-            this.asrAbort = controller;
-            const abort = setTimeout(() => controller.abort(), 12e3);
-            try {
-              const result = unwrap(await this.withDeadline(
-                speech.transcribe({ wavBase64 }, controller.signal),
-                12e3,
-                { value: { text: "" } }
-              ));
-              text = String(result?.text ?? "").trim();
-            } finally {
-              clearTimeout(abort);
-              this.asrAbort = null;
-            }
-          }
-          marks.asrAt = Date.now();
-          return text;
-        })();
-        transcription.catch(() => {
-        });
-        if (this.binding === null) {
-          try {
-            await this.openSessionOnce(token);
-          } catch (error) {
-            if (token.isStale()) return;
-            this.report("session", error);
-            this.update({ phase: "listening" });
-            return;
-          }
-          if (token.isStale()) return;
-          if (this.binding === null) {
-            this.update({ phase: "listening" });
-            return;
-          }
-        }
-        try {
-          const text = await transcription;
-          this.asrAbort = null;
-          if (token.isStale()) return;
-          if (text === "") {
-            this.update({ phase: "listening" });
-            return;
-          }
-          this.update({ userText: text, assistantText: "", stage: "queued" });
-          this.titleFromUtterance(text);
-          const slot = this.acquireSubmit();
-          try {
-            await slot.wait;
-            if (token.isStale()) return;
-            let turnWait = null;
-            const turnTimeout = new Promise((resolve) => {
-              turnWait = setTimeout(resolve, 8e3);
-            });
-            await Promise.race([this.turnTail, turnTimeout]);
-            if (turnWait !== null) clearTimeout(turnWait);
-            if (token.isStale()) return;
-            this.closeTurn();
-            this.awaiting = true;
-            this.muted = false;
-            this.replyText = "";
-            this.pending = "";
-            this.seenEntries = /* @__PURE__ */ new Set();
-            this.spokenSentences = 0;
-            this.spokenOverflow = false;
-            this.update({ truncated: false });
-            this.turnTail = new Promise((resolve) => {
-              this.turnRelease = resolve;
-            });
-            this.turnOpen = true;
-            const mode = this.interrupted && this.awaiting ? "steer" : "queue";
-            this.interrupted = false;
-            marks.deltaAt = void 0;
-            marks.promptAt = Date.now();
-            trace(`prompt:${mode}`);
-            this.update({ stage: "sent", sentAt: Date.now() });
-            this.turnIndex += 1;
-            this.autoMuteOverride = false;
-            this.setAutoMuted(true);
-            this.armFiller();
-            await this.binding.session.prompt([{ type: "text", text }], mode);
-            this.armWatchdog();
-          } finally {
-            slot.release();
-          }
-        } catch (error) {
-          this.asrAbort = null;
-          if (token.isStale()) return;
-          this.stopWaitClock();
-          this.awaiting = false;
-          this.turnOpen = false;
-          this.clearFiller();
-          this.closeTurn();
-          this.update({ phase: "listening", error: error instanceof Error ? error.message : String(error) });
-        }
+      recognize(...args) {
+        return recognize(this, ...args);
       }
-      /**
-       * Await a promise with a deadline, falling back instead of hanging.
-       * @param {Promise<any>} promise - work to wait for.
-       * @param {number} ms - deadline.
-       * @param {any} fallback - value returned when the deadline wins.
-       * @returns {Promise<any>} the result or the fallback.
-       */
-      async withDeadline(promise, ms, fallback) {
-        let timer = null;
-        try {
-          return await Promise.race([
-            promise,
-            new Promise((resolve) => {
-              timer = setTimeout(() => resolve(fallback), ms);
-            })
-          ]);
-        } finally {
-          if (timer !== null) clearTimeout(timer);
-        }
+      withDeadline(...args) {
+        return withDeadline(this, ...args);
       }
-      /**
-       * Claim the right to own the next turn.
-       *
-       * Utterances are recognized in parallel, but only one may reset the turn
-       * state and submit after the previous answer settles.
-       * @returns {{ wait: Promise<void>, release: () => void }} the slot.
-       */
-      acquireSubmit() {
-        let release = () => {
-        };
-        const done = new Promise((resolve) => {
-          release = resolve;
-        });
-        const wait = this.submitTail;
-        this.submitTail = done;
-        return { wait, release };
+      acquireSubmit(...args) {
+        return acquireSubmit(this, ...args);
       }
-      /** Mark the active turn finished and let a queued utterance start. */
-      closeTurn() {
-        this.turnOpen = false;
-        if (this.watchdog !== null) {
-          clearTimeout(this.watchdog);
-          this.watchdog = null;
-        }
-        const release = this.turnRelease;
-        this.turnRelease = null;
-        if (typeof release === "function") release();
+      closeTurn(...args) {
+        return closeTurn(this, ...args);
       }
-      /** Fail the current turn if the reply never arrives. */
-      armWatchdog() {
-        if (!this.awaiting) return;
-        if (this.watchdog !== null) clearTimeout(this.watchdog);
-        this.watchdog = setTimeout(() => {
-          this.awaiting = false;
-          this.closeTurn();
-          this.cutSpeech();
-          this.update({ phase: "listening", error: t("回复超时", "Reply timed out") });
-        }, 12e4);
+      armWatchdog(...args) {
+        return armWatchdog(this, ...args);
       }
-      /**
-       * Human activity label for a tool call, so a long task never looks frozen.
-       * @param {string} name - tool name.
-       * @param {string} [rawArguments] - serialized arguments.
-       * @returns {string} short Chinese activity label.
-       */
-      activityFromTool(name, rawArguments) {
-        let args = null;
-        try {
-          args = rawArguments ? JSON.parse(rawArguments) : null;
-        } catch {
-          args = null;
-        }
-        const path = String(args?.file_path ?? args?.path ?? "");
-        const file = path === "" ? "" : path.split("/").pop();
-        const labels = {
-          write: "正在写文件",
-          edit: "正在改文件",
-          read: "正在读文件",
-          bash: "正在执行命令",
-          shell: "正在执行命令",
-          grep: "正在查找内容",
-          glob: "正在查找文件",
-          job_output: "正在等任务结果",
-          job_kill: "正在停止任务",
-          subagent: "正在等子代理",
-          wait_agent: "正在等子代理",
-          send_message: "正在联系代理",
-          ask_user_question: "正在等你回答",
-          preview_page: "正在预览页面",
-          look_design: "正在检查页面",
-          check_design: "正在检查页面",
-          read_image: "正在看图",
-          todo_write: "正在整理步骤"
-        };
-        const label = labels[name] ?? "正在处理";
-        const text = file === "" ? label : `${label} ${file}`;
-        return Array.from(text).length > 26 ? `${Array.from(text).slice(0, 26).join("")}…` : text;
+      activityFromTool(...args) {
+        return activityFromTool(this, ...args);
       }
-      /** Remember what the agent is doing while it runs tools. */
-      noteToolCall(data) {
-        if (!this.awaiting) return;
-        const activity = this.activityFromTool(String(data?.name ?? ""), data?.arguments);
-        this.update({ activity });
+      noteToolCall(...args) {
+        return noteToolCall(this, ...args);
       }
-      /** Start or refresh the "agent is working" indicator. */
-      touchAgent() {
-        if (this.agentActive) return;
-        this.agentActive = true;
-        this.agentSince = Date.now();
-        this.agentClock = setInterval(() => {
-          this.update({ agentMs: Date.now() - this.agentSince });
-        }, 500);
-        this.update({ agentActive: true, agentMs: 0 });
-        this.setAutoMuted(true);
+      touchAgent(...args) {
+        return touchAgent(this, ...args);
       }
-      /** Stop the agent-working indicator and its clock. */
-      endAgentWork() {
-        if (this.agentClock !== null) {
-          clearInterval(this.agentClock);
-          this.agentClock = null;
-        }
-        if (!this.agentActive) return;
-        this.agentActive = false;
-        this.autoMuteOverride = false;
-        this.setAutoMuted(false);
-        this.update({ agentActive: false, agentMs: 0 });
+      endAgentWork(...args) {
+        return endAgentWork(this, ...args);
       }
-      /**
-       * Track turn/tool events even when this client is not awaiting its own
-       * reply: a message typed in the main chat also starts a turn in the same
-       * Session, and the call card must show that work instead of a stale
-       * "speaking" label.
-       * @param {readonly object[]} entries - event-window entries.
-       */
-      trackAgentEvents(entries) {
-        for (const entry of entries ?? []) {
-          const event = entry?.event;
-          if (!event?.type) continue;
-          const key = entryKey(entry);
-          if (this.seenAgentEvents.has(key)) continue;
-          this.seenAgentEvents.add(key);
-          if (event.type === "turn/start" || event.type === "step/start") {
-            this.touchAgent();
-            this.setAutoMuted(true);
-          } else if (event.type === "tool/call") {
-            this.touchAgent();
-            const toolName = String(event.data?.name ?? "");
-            if (toolName === "ask_user_question") {
-              this.setAutoMuted(false);
-              this.update({ activity: t("正在等你回答", "Waiting for your answer") });
-            } else {
-              this.update({ activity: this.activityFromTool(toolName, event.data?.arguments) });
-            }
-          } else if (event.type === "turn/end" || event.type === "turn/failed") {
-            this.endAgentWork();
-            this.update({ activity: "" });
-          }
-        }
+      trackAgentEvents(...args) {
+        return trackAgentEvents(this, ...args);
       }
-      /** Fold one event-window publication into speakable text. */
-      onEventWindow() {
-        if (this.binding === null) return;
-        const snapshot = this.binding.eventSource.getSnapshot();
-        const change = snapshot.change;
-        if (!change) return;
-        this.trackAgentEvents(change.entries ?? (change.entry ? [change.entry] : []));
-        const fold = (entries, settled) => {
-          if (!this.awaiting) return;
-          const fresh = (entries ?? []).filter((entry) => {
-            const id = entryKey(entry);
-            if (this.seenEntries.has(id)) return false;
-            this.seenEntries.add(id);
-            return true;
-          });
-          this.consume(fresh, settled);
-        };
-        if (change.kind === "append") fold(change.entries, false);
-        else if (change.kind === "settle-assistant") fold(change.entry ? [change.entry] : [], true);
-        else if (change.kind === "replace") fold(change.entries, false);
+      onEventWindow(...args) {
+        return onEventWindow(this, ...args);
       }
-      /**
-       * Read assistant text out of newly arrived entries.
-       * @param {readonly object[]} entries - event-window entries.
-       * @param {boolean} settled - whether a durable settlement supersedes deltas.
-       */
-      consume(entries, settled) {
-        if (!this.awaiting) return;
-        for (const entry of entries ?? []) {
-          if (entry.type === "transient") {
-            const chunk = entry.event?.data?.chunk;
-            if (!chunk || chunk.type !== "text-delta") continue;
-            this.appendReply(chunk.text, false);
-            continue;
-          }
-          const event = entry.event;
-          if (!event) continue;
-          if (event.type === "tool/call") {
-            this.noteToolCall(event.data);
-            continue;
-          }
-          if (event.type === "tool/result") continue;
-          if (event.type === "assistant/message") {
-            if (this.replyText.trim() === "") {
-              const text = assistantTextOf(event);
-              if (text) this.appendReply(text, true);
-            }
-            this.flushReply();
-            this.awaiting = false;
-            this.closeTurn();
-            this.stopWaitClock();
-            if (this.watchdog !== null) {
-              clearTimeout(this.watchdog);
-              this.watchdog = null;
-            }
-            this.setAutoMuted(false);
-            this.update({ phase: this.speaker?.playing ? "speaking" : "listening", activity: "" });
-          } else if (event.type === "turn/end" || event.type === "turn/failed") {
-            this.flushReply();
-            this.update({ activity: "" });
-          }
-        }
-        if (settled && this.speaker?.playing) this.enterSpeaking();
+      consume(...args) {
+        return consume(this, ...args);
       }
-      /**
-       * Append streamed text and queue finished sentences for speech.
-       * @param {string} text - new text.
-       * @param {boolean} flush - treat the text as complete.
-       */
-      appendReply(text, flush) {
-        if (String(text).trim() !== "") this.clearFiller();
-        if (!text) return;
-        if (this.turnMarks !== null && this.turnMarks.promptAt !== void 0 && this.turnMarks.deltaAt === void 0) {
-          this.turnMarks.deltaAt = Date.now();
-        }
-        this.replyText += text;
-        this.pending += text;
-        this.update({ assistantText: this.replyText });
-        this.flushSentences(flush);
+      appendReply(...args) {
+        return appendReply(this, ...args);
       }
-      /** Drain every complete sentence from the pending buffer. */
-      flushSentences(flush) {
-        const settings = this.settings ?? loadSettings();
-        const maxChars = Number(settings.maxChars ?? this.catalog?.maxTextLength ?? DEFAULT_MAX_TEXT);
-        const eager = this.spokenSentences === 0 ? Number(settings.firstChunkChars ?? 0) : 0;
-        const { sentences, rest } = splitSentences(this.pending, flush, maxChars, eager);
-        this.pending = rest;
-        const cap = Number(settings.maxSpokenSentences ?? 0);
-        const budget = cap > 0 ? cap : Infinity;
-        for (const sentence of sentences) {
-          const clean = speakableSentence(sentence);
-          if (clean === "") continue;
-          if (this.muted) continue;
-          if (this.spokenSentences >= budget) {
-            if (!this.spokenOverflow) {
-              this.spokenOverflow = true;
-              this.update({ truncated: true });
-            }
-            continue;
-          }
-          this.spokenSentences += 1;
-          void this.speak(clean, "answer");
-        }
+      flushSentences(...args) {
+        return flushSentences(this, ...args);
       }
-      /** Speak whatever is left, then mark the turn idle. */
-      flushReply() {
-        this.flushSentences(true);
-        this.awaiting = false;
-        this.stopWaitClock();
-        if (this.watchdog !== null) {
-          clearTimeout(this.watchdog);
-          this.watchdog = null;
-        }
-        if (!this.speaker?.playing) this.update({ phase: "listening" });
+      flushReply(...args) {
+        return flushReply(this, ...args);
       }
-      /**
-       * Queue one sentence for synthesis and playback.
-       * @param {string} text - sentence to speak.
-       * @param {'answer'|'filler'} [kind] - answer audio updates the latency
-       *   readout; filler audio does not.
-       * @returns {Promise<void>} resolves when this sentence played or was cut.
-       */
       speak(text, kind = "answer") {
         return speak(this, text, kind);
       }

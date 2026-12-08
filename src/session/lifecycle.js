@@ -6,6 +6,10 @@
  * the channel keeps only state and the public API.
  */
 import { VOICE_WORKSPACE_TITLE } from '../shared/constants.js'
+import { CALIBRATION_MS } from '../shared/constants.js'
+import { loadSettings } from '../shared/settings.js'
+import { unwrap } from '../shared/remote.js'
+import { Speaker } from '../audio/speaker.js'
 import { trace } from '../shared/debug.js'
 import { t } from '../shared/i18n.js'
 
@@ -291,3 +295,136 @@ import { t } from '../shared/i18n.js'
       }
 
       /** Open the microphone and start the utterance state machine. */
+
+export async function start(channel, options = {}) {
+        if (channel.state.phase !== 'idle' && channel.state.phase !== 'error') return
+        const token = channel.generation.next()
+        // The target is fixed for the whole call: a conversation call must never
+        // leak turns into 语音频道, and vice versa.
+        channel.targetSessionId = typeof options.selfSessionId === 'string' && options.selfSessionId !== ''
+          ? options.selfSessionId
+          : null
+        channel.settings = loadSettings()
+        // Every call starts by measuring the room again: the laptop may have
+        // moved from a quiet desk to a café since the last one.
+        channel.endpoint.reset()
+        channel.calibrateUntil = 0
+        channel.micMuted = false
+        channel.autoMuted = false
+        channel.autoMuteOverride = false
+        channel.speakerMuted = false
+        channel.unmutedVolume = Number(channel.settings.volume) || 1
+        channel.speaker = new Speaker(channel.unmutedVolume)
+        channel.speaker.onIdle = () => channel.settlePlayback()
+        channel.fillerPhrase = null
+        channel.lastFillerAt = 0
+        channel.turnIndex = 0
+        channel.sessionStamp = ''
+        channel.titleSummary = ''
+        channel.update({
+          phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
+          stage: '', waitedMs: 0, activity: '', agentActive: false, agentMs: 0, firstResponseMs: 0, latency: null,
+          micMuted: false, autoMuted: false, speakerMuted: false,
+        })
+        // Microphone first: permission can take a second on its own.
+        try {
+          if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+            throw new Error(t('这个界面拿不到麦克风：请用桌面端或 HTTPS 打开', 'Microphone unavailable: use the desktop app or an HTTPS origin'))
+          }
+          await channel.openMicrophone()
+        } catch (error) {
+          const name = error instanceof Error ? error.name : ''
+          const friendly = name === 'NotAllowedError'
+            ? new Error(t(
+              '麦克风没有授权：打开「系统设置 → 隐私与安全性 → 麦克风」，勾选 DeepSeek Harness，然后点重试',
+              'Microphone not allowed: enable DeepSeek Harness under System Settings → Privacy & Security → Microphone, then retry',
+            ))
+            : name === 'NotFoundError' || name === 'OverconstrainedError'
+              ? new Error(t(
+                '没找到可用的麦克风：检查设备连接，或在设置 → 语音频道里换成系统默认',
+                'No microphone found: check the device, or pick System default under Settings → Voice channel',
+              ))
+              : error
+          channel.report('microphone', friendly)
+          // A microphone failure must not tear down a session we already hold:
+          // keeping it lets the next attempt skip session creation.
+          await channel.stop(true, channel.binding !== null)
+          return
+        }
+        // Hanging up while the permission prompt was open: the microphone is
+        // live, but this call is gone. Release it instead of booking a stream
+        // onto a stopped channel.
+        if (token.isStale()) {
+          channel.stream?.getTracks().forEach(track => track.stop())
+          channel.stream = null
+          return
+        }
+        // Start measuring the room only now: before the stream is live the
+        // analyser sees nothing, and a speech detector with no baseline is
+        // exactly what opened junk turns in a noisy room.
+        channel.calibrateUntil = Date.now() + CALIBRATION_MS
+        channel.startCallClock()
+        channel.update({ phase: 'listening' })
+
+        // Recognition/synthesis and the session open behind a live microphone.
+        const speechLeg = (async () => {
+          const speech = channel.speech() ?? await channel.waitForSpeech(3000)
+          if (speech === null) {
+            // Report what the client can actually see: without this the card
+            // cannot distinguish a slow mount from a plugin that never mounted.
+            throw new Error(t(
+              `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${channel.remoteSummary()}）`,
+              `No speech plugin is mounted (mounted: ${channel.remoteSummary()})`,
+            ))
+          }
+          channel.catalog = unwrap(await speech.catalog(new AbortController().signal))
+          return speech
+        })()
+        const sessionLeg = channel.openSessionOnce(token)
+        // The session leg is awaited below; mark it handled in the meantime so
+        // a fast failure is not reported as an unhandled rejection.
+        sessionLeg.catch(() => {})
+
+        try {
+          await speechLeg
+        } catch (error) {
+          if (token.isStale()) return
+          channel.report('speech', error)
+          await channel.stop(true, false)
+          return
+        }
+        if (token.isStale()) return
+        // Warm the cached filler while the user says their first sentence. The
+        // phrase rotates between calls, so consecutive calls do not open with
+        // the same recorded acknowledgement.
+        channel.fillerPhrase = channel.pickFillerPhrase()
+        void channel.primePhrase(channel.fillerText())
+        try {
+          await sessionLeg
+        } catch (error) {
+          if (token.isStale()) return
+          channel.report('session', error)
+          await channel.stop(true, false)
+        }
+      }
+
+      /**
+       * Publish a stage-tagged failure and keep the detail in the console.
+       * @param {string} stage - pipeline stage that failed.
+       * @param {unknown} error - thrown value.
+       */
+
+export function report(channel, stage, error) {
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        console.error(`[voice-global] ${stage} failed`, error)
+        channel.update({ phase: 'error', error: `${stage} · ${detail}` })
+      }
+
+      /**
+       * Resolve the dedicated Workspace the Host prepared for call history.
+       *
+       * The Host half creates and registers a `语音频道` workspace at startup.
+       * Its list can still be loading when the first call begins, so wait a
+       * moment before falling back to the active Workspace.
+       * @returns {Promise<string | null>} the Workspace id, or null when absent.
+       */
