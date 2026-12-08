@@ -73,11 +73,18 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
 
         const controls = createControls({ h, draft, set })
 
-        const theme = typeof document !== 'undefined'
+        const hostTheme = () => (typeof document !== 'undefined'
           && (document.documentElement?.dataset?.theme === 'dark'
-            || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? '')))
+            || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? ''))))
           ? 'dark'
           : 'light'
+        const [theme, setTheme] = React.useState(hostTheme)
+        React.useEffect(() => {
+          if (typeof MutationObserver !== 'function' || typeof document === 'undefined') return () => {}
+          const observer = new MutationObserver(() => setTheme(hostTheme()))
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+          return () => observer.disconnect()
+        }, [])
         const tabs = [
           ['service', t('语音服务', 'Speech service')],
           ['general', t('通用', 'General')],
@@ -96,6 +103,7 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           className: 'sp vg-set',
           'data-dir': 'a',
           'data-theme': theme,
+          style: { width: '100%', maxWidth: 610, margin: '0 auto', boxSizing: 'border-box' },
           role: 'region',
           'aria-label': t(VOICE_WORKSPACE_TITLE, 'Voice channel'),
         },

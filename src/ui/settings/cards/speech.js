@@ -157,7 +157,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           }
         }
 
-        const provider = (key, label) => h('div', { className: 'vg-set-seg', role: 'group', 'aria-label': label },
+        const provider = (key, label) => h('div', { className: 'sp-seg', role: 'group', 'aria-label': label },
           h('button', {
             type: 'button',
             'aria-pressed': String(providers[key] === 'doubao'),
@@ -173,7 +173,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
         const credential = (key, label, nowConfigured) => h('input', {
           key,
           type: 'password',
-          className: 'vg-set-input',
+          className: 'sp-input',
           value: draft[key],
           autoComplete: 'off',
           placeholder: nowConfigured
@@ -182,62 +182,90 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           onChange: event => setDraft({ ...draft, [key]: event.target.value }),
         })
 
-        const ready = catalog !== null && failure === ''
-        return h('div', { className: 'vg-set-card' },
-          h('div', { className: 'vg-set-card-head' },
-            t('语音服务', 'Speech service'),
-            h('span', { className: 'sub' }, catalog
-              ? t('豆包 · 已保存 · 未验证', 'Doubao · saved · not verified')
-              : failure ? t('不可用', 'Unavailable') : t('检查中…', 'Checking…')),
-          ),
-          h('div', { className: 'vg-set-row' },
-            h('span', { className: 'vg-set-key' }, t('识别', 'Recognition'), h('small', null, t('你在说什么', 'What you say'))),
-            h('div', { className: 'vg-set-ctl' }, provider('asrProvider', t('识别', 'Recognition'))),
-            h('span', { className: 'vg-set-val' }, failure ? t('不可用', 'Down') : RECOGNITION_SELF_CHECK_HINT),
-          ),
-          h('div', { className: 'vg-set-row' },
-            h('span', { className: 'vg-set-key' }, t('合成', 'Synthesis'), h('small', null, t('它用什么声音', 'How it sounds'))),
-            h('div', { className: 'vg-set-ctl' }, provider('ttsProvider', t('合成', 'Synthesis'))),
-          ),
-          h('div', { className: 'vg-set-row', style: { alignItems: 'flex-start' } },
-            h('span', { className: 'vg-set-key' }, t('自检', 'Self-check'), h('small', null, t('真的合成一句', 'A real synthesis request'))),
-            h('div', { className: 'vg-set-ctl', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
-              h('button', {
-                type: 'button',
-                className: 'vg-set-btn',
-                disabled: checking || busy,
-                onClick: () => void runCheck(),
-              }, checking ? t('测试中…', 'Testing…') : t('试一句', 'Try it')),
-              h('div', { className: 'vg-set-check', 'data-state': check?.state ?? 'idle' },
-                checking
-                  ? t('正在合成一句「测试」…', 'Synthesizing one short sentence…')
-                  : check === null
-                    ? t('还没验证：点「试一句」会真合成一小段音频，结果只留这次打开里。',
-                      'Not verified yet: “Try it” synthesizes one short sentence; the result is not saved.')
-                    : check.state === 'ok'
-                      ? t(`合成可用 · ${check.provider}`, `Synthesis works · ${check.provider}`)
-                      : t(`合成失败 · ${check.provider} · ${check.reason}`, `Synthesis failed · ${check.provider} · ${check.reason}`)),
+        const apiKeyConfigured = credentials?.apiKey?.configured === true
+        const providerLabel = providers.ttsProvider === 'doubao' ? t('豆包', 'Doubao') : 'DeepSeek'
+        const resultState = check?.state ?? 'idle'
+        const resultStatus = checking
+          ? t('测试中…', 'Testing…')
+          : check === null ? t('未验证', 'Not verified')
+            : check.state === 'ok' ? t('可用', 'Works') : t('失败', 'Failed')
+        return h('div', { style: { display: 'grid', gap: 12 } },
+          // Card 1: service status + self-check.
+          h('section', { className: 'sp-card' },
+            h('div', { className: 'sp-card-head' },
+              h('h3', null, t('服务状态', 'Service status')),
+              h('span', { className: 'sp-card-note' }, `${providerLabel} · `,
+                h('span', { className: 'sp-tag', 'data-ok': String(apiKeyConfigured) },
+                  apiKeyConfigured ? t('已配置', 'Configured') : t('未配置', 'Not configured'))),
+            ),
+            h('div', { className: 'sp-check' },
+              h('div', { className: 'sp-check-head' },
+                h('div', { className: 'sp-check-copy' },
+                  h('b', null, t('自检', 'Self-check')),
+                  h('p', null, t('会真合成一句 1 秒的「测试」，消耗一次合成额度；结果只留这次打开里。',
+                    'Synthesizes one short sentence for real; the result is not saved.'))),
+                h('button', {
+                  type: 'button',
+                  className: 'sp-btn primary sm',
+                  disabled: checking || busy,
+                  onClick: () => void runCheck(),
+                }, checking ? t('测试中…', 'Testing…') : t('试一句', 'Try it')),
+              ),
+              h('ul', { className: 'sp-results' },
+                h('li', { className: 'sp-result', 'data-state': resultState },
+                  h('span', { className: 'sp-ic' }, check?.state === 'ok' ? '✓' : check?.state === 'fail' ? '✕' : '–'),
+                  h('div', { className: 'sp-result-main' },
+                    h('div', { className: 'sp-result-line' },
+                      h('b', null, t('合成', 'Synthesis')),
+                      h('span', null, resultStatus),
+                      h('em', null, providerLabel),
+                      check?.state === 'fail' && check.reason ? h('i', null, check.reason) : null))),
+                h('li', { className: 'sp-result', 'data-state': 'idle' },
+                  h('span', { className: 'sp-ic' }, '–'),
+                  h('div', { className: 'sp-result-main' },
+                    h('div', { className: 'sp-result-line' },
+                      h('b', null, t('识别', 'Recognition')),
+                      h('span', null, RECOGNITION_SELF_CHECK_HINT))))),
             ),
           ),
-          failure ? h('div', { className: 'vg-set-error' }, failure) : null,
-          h('details', { className: 'vg-set-details', open: !(credentials?.apiKey?.configured ?? false) },
-            h('summary', null, t('豆包凭据', 'Doubao credentials')),
-            h('div', { className: 'vg-set-creds' },
-              h('div', { className: 'vg-set-key' }, t('豆包 API Key', 'Doubao API key')),
-              credential('apiKey', 'apiKey', credentials?.apiKey?.configured === true),
-              h('div', { className: 'vg-set-key', style: { marginTop: 4 } }, t('旧控制台 App ID', 'Legacy App ID')),
-              credential('appId', 'appId', credentials?.appId?.configured === true),
-              h('div', { className: 'vg-set-key' }, t('旧控制台 Access Token', 'Legacy access token')),
-              credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true),
-            ),
-            h('p', { className: 'vg-set-note' },
-              t('API Key 优先；也可以填旧控制台的 App ID + Access Token。凭据保存在宿主凭据库，不会回显。',
-                'The API key takes priority; the legacy App ID + Access token also works. Credentials are stored by the Host and never echoed.')),
-          ),
-          h('div', { className: 'vg-set-row', style: { justifyContent: 'flex-end' } },
-            note ? h('span', { className: 'vg-set-val', style: { marginLeft: 0, marginRight: 'auto' } }, note) : null,
-            h('button', { type: 'button', className: 'vg-set-btn primary', disabled: busy, onClick: () => void save() },
-              busy ? t('保存中…', 'Saving…') : t('应用', 'Apply')),
+          // Card 2: providers and credentials.
+          h('section', { className: 'sp-card' },
+            h('div', { className: 'sp-card-head' },
+              h('h3', null, t('语音服务商与凭据', 'Providers and credentials')),
+              h('span', { className: 'sp-card-note' }, t('凭据存在宿主凭据库', 'Stored by the Host'))),
+            failure ? h('div', { className: 'sp-error' }, failure) : null,
+            h('div', { className: 'sp-row' },
+              h('span', { className: 'sp-key' }, t('识别', 'Recognition')),
+              h('div', { className: 'sp-ctl' }, provider('asrProvider', t('识别', 'Recognition'))),
+              h('span', { className: 'sp-val' }, failure ? t('不可用', 'Down') : t('通话时验证', 'Verify in a call'))),
+            h('div', { className: 'sp-row' },
+              h('span', { className: 'sp-key' }, t('合成', 'Synthesis')),
+              h('div', { className: 'sp-ctl' }, provider('ttsProvider', t('合成', 'Synthesis'))),
+              h('span', { className: 'sp-val' }, providerLabel)),
+            h('div', { className: 'sp-row', style: { alignItems: 'flex-start' } },
+              h('span', { className: 'sp-key' }, t('豆包 API Key', 'Doubao API key')),
+              h('div', { className: 'sp-ctl', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
+                credential('apiKey', 'apiKey', apiKeyConfigured),
+                h('details', { className: 'sp-more', open: !apiKeyConfigured },
+                  h('summary', null, t('旧版控制台凭据（App ID + Access Token）', 'Legacy console credentials')),
+                  h('div', { className: 'sp-more-body' },
+                    credential('appId', 'appId', credentials?.appId?.configured === true),
+                    credential('accessToken', 'accessToken', credentials?.accessToken?.configured === true),
+                    h('p', { className: 'sp-hint' },
+                      t('API Key 优先；旧版凭据同样有效，保存在宿主凭据库，不会回显。',
+                        'The API key takes priority; legacy credentials also work and are never echoed.')))))),
+            h('div', { className: 'sp-row' },
+              h('span', { className: 'sp-key' }, t('DeepSeek 凭据', 'DeepSeek credentials')),
+              h('div', { className: 'sp-ctl' },
+                h('span', { className: 'sp-tag', 'data-ok': String(deepseek === true) },
+                  deepseek === null ? t('未知', 'Unknown') : deepseek ? t('已配置', 'Configured') : t('未配置', 'Not configured'))),
+              h('span', { className: 'sp-val' }, t('复用 DEEPSEEK_API_KEY', 'Reuses DEEPSEEK_API_KEY'))),
+            h('div', { className: 'sp-foot' },
+              h('a', { className: 'sp-link', href: 'https://console.volcengine.com/speech/service/8', target: '_blank', rel: 'noreferrer' },
+                t('去豆包控制台开通 →', 'Open Doubao console →')),
+              note ? h('span', { className: 'sp-val' }, note) : null,
+              h('button', { type: 'button', className: 'sp-btn', disabled: busy, onClick: () => void save() },
+                busy ? t('保存中…', 'Saving…') : t('应用', 'Apply'))),
           ),
         )
       }
