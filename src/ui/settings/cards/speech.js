@@ -2,6 +2,7 @@
  * The "speech service" settings card: providers, credentials and status.
  */
 import { t } from '../../../shared/i18n.js'
+import { CREDENTIAL_REFS } from '../../../shared/constants.js'
 import { unwrap } from '../../../shared/remote.js'
 
 export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
@@ -19,6 +20,8 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
   return function VoiceServiceSettings() {
         const [catalog, setCatalog] = React.useState(null)
         const [credentials, setCredentials] = React.useState(null)
+        /** DeepSeek ref is not in catalog(); undefined means "cannot tell". */
+        const [deepseek, setDeepseek] = React.useState(null)
         const [formState, setFormState] = React.useState(null)
         const [providers, setProviders] = React.useState({ asrProvider: '', ttsProvider: '' })
         const [draft, setDraft] = React.useState({ apiKey: '', appId: '', accessToken: '' })
@@ -62,9 +65,14 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             const remote = ctx.remote
             if (next.credentialRefs && remote?.credentials) {
               try {
-                const response = await remote.credentials.describe(Object.values(next.credentialRefs))
+                // C11: probe the Doubao refs from catalog() plus the DeepSeek ref,
+                // which catalog() never reports. Booleans only, values never read.
+                const refs = [...Object.values(next.credentialRefs), CREDENTIAL_REFS.deepseekApiKey]
+                const response = await remote.credentials.describe(refs)
                 if (response?.ok) {
                   const infos = response.value
+                  const known = infos[CREDENTIAL_REFS.deepseekApiKey]
+                  setDeepseek(known && typeof known.configured === 'boolean' ? known.configured : null)
                   setCredentials({
                     apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
                     appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },

@@ -138,7 +138,7 @@ export async function recognize(channel, wavBase64, speculative = null) {
           // A failed submission must not leave the next utterance waiting on a
           // turn that will never settle.
           channel.closeTurn()
-          channel.update({ phase: 'listening', error: error instanceof Error ? error.message : String(error) })
+          channel.report('asr', error)
         }
       }
 

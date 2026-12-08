@@ -46,3 +46,11 @@ export const CALIBRATION_MS = 250
 export const FILLER_MIN_INTERVAL_MS = 25000
 /** Hard cap for one synthesis request, lowered by the provider catalog. */
 export const DEFAULT_MAX_TEXT = 600
+
+/** Credential refs the settings page probes (C11). */
+export const CREDENTIAL_REFS = {
+  deepseekApiKey: 'DEEPSEEK_API_KEY',
+  speechApiKey: 'SPEECH_API_KEY',
+  speechAppId: 'SPEECH_APP_ID',
+  speechAccessToken: 'SPEECH_ACCESS_TOKEN',
+}

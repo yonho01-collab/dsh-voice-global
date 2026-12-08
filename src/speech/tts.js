@@ -141,6 +141,7 @@ export function startJob(channel, job) {
     job.failure = error
     job.done = true
     wakeJob(job)
+    channel.report('tts', error)
     trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`)
     return
   }

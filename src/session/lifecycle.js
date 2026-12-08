@@ -10,6 +10,7 @@ import { CALIBRATION_MS } from '../shared/constants.js'
 import { loadSettings } from '../shared/settings.js'
 import { unwrap } from '../shared/remote.js'
 import { Speaker } from '../audio/speaker.js'
+import { describeFailure } from '../shared/errors.js'
 import { trace } from '../shared/debug.js'
 import { t } from '../shared/i18n.js'
 
@@ -415,10 +416,12 @@ export async function start(channel, options = {}) {
        */
 
 export function report(channel, stage, error) {
-        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-        console.error(`[voice-global] ${stage} failed`, error)
-        channel.update({ phase: 'error', error: `${stage} · ${detail}` })
-      }
+  console.error(`[voice-global] ${stage} failed`, error)
+  const failure = describeFailure(stage, error)
+  // `invalid-request` is a caller bug: log it, never show it as a user error.
+  if (failure === null) return
+  channel.update({ phase: 'error', error: failure })
+}
 
       /**
        * Resolve the dedicated Workspace the Host prepared for call history.

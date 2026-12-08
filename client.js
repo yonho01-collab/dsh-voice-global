@@ -22,6 +22,12 @@ var PREROLL_MS = 320;
 var CALIBRATION_MS = 250;
 var FILLER_MIN_INTERVAL_MS = 25e3;
 var DEFAULT_MAX_TEXT = 600;
+var CREDENTIAL_REFS = {
+  deepseekApiKey: "DEEPSEEK_API_KEY",
+  speechApiKey: "SPEECH_API_KEY",
+  speechAppId: "SPEECH_APP_ID",
+  speechAccessToken: "SPEECH_ACCESS_TOKEN"
+};
 
 // src/bus.js
 var BUS = BUS_EVENTS;
@@ -399,13 +405,64 @@ function trace(message) {
   console.info(`[${LOG_TAG}] ${message}`);
 }
 
-// src/shared/remote.js
-function unwrap(value) {
+// src/shared/errors.js
+var STAGE_LABELS = {
+  asr: "识别",
+  tts: "合成",
+  session: "会话",
+  microphone: "麦克风",
+  speech: "语音服务"
+};
+function failureParts(error) {
+  const code = String(error?.code ?? error?.error?.code ?? "");
+  const details = error?.details ?? error?.data ?? error?.error?.details ?? error?.error?.data ?? {};
+  const message = String(error?.message ?? error?.error?.message ?? "");
+  return { code, details: details && typeof details === "object" ? details : {}, message };
+}
+function failureReason(code, details) {
+  if (code === "missing-credentials") return "未配置语音凭据";
+  if (code === "invalid-request") return null;
+  if (code === "provider-failed") {
+    const reason = String(details?.reason ?? "");
+    if (reason === "rejected") return "请求被拒绝（凭据或额度）";
+    if (reason === "network") return "网络失败";
+    if (reason === "timeout") return "请求超时";
+    if (reason === "protocol") return "服务返回异常";
+    if (reason === "audio" || reason === "text" || reason === "voice") return "请求参数被拒绝";
+    return "服务返回异常";
+  }
+  return "服务返回异常";
+}
+function describeFailure(stage, error) {
+  const { code, details } = failureParts(error);
+  const reason = failureReason(code, details);
+  if (reason === null) return null;
+  const label = STAGE_LABELS[stage] ?? "语音服务";
+  return {
+    code,
+    details,
+    stage,
+    reason,
+    message: `${label}失败 · ${reason}`
+  };
+}
+function unwrapRemote(value) {
   if (value && typeof value === "object" && "ok" in value) {
-    if (!value.ok) throw new Error(`${LOG_TAG}: ${String(value.error?.code ?? "remote failure")}`);
+    if (!value.ok) {
+      const failure = value.error ?? {};
+      const error = new Error(String(failure.code ?? "remote failure"));
+      error.code = failure.code;
+      error.details = failure.details ?? failure.data ?? {};
+      throw error;
+    }
     return value.value;
   }
   return value;
+}
+
+// src/shared/remote.js
+function unwrap(value) {
+  return unwrapRemote(value);
 }
 var speechHolder = { service: null };
 var personalHolder = { service: null };
@@ -499,6 +556,7 @@ function startJob(channel, job) {
     job.failure = error;
     job.done = true;
     wakeJob(job);
+    channel.report("tts", error);
     trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`);
     return;
   }
@@ -2247,6 +2305,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
   return function VoiceServiceSettings() {
     const [catalog, setCatalog] = React.useState(null);
     const [credentials, setCredentials] = React.useState(null);
+    const [deepseek, setDeepseek] = React.useState(null);
     const [formState, setFormState] = React.useState(null);
     const [providers, setProviders] = React.useState({ asrProvider: "", ttsProvider: "" });
     const [draft, setDraft] = React.useState({ apiKey: "", appId: "", accessToken: "" });
@@ -2291,9 +2350,12 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         const remote = ctx.remote;
         if (next.credentialRefs && remote?.credentials) {
           try {
-            const response = await remote.credentials.describe(Object.values(next.credentialRefs));
+            const refs = [...Object.values(next.credentialRefs), CREDENTIAL_REFS.deepseekApiKey];
+            const response = await remote.credentials.describe(refs);
             if (response?.ok) {
               const infos = response.value;
+              const known = infos[CREDENTIAL_REFS.deepseekApiKey];
+              setDeepseek(known && typeof known.configured === "boolean" ? known.configured : null);
               setCredentials({
                 apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
                 appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
@@ -3064,9 +3126,10 @@ async function start(channel, options = {}) {
   }
 }
 function report(channel, stage, error) {
-  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   console.error(`[voice-global] ${stage} failed`, error);
-  channel.update({ phase: "error", error: `${stage} · ${detail}` });
+  const failure = describeFailure(stage, error);
+  if (failure === null) return;
+  channel.update({ phase: "error", error: failure });
 }
 
 // src/speech/filler.js
@@ -3590,7 +3653,7 @@ async function recognize(channel, wavBase64, speculative = null) {
     channel.turnOpen = false;
     channel.clearFiller();
     channel.closeTurn();
-    channel.update({ phase: "listening", error: error instanceof Error ? error.message : String(error) });
+    channel.report("asr", error);
   }
 }
 function maybeSpeculate(channel, settings) {
