@@ -59,15 +59,16 @@ cd dsh-voice-global
 dsh plugin --profile desktop add "$PWD"
 ```
 
-> 目前**没有可用的发布包**：GitHub 上的 Release 资产停在旧版本，装它会拿到几版之前的代码。
-
-发布之后换成指向 Release 安装包的固定命令（永远指向最新版，不用改版本号）：
+> 从 **0.10.0** 起有可用的发布包了。要装发布版，用下面这条（永远指向最新版，不用改版本号）：
 >
 > ```sh
 > dsh plugin --profile desktop add https://github.com/yonho01-collab/dsh-voice-global/releases/latest/download/dsh-voice-global.tgz
 > ```
 >
-> 要固定版本或回滚，换成带 tag 的形式：`.../releases/download/<tag>/dsh-voice-global-<版本号>.tgz`。
+> 要固定版本或回滚，换成带 tag 的形式：`.../releases/download/<tag>/dsh-voice-global-<版本号>.tgz`，例如
+> `.../releases/download/v0.10.0/dsh-voice-global-0.10.0.tgz`、回滚用 `.../releases/download/v0.9.0/dsh-voice-global-0.9.0.tgz`。
+>
+> 回滚后**别只看插件列表里的版本号**：0.10.0 RC 时期的包也写成过 `0.9.0`。装完用 `shasum -a 256 ~/.dsh/profiles/desktop/node_modules/dsh-voice-global/client.js` 核对。
 
 **在 DSH 界面里装本地目录**
 
