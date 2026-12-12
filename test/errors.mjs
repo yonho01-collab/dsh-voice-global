@@ -627,36 +627,78 @@ function textOf(node) {
   return ''
 }
 
-/** 自检入口：设置页里找「自检 / 试一句 / 测试」按钮，并断言它不碰通话状态。 */
+/** 自检入口：设置页语音服务卡上的「试一句」，必须真的能点到，且不碰通话状态。 */
 async function checkSelfCheckIsolation() {
   const channel = new VoiceChannel({ sessions: {}, remote: {}, effect() {}, slots: {} })
   channel.update({ phase: 'listening', duration: 12 })
   const before = channel.getSnapshot()
   const page = plugin.__test__.makeSettingsPage
-  if (typeof page !== 'function') return skip('C12 · 自检不改通话状态', 'makeSettingsPage 未导出')
-
-  // 自检失败路径：合成被拒绝。失败也不许把通话打成 error。
-  const speechPlan = makeFailingSpeech({ at: 'synthesize', shape: 'envelope', code: 'provider-failed', details: { operation: 'tts', reason: 'rejected' } })
-  const credentials = { async describe() { return { ok: true, value: {} } }, async set() { return { ok: true } } }
+  const cards = plugin.__test__.cardComponents
+  if (typeof page !== 'function' || cards?.speech === undefined) {
+    check(false, 'C12 · 测试入口齐备（makeSettingsPage + cardComponents.speech）', {
+      page: typeof page,
+      cards: Object.keys(cards ?? {}),
+    })
+    return
+  }
+  // 合成按真实契约走：begin() 拿帧流，stream() 吐第一块音频。
+  const calls = { catalog: 0, synthesize: 0 }
+  const speechPlan = {
+    calls,
+    catalog: async () => {
+      calls.catalog += 1
+      return { asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' }, voices: [] }
+    },
+    // The real service is an async generator: `for await` over synthesize().
+    async *synthesize() {
+      calls.synthesize += 1
+      yield { audio: Buffer.from('tag#0', 'utf8').toString('base64'), sampleRate: 24000 }
+    },
+  }
+  const credentials = { async describe() { return { ok: true, value: {} } }, async set() {} }
+  const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
+  const configForms = {
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', value: { ...formValue } }),
+      update: async () => true,
+    }),
+  }
   const context = {
     remote: { namespaces: new Map([['voiceSpeech', { service: speechPlan }]]), credentials },
-    sessions: {}, effect() {}, slots: {}, channel, get: () => null,
+    sessions: {},
+    effect() {},
+    slots: {},
+    channel,
+    get: name => (name === 'configForms' ? configForms : null),
   }
+
+  // 页面只渲染选中的 tab，而自检按钮在语音服务卡里：直接渲染这张卡。
+  // The factory closes over the stub React this file installs; make sure that
+  // stub is the one it was built with (the plugin needs React to be passed in).
+  const speechCard = cards.speech(context)
   const clickables = []
+  const transcript = []
   try {
-    const SettingsPage = page(context)
-    const tree = typeof SettingsPage === 'function' ? SettingsPage({}) : SettingsPage
-    collectClickables(tree, clickables)
+    const tree = speechCard({
+      onCheck: item => transcript.push(item),
+      api: {},
+      onSaved: () => {},
+      onDirtyChange: () => {},
+      onCredentialState: () => {},
+      onHint: () => {},
+    })
+    collectClickables(tree, clickables, 0)
     flushEffects()
     await delay(250)
   } catch (error) {
-    return skip('C12 · 自检不改通话状态', `渲染抛错：${String(error).slice(0, 80)}`)
+    check(false, 'C12 · 语音服务卡能渲染', String(error).slice(0, 120))
+    return
   }
-  const selfCheck = clickables.find(item => /自检|试一句|测试/.test(item.text))
-  if (selfCheck === undefined) {
-    return skip('C12 · 自检不改通话状态',
-      `设置页里找不到自检按钮（找到的按钮：${clickables.map(item => item.text).slice(0, 8).join(' / ') || '无'}）`)
-  }
+  const selfCheck = clickables.find(item => /试一句|自检/.test(item.text))
+  check(selfCheck !== undefined, 'C12 · 语音服务卡上找得到「试一句」', {
+    found: clickables.map(item => item.text).slice(0, 8),
+  })
+  if (selfCheck === undefined) return
 
   let clickThrew = null
   try {
@@ -664,20 +706,13 @@ async function checkSelfCheckIsolation() {
   } catch (error) {
     clickThrew = String(error).slice(0, 120)
   }
-  // runCheck 是 async 且被 void 掉了，等它把 synthesize 走完。
   await delay(600)
 
   const after = channel.getSnapshot()
   check(clickThrew === null, 'C12 · 点「试一句」不会把异常抛出来', { clickThrew, button: selfCheck.text })
-  check(speechPlan.calls.synthesize > 0, 'C12 · 「试一句」真的发起了合成（不是空按钮）', {
-    synthesizeCalls: speechPlan.calls.synthesize,
-    button: selfCheck.text,
-  })
-  check(after.phase === before.phase, 'C12 · 自检失败时通话 phase 保持不变', {
-    before: before.phase,
-    after: after.phase,
-  })
-  check(String(after.error ?? '') === String(before.error ?? ''), 'C12 · 自检失败不往通话 error 里写东西', {
+  check(calls.synthesize > 0, 'C12 · 「试一句」真的发起了合成（不是空按钮）', calls)
+  check(after.phase === before.phase, 'C12 · 自检时通话 phase 保持不变', { before: before.phase, after: after.phase })
+  check(String(after.error ?? '') === String(before.error ?? ''), 'C12 · 自检不往通话 error 里写东西', {
     before: before.error ?? null,
     after: after.error ?? null,
   })

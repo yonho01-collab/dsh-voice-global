@@ -6045,6 +6045,14 @@ window.__ModuleLoader__.load({
           makeSidebarEntry,
           makeComposerEntry,
           makeSettingsPage,
+          // Full card factories for tests: the standalone settings page renders them.
+          cardComponents: {
+            speech: (context) => createSpeechCard({ h, React, ctx: context, remoteService, speechOf: () => speechHolder.service }),
+            params: () => createParamsCard({ h }),
+            vad: () => createVadCard({ h }),
+            device: () => createDeviceCard({ h }),
+            advanced: () => createAdvancedCard({ h })
+          },
           splitSentences,
           speakable,
           speakableSentence,
