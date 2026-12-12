@@ -3236,8 +3236,13 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           setSaveResult(result);
           if (result.ok) setServiceCheck(null);
         }
-        setNote(t("已保存", "Saved"));
-        setTimeout(() => setNote(""), 1600);
+        if (result.failures.length === 0) {
+          setNote(t("已保存", "Saved"));
+        }
+      } catch (error) {
+        result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t("语音服务", "Speech service")] };
+        setSaveResult(result);
+        setHint(String(error?.message ?? error));
       } finally {
         setSaving(false);
       }
@@ -3305,7 +3310,24 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       h(
         "div",
         { className: "sp-body" },
-        tab === "service" ? h(cards.speech, { key: "service", onCheck: setServiceCheck }) : null,
+        // The speech card owns the service half of this page: it registers
+        // its save action here, reports dirty/changed/credential state, and
+        // asks the page to show notes. All five are required — without them
+        // 保存 never reaches the service, the dirty count stays 0 and the
+        // header would claim success for a save that did not happen.
+        h(
+          "div",
+          { key: "service-pane", "data-pane": "service", style: tab === "service" ? null : { display: "none" } },
+          tab === "service" ? h(cards.speech, {
+            key: "service",
+            api: serviceApi.current,
+            onCheck: setServiceCheck,
+            onSaved: setSaveResult,
+            onDirtyChange: setServiceDirty,
+            onCredentialState: setCredentialState,
+            onHint: setHint
+          }) : null
+        ),
         tab === "general" ? h(
           "div",
           { className: "vg-set" },

@@ -2,6 +2,7 @@
 
 ## 0.10.1 — 2026-12-12
 
+- **修复：设置页保存不通讯音服务。** 页面只给语音服务卡传了自检回调，保存动作从没注册上去：点「保存」只存了本机偏好，凭据和厂商没写、页头脏计数一直 0、切到别的 tab 再回来填了一半的 Key 和厂商选择被丢掉，而且保存失败也会弹「已保存」。现在把保存动作、保存结果、脏计数、凭据状态、提示这五个回调都接上；只有整单成功才提示已保存，失败按「已保存 N/M」报，异常也按失败记。语音服务 tab 改为保活，切 tab 草稿不丢。
 - **修复：0.10.0 装进 profile 后语音服务没有注册。** `cordis.patch.yml` 里三行语音服务用的是裸包名（`@deepseek-ai/...`），Host loader 按 profile 作用域解析；pnpm 把插件的 `file:` 依赖放在插件自己的 `node_modules` 里，profile 根解析不到，三行都没挂上，插件 guard 随即把自己关掉（不注册语音频道），前端也拿不到 `remote.voiceSpeech`。
 - 三行 `name` 改为插件自身的 exports 子路径（`dsh-voice-global/vendor/speech` / `vendor/personal-agent` / `vendor/voice-conversation`），路径永远落在插件包内，与 vendor 放在哪一层无关；行 `id` 不变，原有 `id` 上的配置继续沿用。
 - `index.js` 的 guard 同步按子路径解析；装坏的包提示「重装插件」，不再给需要额外装依赖的误导提示。

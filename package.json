@@ -58,7 +58,8 @@
     "test": "node test/harness.mjs && node test/endpoint.mjs && node test/pipeline.mjs && node test/host.mjs",
     "test:ui": "node test/ui-smoke.mjs",
     "vendor:patch": "node scripts/vendor-patch.mjs",
-    "vendor:patch:revert": "node scripts/vendor-patch.mjs --revert"
+    "vendor:patch:revert": "node scripts/vendor-patch.mjs --revert",
+    "test:wiring": "node test/settings-wiring.mjs"
   },
   "dependencies": {
     "@deepseek-ai/dsh-client-ui-voice-conversation": "file:vendor/dsh-client-ui-voice-conversation",
