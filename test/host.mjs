@@ -19,9 +19,9 @@ import { pathToFileURL } from 'node:url'
 
 /** Speech rows this package's patch inserts, in patch order. */
 const SPEECH_ROWS = [
-  '@deepseek-ai/dsh-voice-speech-doubao',
-  '@deepseek-ai/dsh-personal-agent',
-  '@deepseek-ai/dsh-client-ui-voice-conversation',
+  'dsh-voice-global/vendor/speech',
+  'dsh-voice-global/vendor/personal-agent',
+  'dsh-voice-global/vendor/voice-conversation',
 ]
 
 const home = await mkdtemp(join(tmpdir(), 'voice-global-host-'))
@@ -143,7 +143,7 @@ try {
   // A profile where the loader cannot resolve one speech row: the plugin must
   // step aside instead of registering a Workspace for a speech stack that will
   // not come up.
-  const broken = await makeProfileScope('@deepseek-ai/dsh-voice-speech-doubao')
+  const broken = await makeProfileScope('dsh-voice-global/vendor/speech')
   scopes.push(broken.scope)
   const unguarded = []
   let threw = false
@@ -160,7 +160,7 @@ try {
   check(!threw, 'an incomplete speech stack never throws out of apply')
   check(unguarded.length === 0, 'an incomplete speech stack registers nothing', unguarded)
   check(incompleteLogs.some(line => line.includes('speech stack is incomplete')
-    && line.includes('@deepseek-ai/dsh-voice-speech-doubao')),
+    && line.includes('dsh-voice-global/vendor/speech')),
   'an incomplete speech stack explains itself in the log', incompleteLogs)
 
   // A profile where every speech row resolves: the plugin stays on and logs no

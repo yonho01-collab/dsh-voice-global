@@ -11,10 +11,10 @@
 # the vendored copy is patched to drop that registration and keep the mount.
 - insert:
     - id: voice-speech-doubao
-      name: '@deepseek-ai/dsh-voice-speech-doubao'
+      name: 'dsh-voice-global/vendor/speech'
     - id: personal-agent
-      name: '@deepseek-ai/dsh-personal-agent'
+      name: 'dsh-voice-global/vendor/personal-agent'
     - id: client-ui-voice-conversation
-      name: '@deepseek-ai/dsh-client-ui-voice-conversation'
+      name: 'dsh-voice-global/vendor/voice-conversation'
     - id: voice-global
       name: 'dsh-voice-global'

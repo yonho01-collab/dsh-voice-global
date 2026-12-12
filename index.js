@@ -35,9 +35,9 @@ import { VOICE_WORKSPACE_TITLE } from './src/shared/constants.js'
  * entry instead of mounting the speech services twice.
  */
 const SPEECH_ROWS = [
-  { id: 'voice-speech-doubao', name: '@deepseek-ai/dsh-voice-speech-doubao' },
-  { id: 'personal-agent', name: '@deepseek-ai/dsh-personal-agent' },
-  { id: 'client-ui-voice-conversation', name: '@deepseek-ai/dsh-client-ui-voice-conversation' },
+  { id: 'voice-speech-doubao', name: 'dsh-voice-global/vendor/speech' },
+  { id: 'personal-agent', name: 'dsh-voice-global/vendor/personal-agent' },
+  { id: 'client-ui-voice-conversation', name: 'dsh-voice-global/vendor/voice-conversation' },
 ]
 
 /**
@@ -207,8 +207,8 @@ export function apply(ctx) {
     const missing = missingSpeechPackage(ctx)
     if (missing !== null) {
       console.error(
-        '[voice-global] speech stack is incomplete (%s). Reinstall the plugin so its dependencies are installed, '
-        + 'then restart the app. The plugin steps aside so the rest of Harness still loads.',
+        '[voice-global] speech stack is incomplete (%s). The row is one of this package\'s own exports, so this '
+        + 'means the install is damaged: reinstall the plugin. The plugin steps aside so the rest of Harness still loads.',
         missing,
       )
       return

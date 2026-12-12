@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1 — 2026-12-12
+
+- **修复：0.10.0 装进 profile 后语音服务没有注册。** `cordis.patch.yml` 里三行语音服务用的是裸包名（`@deepseek-ai/...`），Host loader 按 profile 作用域解析；pnpm 把插件的 `file:` 依赖放在插件自己的 `node_modules` 里，profile 根解析不到，三行都没挂上，插件 guard 随即把自己关掉（不注册语音频道），前端也拿不到 `remote.voiceSpeech`。
+- 三行 `name` 改为插件自身的 exports 子路径（`dsh-voice-global/vendor/speech` / `vendor/personal-agent` / `vendor/voice-conversation`），路径永远落在插件包内，与 vendor 放在哪一层无关；行 `id` 不变，原有 `id` 上的配置继续沿用。
+- `index.js` 的 guard 同步按子路径解析；装坏的包提示「重装插件」，不再给需要额外装依赖的误导提示。
+- 隔离验证：打包后按嵌套布局解包，从 profile 锚点解析 4/4 通过（包本体 + 三个子路径），guard 不退出、注册语音频道 1 次。**真实 DSH 进程里三行能否 apply 未验证。**
+
 ## 0.10.0 — 2026-12-10
 
 - **设置页能自证了（R1）**：语音服务里加了「试一句」——写一句话点一下，直接走一遍 TTS 合成，成功就播出来，状态从「已保存」变成「已保存 · 已验证」。之前只能看字段填没填，不能确认 Key 和音色到底能不能用。页头状态区按「未保存 → 半成功 → 自检结果 → 已保存 · 未验证」四态显示，保存成功会作废旧的自检结果，不会拿上一次的绿当这一次的。
