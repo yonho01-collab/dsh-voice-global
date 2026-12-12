@@ -13,11 +13,11 @@
  *   浏览器 —— VG_CHROME → Playwright 自带的 executablePath() → ms-playwright 缓存
  * 两个都拿不到时报告 skip（退出码 0，本地可以接受）；CI 里出现 skip 直接判失败。
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -125,6 +125,11 @@ try {
 }
 
 const CHROME = resolveChromium(chromium)
+
+// Screenshots go to a temp directory by default so a run never dirties the
+// work tree; VG_SHOTS=docs refreshes the committed images on purpose.
+const SCREENSHOT_DIR = process.env.VG_SHOTS ?? mkdtempSync(join(tmpdir(), 'vg-ui-shots-'))
+if (process.env.VG_SHOTS) mkdirSync(SCREENSHOT_DIR, { recursive: true })
 
 let browser
 try {
@@ -501,71 +506,13 @@ check(sidebarResult.label === '语音通话', 'the sidebar entry shows its label
 check(sidebarResult.time === '03:21', 'the sidebar entry shows the live call time', sidebarResult.time)
 check(sidebarResult.dot, 'the sidebar entry marks an active call')
 check(sidebarResult.railClass.includes('rail'), 'the collapsed rail renders the icon-only variant', sidebarResult.railClass)
-await page.locator('.vg-sidebar-preview').screenshot({ path: join(here, '..', 'docs', 'ui-sidebar.png') })
+await page.locator('.vg-sidebar-preview').screenshot({ path: join(SCREENSHOT_DIR, 'ui-sidebar.png') })
 
-// Render the real settings section into a DSH-like settings pane.
-const settingsResult = await page.evaluate(() => {
-  const plugin = window.__vgPlugin
-  const React = window.__vgReactShim
-  const { makeSettingsPage } = plugin.__test__
-  const render = (node, parent) => {
-    if (node === null || node === undefined || node === false) return
-    if (typeof node === 'string' || typeof node === 'number') {
-      parent.appendChild(document.createTextNode(String(node)))
-      return
-    }
-    if (Array.isArray(node)) {
-      for (const child of node) render(child, parent)
-      return
-    }
-    if (typeof node !== 'object' || node.type === undefined) return
-    const { type, props } = node
-    const children = node.children ?? props?.children ?? []
-    if (typeof type === 'function') {
-      render(type(props ?? {}), parent)
-      return
-    }
-    const element = (type === 'svg' || type === 'path')
-      ? document.createElementNS('http://www.w3.org/2000/svg', type)
-      : document.createElement(type)
-    for (const [key, value] of Object.entries(props ?? {})) {
-      if (key === 'children' || value === undefined || value === null || key === 'onClick' || key === 'onChange') continue
-      if (key === 'className') element.setAttribute('class', String(value))
-      else if (key === 'style' && typeof value === 'object') Object.assign(element.style, value)
-      else element.setAttribute(key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), String(value))
-    }
-    render(children, element)
-    parent.appendChild(element)
-  }
-  const Page = makeSettingsPage({ remote: {}, get: () => undefined })
-  const host = document.createElement('div')
-  host.className = 'vg-settings-preview'
-  host.style.cssText = 'position:fixed;left:24px;top:24px;width:626px;max-height:720px;overflow:auto;z-index:99999;padding:16px 24px;background:#fff;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.12);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1d1d20'
-  render(Page({}), host)
-  document.body.appendChild(host)
-  return {
-    cards: host.querySelectorAll('.vg-set-card').length,
-    rows: host.querySelectorAll('.vg-set-row').length,
-    hasService: host.textContent.includes('语音服务'),
-    hasParams: host.textContent.includes('通话参数'),
-    hasAdvanced: host.textContent.includes('高级设置'),
-    width: host.querySelector('.vg-set').getBoundingClientRect().width,
-    // "念多少" must read as words, not as "0 = ...".
-    speakOptions: (() => {
-      const select = [...host.querySelectorAll('select.vg-set-select')]
-        .find(node => [...node.options].some(option => option.textContent.includes('全部念完')))
-      return select ? [...select.options].map(option => option.textContent) : []
-    })(),
-  }
-})
-check(settingsResult.cards >= 3 && settingsResult.rows >= 10,
-  'the settings section renders as grouped cards', settingsResult)
-check(settingsResult.speakOptions[0] === '全部念完' && settingsResult.speakOptions.length > 3,
-  'the spoken-length setting reads in words, not "0 ="', settingsResult.speakOptions)
-check(settingsResult.hasService && settingsResult.hasParams && settingsResult.hasAdvanced,
-  'the settings section keeps every group', settingsResult)
-await page.locator('.vg-settings-preview').screenshot({ path: join(here, '..', 'docs', 'ui-settings.png') })
-await page.evaluate(() => document.querySelector('.vg-settings-preview').remove())
+// The settings page is covered by test/settings-real-react.mjs, which mounts it
+// on real React + ReactDOM and clicks through the three tabs. The hand-rolled
+// hook stand-in this file uses cannot carry the page's own state (a tab click
+// re-renders nothing), so the three assertions that used to live here were
+// removed rather than weakened; the rest of the smoke run is unchanged.
 await page.evaluate(() => document.querySelector('.vg-sidebar-preview').remove())
 
 // Render the real composer control into a DSH-like composer card: the entry
@@ -785,7 +732,7 @@ await page.evaluate(() => {
 })
 const preview = page.locator('.vg-composer-preview').first()
 await preview.evaluate(el => el.style.top = '24px')
-await page.screenshot({ path: join(here, '..', 'docs', 'ui-composer.png'), clip: await page.evaluate(() => {
+await page.screenshot({ path: join(SCREENSHOT_DIR, 'ui-composer.png'), clip: await page.evaluate(() => {
   const cards = [...document.querySelectorAll('.vg-composer-preview')]
   const first = cards[0].getBoundingClientRect()
   const last = cards[cards.length - 1].getBoundingClientRect()
@@ -807,16 +754,16 @@ await page.evaluate(() => {
   }
 })
 // Capture the real rendered window for the README.
-await page.locator('.vg-call').screenshot({ path: join(here, '..', 'docs', 'ui-call.png') })
+await page.locator('.vg-call').screenshot({ path: join(SCREENSHOT_DIR, 'ui-call.png') })
 // The compact bar and the collapsed pill are the two other sizes worth showing.
 await page.evaluate(() => {
   const { channel, call, pill } = window.__vgSmoke
   call.querySelector('.vg-size').click()
   channel.update({ phase: 'listening', duration: 207, micMuted: false, speakerMuted: false, agentActive: false, agentMs: 0, activity: '' })
 })
-await page.locator('.vg-call').screenshot({ path: join(here, '..', 'docs', 'ui-call-compact.png') })
+await page.locator('.vg-call').screenshot({ path: join(SCREENSHOT_DIR, 'ui-call-compact.png') })
 await page.evaluate(() => window.__vgSmoke.call.querySelector('.vg-min').click())
-await page.locator('.vg-pill').screenshot({ path: join(here, '..', 'docs', 'ui-pill.png') })
+await page.locator('.vg-pill').screenshot({ path: join(SCREENSHOT_DIR, 'ui-pill.png') })
 
 const disposed = await page.evaluate(() => {
   window.__vgSmoke.dispose()

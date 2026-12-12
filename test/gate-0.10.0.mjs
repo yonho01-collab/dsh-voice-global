@@ -23,6 +23,9 @@ const SUITES = [
   { id: 'host', file: 'test/host.mjs', what: '语音频道工作区创建与注册、语音栈守卫（宿主半边）' },
   { id: 'errors', file: 'test/errors.mjs', what: 'C10 错误码 / C11 凭据 ref / C12 自检隔离 / M2 四类失败注入' },
   { id: 'ui-visible', file: 'test/ui-visible.mjs', what: 'R3 AC1/AC4/AC5：错误可见、状态可见宽度 ≥120px（Range 测量）' },
+  { id: 'wiring', file: 'test/settings-wiring.mjs', what: '设置页接线：speech 卡五个回调、失败不误报成功、切 tab 保草稿（静态断言）' },
+  { id: 'settings', file: 'test/settings-real-react.mjs', what: '设置页真实 React：三 tab、草稿保留、保存防重入、凭据 set、providers 生效' },
+  { id: 'ui-smoke', file: 'test/ui-smoke.mjs', what: '通话窗口 / 侧栏 / 输入框按钮 / 设置页其余检查（Playwright）' },
 ]
 
 /** 从输出里数 ok / FAIL / skip。 */
