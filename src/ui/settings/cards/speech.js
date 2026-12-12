@@ -110,37 +110,68 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           setNote('')
           setFailure('')
           setBusy(true)
-          const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider }
           const failures = []
+          const savedDraft = { apiKey: '', appId: '', accessToken: '' }
           let total = 0
+          // One failure per field, in the user's words. A key that could not be
+          // written must never be reported as saved, nor silently dropped.
+          const failedKeys = []
           try {
             const remote = ctx.remote
             const refs = catalog?.credentialRefs
             const entries = []
-            if (draft.apiKey) entries.push([refs?.apiKey, draft.apiKey])
-            if (draft.appId) entries.push([refs?.appId, draft.appId])
-            if (draft.accessToken) entries.push([refs?.accessToken, draft.accessToken])
-            total += entries.length
-            if (entries.length > 0 && remote?.credentials && refs) {
-              for (const [ref, value] of entries) {
-                if (!ref) continue
-                try { await remote.credentials.set(ref, value) } catch { failures.push(t('凭据', 'credentials')) }
+            if (draft.apiKey) entries.push(['apiKey', refs?.apiKey, draft.apiKey])
+            if (draft.appId) entries.push(['appId', refs?.appId, draft.appId])
+            if (draft.accessToken) entries.push(['accessToken', refs?.accessToken, draft.accessToken])
+            const credentialLabels = {
+              apiKey: t('豆包 API Key', 'Doubao API key'),
+              appId: t('App ID', 'App ID'),
+              accessToken: t('Access Token', 'Access Token'),
+            }
+            for (const [key, ref, value] of entries) {
+              total += 1
+              if (!ref || !remote?.credentials?.set) {
+                // No ref to write to: the key is NOT stored. Say so per field.
+                failures.push(credentialLabels[key])
+                failedKeys.push(key)
+                continue
+              }
+              try {
+                await remote.credentials.set(ref, value)
+                savedDraft[key] = ''
+              } catch {
+                failures.push(credentialLabels[key])
+                failedKeys.push(key)
               }
             }
-            const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? '')
-              || providers.ttsProvider !== (formState?.value?.ttsProvider ?? '')
-            if (changed) total += 1
-            if (changed && formRef.current?.update) {
-              const accepted = await formRef.current.update({
-                ...(formState?.value ?? {}),
-                asrProvider: providers.asrProvider,
-                ttsProvider: providers.ttsProvider,
-              })
-              if (!accepted) failures.push(t('厂商', 'provider'))
-            } else if (changed) {
-              failures.push(t('厂商', 'provider'))
+            // Providers are only submitted when the saved form actually loaded
+            // and the choice differs from it; a form that never loaded is not a
+            // provider failure.
+            const formValue = formState?.value
+            const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider }
+            const changed = Boolean(formValue)
+              && (chosen.asrProvider !== (formValue.asrProvider ?? '')
+                || chosen.ttsProvider !== (formValue.ttsProvider ?? ''))
+            if (changed) {
+              total += 1
+              if (!formRef.current?.update) {
+                failures.push(t('厂商', 'provider'))
+              } else {
+                try {
+                  const accepted = await formRef.current.update({ ...formValue, ...chosen })
+                  if (!accepted) failures.push(t('厂商', 'provider'))
+                } catch {
+                  failures.push(t('厂商', 'provider'))
+                }
+              }
             }
-            setDraft({ apiKey: '', appId: '', accessToken: '' })
+            // Written keys leave the form; the ones that failed stay in memory
+            // (not echoed anywhere) so the user can retry without retyping.
+            setDraft(current => ({
+              apiKey: failedKeys.includes('apiKey') ? current.apiKey : savedDraft.apiKey,
+              appId: failedKeys.includes('appId') ? current.appId : savedDraft.appId,
+              accessToken: failedKeys.includes('accessToken') ? current.accessToken : savedDraft.accessToken,
+            }))
             if (failures.length === 0) {
               setNote(t('已应用', 'Applied'))
               setTimeout(() => setNote(''), 1600)
@@ -151,7 +182,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             return result
           } catch (error) {
             setFailure(String(error?.message ?? error))
-            const result = { ok: false, total: Math.max(1, total), failures: [t('厂商', 'provider')] }
+            const result = { ok: false, total: Math.max(1, total), failures: [t('语音服务', 'Speech service')] }
             props.onSaved?.(result)
             return result
           } finally {

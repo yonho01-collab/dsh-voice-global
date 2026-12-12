@@ -181,7 +181,7 @@ const measured = await page.evaluate(async () => {
   // remote.credentials. `describeCalls`/`setCalls` prove the page really talks
   // to it (the card otherwise sits on its "service not mounted" fallback).
   const credentialStore = new Map()
-  const calls = { catalog: 0, describe: 0, set: [], update: [], savedCount: 0 }
+  const calls = { catalog: 0, describe: 0, set: [], update: [], savedCount: 0, failNext: 0 }
   const speech = {
     catalog: async () => {
       calls.catalog += 1
@@ -204,9 +204,13 @@ const measured = await page.evaluate(async () => {
         return { ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: credentialStore.has(ref) }])) }
       },
       set: async (ref, value) => {
+        // The Host's real set() resolves to nothing and throws on failure.
         calls.set.push(ref)
+        if (calls.failNext > 0) {
+          calls.failNext -= 1
+          throw new Error('credential store refused the write')
+        }
         credentialStore.set(ref, value)
-        return { ok: true }
       },
     },
   }
@@ -312,6 +316,36 @@ const measured = await page.evaluate(async () => {
   out.credentialCleared = host.querySelector('input[type="password"]')?.value === ''
   out.providerSaved = calls.update.some(next => next.asrProvider === 'doubao' || next.ttsProvider === 'doubao')
   out.secondSaveIgnored = calls.savedCount === 1
+
+  // Failure path: a refused write is reported per field and the key stays for
+  // a retry; a second save (store healthy again) clears it.
+  // Start from a clean form: the earlier successful save left a key typed in.
+  credentialStore.delete('SPEECH_API_KEY')
+  calls.failNext = 1
+  tabs().find(node => text(node) === '语音服务')?.click()
+  await settle()
+  const retryField = () => host.querySelector('input[type="password"]')
+  setValue(retryField(), '')
+  await settle()
+  setValue(retryField(), 'retry-key-not-real')
+  await settle()
+  headerButton()?.click()
+  await settle()
+  await settle()
+  out.afterFailStatus = text(host.querySelector('.sp-status'))
+  // The failure is readable on the card too; the header stays honest about
+  // the unsaved field (the refused key is still in the draft).
+  out.afterFailCardNote = text(host.querySelector('.sp-card'))
+  out.afterFailState = host.querySelector('.sp-status')?.dataset.state
+  out.afterFailNote = text(host.querySelector('.sp-note, .sp-hint, .sp-save')) || ''
+  out.afterFailKeptValue = retryField()?.value ?? ''
+  out.afterFailStored = credentialStore.has('SPEECH_API_KEY')
+  headerButton()?.click()
+  await settle()
+  await settle()
+  out.afterRetryStored = credentialStore.has('SPEECH_API_KEY')
+  out.afterRetryCleared = retryField()?.value === ''
+  out.afterRetryStatus = text(host.querySelector('.sp-status'))
   return out
   return out
 })
@@ -351,6 +385,17 @@ check(measured.apiKeyPlaceholder === '未填写', 'an unconfigured key asks to b
 check(measured.credentialStored === true, '保存 writes a typed key to the Host store', measured.calls.set)
 check(measured.credentialCleared === true, 'a stored key is not echoed back')
 check(measured.providerSaved === true, '保存 applies the provider change through the settings form', measured.calls.update)
+// Failure path: a refused write is named per field, the key stays for a retry,
+// nothing is reported as stored, and the retry after the store recovers clears
+// the field and stores the key.
+check(measured.afterFailStored === false,
+  'a refused write does not land in the Host store', measured.afterFailStored)
+check(!/已保存/.test(measured.afterFailStatus) && measured.afterFailState !== 'unverified',
+  'a refused write is never reported as saved', { status: measured.afterFailStatus, state: measured.afterFailState })
+check(measured.afterFailKeptValue === 'retry-key-not-real',
+  'a refused key stays in the form for a retry (and is not echoed elsewhere)', measured.afterFailKeptValue)
+check(measured.afterRetryStored === true, 'the retry writes the key once the store recovers')
+check(measured.afterRetryCleared === true, 'a written key leaves the form')
 check(pageErrors.length === 0, 'the page renders on real React without script errors', pageErrors)
 
 await browser.close()

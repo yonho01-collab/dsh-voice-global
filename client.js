@@ -3216,7 +3216,14 @@ function createSettingsPage({ h, React, cards, speechOf }) {
         cancelled = true;
       };
     }, []);
-    const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
+    const set = (key, value) => {
+      setNote("");
+      setDraft((current) => ({ ...current, [key]: value }));
+    };
+    const noteCheck = (result) => {
+      setNote("");
+      setServiceCheck(result);
+    };
     const prefDirty = Object.keys({ ...draft, ...savedDraft }).filter((key) => !Object.is(draft[key], savedDraft[key])).length;
     const dirtyCount = prefDirty + serviceDirty;
     const save = async () => {
@@ -3238,6 +3245,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
         }
         if (result.failures.length === 0) {
           setNote(t("已保存", "Saved"));
+          setTimeout(() => setNote(""), 1600);
         }
       } catch (error) {
         result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t("语音服务", "Speech service")] };
@@ -3321,7 +3329,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           tab === "service" ? h(cards.speech, {
             key: "service",
             api: serviceApi.current,
-            onCheck: setServiceCheck,
+            onCheck: noteCheck,
             onSaved: setSaveResult,
             onDirtyChange: setServiceDirty,
             onCredentialState: setCredentialState,
@@ -3509,40 +3517,58 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       setNote("");
       setFailure("");
       setBusy(true);
-      const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider };
       const failures = [];
+      const savedDraft = { apiKey: "", appId: "", accessToken: "" };
       let total = 0;
+      const failedKeys = [];
       try {
         const remote = ctx.remote;
         const refs = catalog?.credentialRefs;
         const entries = [];
-        if (draft.apiKey) entries.push([refs?.apiKey, draft.apiKey]);
-        if (draft.appId) entries.push([refs?.appId, draft.appId]);
-        if (draft.accessToken) entries.push([refs?.accessToken, draft.accessToken]);
-        total += entries.length;
-        if (entries.length > 0 && remote?.credentials && refs) {
-          for (const [ref, value] of entries) {
-            if (!ref) continue;
+        if (draft.apiKey) entries.push(["apiKey", refs?.apiKey, draft.apiKey]);
+        if (draft.appId) entries.push(["appId", refs?.appId, draft.appId]);
+        if (draft.accessToken) entries.push(["accessToken", refs?.accessToken, draft.accessToken]);
+        const credentialLabels = {
+          apiKey: t("豆包 API Key", "Doubao API key"),
+          appId: t("App ID", "App ID"),
+          accessToken: t("Access Token", "Access Token")
+        };
+        for (const [key, ref, value] of entries) {
+          total += 1;
+          if (!ref || !remote?.credentials?.set) {
+            failures.push(credentialLabels[key]);
+            failedKeys.push(key);
+            continue;
+          }
+          try {
+            await remote.credentials.set(ref, value);
+            savedDraft[key] = "";
+          } catch {
+            failures.push(credentialLabels[key]);
+            failedKeys.push(key);
+          }
+        }
+        const formValue = formState?.value;
+        const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider };
+        const changed = Boolean(formValue) && (chosen.asrProvider !== (formValue.asrProvider ?? "") || chosen.ttsProvider !== (formValue.ttsProvider ?? ""));
+        if (changed) {
+          total += 1;
+          if (!formRef.current?.update) {
+            failures.push(t("厂商", "provider"));
+          } else {
             try {
-              await remote.credentials.set(ref, value);
+              const accepted = await formRef.current.update({ ...formValue, ...chosen });
+              if (!accepted) failures.push(t("厂商", "provider"));
             } catch {
-              failures.push(t("凭据", "credentials"));
+              failures.push(t("厂商", "provider"));
             }
           }
         }
-        const changed = providers.asrProvider !== (formState?.value?.asrProvider ?? "") || providers.ttsProvider !== (formState?.value?.ttsProvider ?? "");
-        if (changed) total += 1;
-        if (changed && formRef.current?.update) {
-          const accepted = await formRef.current.update({
-            ...formState?.value ?? {},
-            asrProvider: providers.asrProvider,
-            ttsProvider: providers.ttsProvider
-          });
-          if (!accepted) failures.push(t("厂商", "provider"));
-        } else if (changed) {
-          failures.push(t("厂商", "provider"));
-        }
-        setDraft({ apiKey: "", appId: "", accessToken: "" });
+        setDraft((current) => ({
+          apiKey: failedKeys.includes("apiKey") ? current.apiKey : savedDraft.apiKey,
+          appId: failedKeys.includes("appId") ? current.appId : savedDraft.appId,
+          accessToken: failedKeys.includes("accessToken") ? current.accessToken : savedDraft.accessToken
+        }));
         if (failures.length === 0) {
           setNote(t("已应用", "Applied"));
           setTimeout(() => setNote(""), 1600);
@@ -3553,7 +3579,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         return result;
       } catch (error) {
         setFailure(String(error?.message ?? error));
-        const result = { ok: false, total: Math.max(1, total), failures: [t("厂商", "provider")] };
+        const result = { ok: false, total: Math.max(1, total), failures: [t("语音服务", "Speech service")] };
         props.onSaved?.(result);
         return result;
       } finally {

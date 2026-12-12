@@ -58,8 +58,16 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           return () => { cancelled = true }
         }, [])
 
-        /** Write one setting into the local draft. */
-        const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
+        /** Write one setting into the local draft; a new edit drops the note. */
+        const set = (key, value) => {
+          setNote('')
+          setDraft(current => ({ ...current, [key]: value }))
+        }
+        /** A self-check result takes the header back from a stale note. */
+        const noteCheck = result => {
+          setNote('')
+          setServiceCheck(result)
+        }
         /** Fields the local draft changed since the last save (one per key). */
         const prefDirty = Object.keys({ ...draft, ...savedDraft })
           .filter(key => !Object.is(draft[key], savedDraft[key])).length
@@ -93,8 +101,12 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             // Only a complete save says "saved"; a partial one keeps the
             // failure in the header instead of flashing success over it.
             if (result.failures.length === 0) {
+              // Short-lived: the note must never cover a later dirty count or a
+              // self-check result, so it clears itself and any new edit or
+              // check drops it immediately (below).
               setNote(t('已保存', 'Saved'))
-              }
+              setTimeout(() => setNote(''), 1600)
+            }
           } catch (error) {
             // A throwing service save is a failure, never a silent success.
             result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t('语音服务', 'Speech service')] }
@@ -171,7 +183,7 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             tab === 'service' ? h(cards.speech, {
               key: 'service',
               api: serviceApi.current,
-              onCheck: setServiceCheck,
+              onCheck: noteCheck,
               onSaved: setSaveResult,
               onDirtyChange: setServiceDirty,
               onCredentialState: setCredentialState,
