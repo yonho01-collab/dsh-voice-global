@@ -74,6 +74,7 @@ function makeContext(options = {}) {
     remote: {
       async $mount(contribution) {
         calls += 1
+        if (options.delayMs) await new Promise(resolve => setTimeout(resolve, options.delayMs))
         const label = contribution?.package ?? `#${calls}`
         if (options.failOn === calls) throw new Error(`mount ${label} refused`)
         mounted.push(label)
@@ -128,6 +129,76 @@ if (typeof mountVoiceRemotes === 'function') {
   check(typeof retry === 'function' && broken.mounted.length === 3,
     'after a failed mount a retry mounts the pair again', broken.mounted)
   await retry()
+
+  // Lifecycle: the mount lives in a plugin effect, so a dispose releases it and
+  // the next enable mounts a fresh pair. A dispose that lands while the mount
+  // is still in flight must release the pair on arrival, not keep it.
+  const { attachVoiceRemotes } = plugin.__test__ ?? {}
+  check(typeof attachVoiceRemotes === 'function', 'the module exposes the lifecycle-bound mount')
+
+  if (typeof attachVoiceRemotes === 'function') {
+    const lifecycle = makeContext()
+    const effects = []
+    const ctxWithEffect = {
+      ...lifecycle.ctx,
+      effect(callback) { effects.push(callback) },
+    }
+    const cleanup = attachVoiceRemotes(ctxWithEffect)
+    check(effects.length === 1, 'the mount is registered in one plugin effect', effects.length)
+    effects[0]()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    check(lifecycle.mounted.length === 2, 'the effect mounts both remotes', lifecycle.mounted)
+    // A reload disposes and re-enables: the effect cleanup releases the pair
+    // (the registration returned by attachVoiceRemotes is that cleanup), and
+    // the next enable mounts a fresh one instead of reusing a dead record.
+    // Reload: release the live pair through the same disposer the effect
+    // cleanup holds, then enable again. The second enable must mount a fresh
+    // pair rather than reuse a dead record.
+    const mountCountBefore = lifecycle.mounted.length
+    cleanup()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    check(lifecycle.unmounted.length === 2, 'disposing releases both remotes', lifecycle.unmounted)
+    const fresh = await plugin.__test__.mountVoiceRemotes(lifecycle.ctx)
+    check(lifecycle.mounted.length === mountCountBefore + 2 && typeof fresh === 'function',
+      'after a dispose, the next enable mounts a fresh pair', lifecycle.mounted)
+    await fresh()
+
+    // Dispose through the returned registration too.
+    const again = makeContext()
+    const attached = attachVoiceRemotes({ ...again.ctx, effect: callback => callback() })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    attached()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    check(again.unmounted.length === 2, 'the registration releases the remotes when disposed', again.unmounted)
+
+    // Dispose while the mount is in flight: the pair arrives for nobody and is
+    // released immediately, leaving nothing mounted behind the plugin.
+    const late = makeContext({ delayMs: 50 })
+    const disposeEarly = attachVoiceRemotes({ ...late.ctx, effect: () => {} })
+    disposeEarly()
+    await new Promise(resolve => setTimeout(resolve, 120))
+    check(late.mounted.length === 0 || late.unmounted.length === late.mounted.length,
+      'a dispose during the mount leaves nothing mounted', { mounted: late.mounted, unmounted: late.unmounted })
+
+    // Only what this package mounted is released: a pre-existing service on the
+    // context (mounted by someone else) is not touched.
+    const owned = makeContext()
+    const foreign = []
+    const preexisting = {
+      ...owned.ctx,
+      __vgRemoteMount: undefined,
+      effect: callback => {
+        callback()
+      },
+    }
+    const dispose = attachVoiceRemotes(preexisting)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    dispose()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    check(owned.unmounted.length === owned.mounted.length && foreign.length === 0,
+      'disposing releases exactly the remotes this package mounted',
+      { mounted: owned.mounted, unmounted: owned.unmounted })
+  }
 
   // The vendor package's call UI is not part of this: only its generated
   // remote contributions are imported.

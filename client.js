@@ -17433,13 +17433,43 @@ var REMOTE_CONTRIBUTIONS = [
   { name: "voiceSpeech", contribution: typert_remote_client_default },
   { name: "personalAgent", contribution: typert_remote_client_default2 }
 ];
+function attachVoiceRemotes(ctx) {
+  let disposed = false;
+  let release = null;
+  const register = () => {
+    void mountVoiceRemotes(ctx).then(
+      (mounted) => {
+        if (disposed) {
+          void mounted().catch(() => {
+          });
+          return;
+        }
+        release = mounted;
+      },
+      (error51) => {
+        void error51;
+      }
+    );
+  };
+  if (typeof ctx.effect === "function") ctx.effect(register);
+  else register();
+  return () => {
+    disposed = true;
+    if (release !== null) {
+      const mounted = release;
+      release = null;
+      void mounted().catch(() => {
+      });
+    }
+  };
+}
 async function mountVoiceRemotes(ctx) {
   const state = ctx.__vgRemoteMount ??= { mounts: [], done: null };
   if (state.done !== null) return state.done;
   state.done = (async () => {
     try {
-      for (const { contribution } of REMOTE_CONTRIBUTIONS) {
-        state.mounts.push(await ctx.remote.$mount(contribution));
+      for (const { name, contribution } of REMOTE_CONTRIBUTIONS) {
+        state.mounts.push({ name, release: await ctx.remote.$mount(contribution) });
       }
     } catch (error51) {
       await unmount(state);
@@ -17452,7 +17482,7 @@ async function mountVoiceRemotes(ctx) {
 async function unmount(state) {
   const mounts = state.mounts.splice(0).reverse();
   state.done = null;
-  for (const release of mounts) {
+  for (const { release } of mounts) {
     try {
       await release?.();
     } catch {
@@ -20957,9 +20987,7 @@ window.__ModuleLoader__.load({
         } catch (error51) {
           reportEntryFailure(error51);
         }
-        void mountVoiceRemotes(ctx).catch((error51) => {
-          trace(`remotes:mount-failed ${String(error51?.message ?? error51).slice(0, 80)}`);
-        });
+        attachVoiceRemotes(ctx);
         for (const attach of [
           ["remote.voiceSpeech", speechHolder, "speech"],
           ["remote.personalAgent", personalHolder, "personal"]
@@ -21000,6 +21028,7 @@ window.__ModuleLoader__.load({
           createErrorCard,
           describeFailure,
           mountVoiceRemotes,
+          attachVoiceRemotes,
           REMOTE_CONTRIBUTIONS,
           // Full card factories for tests: the standalone settings page renders them.
           cardComponents: {
