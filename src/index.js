@@ -27,6 +27,7 @@ import { t } from './shared/i18n.js'
 import { clockText } from './ui/format.js'
 import { installStyles } from './ui/styles.js'
 import { attachDock } from './ui/dock/index.js'
+import { createErrorCard } from './ui/dock/error-card.js'
 import { createSidebarEntry } from './ui/sidebar.js'
 import { createComposerEntry } from './ui/composer.js'
 import { createSettingsPage } from './ui/settings/page.js'
@@ -963,6 +964,7 @@ window.__ModuleLoader__.load({
             makeSidebarEntry,
             makeComposerEntry,
             makeSettingsPage,
+            createErrorCard,
             // Full card factories for tests: the standalone settings page renders them.
             cardComponents: {
               speech: context => createSpeechCard({ h, React, ctx: context, remoteService, speechOf: () => speechHolder.service }),

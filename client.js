@@ -2113,7 +2113,8 @@ function createErrorCard({ channel }) {
       head.textContent = label === "" ? t("通话出错了", "The call failed") : t(`${label}出错了`, `${label} failed`);
       text.textContent = errorText(state);
       const mic = parts.code === "microphone" || state.error?.stage === "microphone";
-      hint.hidden = !(mic || settings.hidden);
+      settings.hidden = !mic;
+      hint.hidden = !mic;
     }
     if (text.scrollHeight > text.clientHeight + 1) more.hidden = false;
   };
@@ -4447,12 +4448,24 @@ async function start(channel, options = {}) {
   const speechLeg = (async () => {
     const speech = channel.speech() ?? await channel.waitForSpeech(3e3);
     if (speech === null) {
-      throw new Error(t(
-        `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${channel.remoteSummary()}）`,
-        `No speech plugin is mounted (mounted: ${channel.remoteSummary()})`
+      const mounted = channel.remoteSummary();
+      const error = new Error(t(
+        `语音服务没有挂载（已挂载：${mounted}）。到设置 → 插件启用语音频道后重试。`,
+        `The speech service is not mounted (mounted: ${mounted}). Enable the voice channel in Settings → Plugins, then retry.`
       ));
+      error.code = "speech-not-mounted";
+      error.details = { stage: "speech", mounted, waitedMs: 3e3 };
+      throw error;
     }
-    channel.catalog = unwrap(await speech.catalog(new AbortController().signal));
+    let next;
+    try {
+      next = unwrap(await speech.catalog(new AbortController().signal));
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      failure.details = { ...failure.details ?? failure.data ?? {}, at: "catalog" };
+      throw failure;
+    }
+    channel.catalog = next;
     return speech;
   })();
   const sessionLeg = channel.openSessionOnce(token);
@@ -6045,6 +6058,7 @@ window.__ModuleLoader__.load({
           makeSidebarEntry,
           makeComposerEntry,
           makeSettingsPage,
+          createErrorCard,
           // Full card factories for tests: the standalone settings page renders them.
           cardComponents: {
             speech: (context) => createSpeechCard({ h, React, ctx: context, remoteService, speechOf: () => speechHolder.service }),

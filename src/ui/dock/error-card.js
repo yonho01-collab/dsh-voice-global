@@ -149,9 +149,13 @@ export function createErrorCard({ channel }) {
       const label = STAGE_LABEL[parts.details?.stage] ?? STAGE_LABEL[state.error?.stage] ?? ''
       head.textContent = label === '' ? t('通话出错了', 'The call failed') : t(`${label}出错了`, `${label} failed`)
       text.textContent = errorText(state)
-      // The written path is always useful for a microphone failure.
+      // Microphone advice belongs to microphone failures only. A service
+      // failure must not show the microphone path, not even after an earlier
+      // microphone error hid the settings button: every field is reset from
+      // the current error, never inherited from the last one.
       const mic = parts.code === 'microphone' || state.error?.stage === 'microphone'
-      hint.hidden = !(mic || settings.hidden)
+      settings.hidden = !mic
+      hint.hidden = !mic
     }
     if (text.scrollHeight > text.clientHeight + 1) more.hidden = false
   }

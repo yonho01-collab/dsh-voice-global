@@ -371,16 +371,33 @@ export async function start(channel, options = {}) {
         const speechLeg = (async () => {
           const speech = channel.speech() ?? await channel.waitForSpeech(3000)
           if (speech === null) {
-            // Report what the client can actually see: without this the card
-            // cannot distinguish a slow mount from a plugin that never mounted.
-            throw new Error(t(
-              `没有找到语音服务插件，先启用语音识别/合成（已挂载 ${channel.remoteSummary()}）`,
-              `No speech plugin is mounted (mounted: ${channel.remoteSummary()})`,
+            // Nothing mounted: this is not a provider failure. Say what the
+            // client can see and what the user can do, and keep it under its
+            // own code so the card never blames the microphone or a provider.
+            const mounted = channel.remoteSummary()
+            const error = new Error(t(
+              `语音服务没有挂载（已挂载：${mounted}）。到设置 → 插件启用语音频道后重试。`,
+              `The speech service is not mounted (mounted: ${mounted}). Enable the voice channel in Settings → Plugins, then retry.`,
             ))
+            error.code = 'speech-not-mounted'
+            error.details = { stage: 'speech', mounted, waitedMs: 3000 }
+            throw error
           }
-          channel.catalog = unwrap(await speech.catalog(new AbortController().signal))
-          return speech
-        })()
+          let next
+          try {
+            next = unwrap(await speech.catalog(new AbortController().signal))
+          } catch (error) {
+            // The service is mounted but could not describe itself. Keep the
+            // structured code/details so the reason is readable in the card,
+            // and add where it happened without any stack or credential.
+            const failure = error instanceof Error ? error : new Error(String(error))
+            failure.details = { ...(failure.details ?? failure.data ?? {}), at: 'catalog' }
+              throw failure
+            }
+            channel.catalog = next
+            return speech
+          })()
+
         const sessionLeg = channel.openSessionOnce(token)
         // The session leg is awaited below; mark it handled in the meantime so
         // a fast failure is not reported as an unhandled rejection.
