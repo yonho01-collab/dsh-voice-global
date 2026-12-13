@@ -422,7 +422,9 @@ function failureParts(error) {
 function failureReason(code, details) {
   if (code === "missing-credentials") return "未配置语音凭据";
   if (code === "invalid-request") return null;
+  if (code === "speech-not-mounted") return "语音服务没连上";
   if (code === "provider-failed") {
+    if (details?.at === "catalog") return "读不到语音配置";
     const reason = String(details?.reason ?? "");
     if (reason === "rejected") return "请求被拒绝（凭据或额度）";
     if (reason === "network") return "网络失败";
@@ -2017,9 +2019,15 @@ var CHEVRON_ICON = { down: ["M6 9l6 6 6-6"], up: ["M6 15l6-6 6 6"] };
 // src/ui/dock/error-card.js
 function errorText(state) {
   const error = state?.error;
-  if (typeof error === "string") return error || "出错了";
-  if (error && typeof error === "object" && typeof error.message === "string") return error.message;
-  return "出错了";
+  if (typeof error === "string") return error || t("出错了", "Something went wrong");
+  if (error && typeof error === "object") {
+    if (typeof error.reason === "string" && error.reason !== "") {
+      const label = STAGE_LABEL[error.stage] ?? t("语音服务", "Speech service");
+      return t(`${label}失败 · ${error.reason}`, `${label} failed · ${error.reason}`);
+    }
+    if (typeof error.message === "string" && error.message !== "") return error.message;
+  }
+  return t("出错了", "Something went wrong");
 }
 var statusFor = (state, compactStatus = false) => {
   if (state.phase === "error") return errorText(state);
@@ -4448,13 +4456,12 @@ async function start(channel, options = {}) {
   const speechLeg = (async () => {
     const speech = channel.speech() ?? await channel.waitForSpeech(3e3);
     if (speech === null) {
-      const mounted = channel.remoteSummary();
       const error = new Error(t(
-        `语音服务没有挂载（已挂载：${mounted}）。到设置 → 插件启用语音频道后重试。`,
-        `The speech service is not mounted (mounted: ${mounted}). Enable the voice channel in Settings → Plugins, then retry.`
+        "等了 3 秒仍没有语音服务。到设置 → 插件确认语音频道已启用，再重试这次通话。",
+        "No speech service appeared after 3 s. In Settings → Plugins, make sure the voice channel is enabled, then retry the call."
       ));
       error.code = "speech-not-mounted";
-      error.details = { stage: "speech", mounted, waitedMs: 3e3 };
+      error.details = { stage: "speech", waitedMs: 3e3 };
       throw error;
     }
     let next;
@@ -6059,6 +6066,7 @@ window.__ModuleLoader__.load({
           makeComposerEntry,
           makeSettingsPage,
           createErrorCard,
+          describeFailure,
           // Full card factories for tests: the standalone settings page renders them.
           cardComponents: {
             speech: (context) => createSpeechCard({ h, React, ctx: context, remoteService, speechOf: () => speechHolder.service }),

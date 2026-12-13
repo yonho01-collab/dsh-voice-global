@@ -371,16 +371,16 @@ export async function start(channel, options = {}) {
         const speechLeg = (async () => {
           const speech = channel.speech() ?? await channel.waitForSpeech(3000)
           if (speech === null) {
-            // Nothing mounted: this is not a provider failure. Say what the
-            // client can see and what the user can do, and keep it under its
-            // own code so the card never blames the microphone or a provider.
-            const mounted = channel.remoteSummary()
+            // Nothing mounted: this is not a provider failure. The message is
+            // the user-visible text, so it says what to do and nothing about
+            // the internal namespace inventory. The card still hides all
+            // microphone advice for this code.
             const error = new Error(t(
-              `语音服务没有挂载（已挂载：${mounted}）。到设置 → 插件启用语音频道后重试。`,
-              `The speech service is not mounted (mounted: ${mounted}). Enable the voice channel in Settings → Plugins, then retry.`,
+              '等了 3 秒仍没有语音服务。到设置 → 插件确认语音频道已启用，再重试这次通话。',
+              'No speech service appeared after 3 s. In Settings → Plugins, make sure the voice channel is enabled, then retry the call.',
             ))
             error.code = 'speech-not-mounted'
-            error.details = { stage: 'speech', mounted, waitedMs: 3000 }
+            error.details = { stage: 'speech', waitedMs: 3000 }
             throw error
           }
           let next

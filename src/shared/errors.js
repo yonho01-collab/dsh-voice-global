@@ -36,7 +36,12 @@ export function failureParts(error) {
 export function failureReason(code, details) {
   if (code === 'missing-credentials') return '未配置语音凭据'
   if (code === 'invalid-request') return null
+  // The client waited for the speech namespace and never got one: nothing was
+  // called, so this must not read like a provider answered with something odd.
+  if (code === 'speech-not-mounted') return '语音服务没连上'
   if (code === 'provider-failed') {
+    // Where the call died: only the two positions we know get their own words.
+    if (details?.at === 'catalog') return '读不到语音配置'
     const reason = String(details?.reason ?? '')
     if (reason === 'rejected') return '请求被拒绝（凭据或额度）'
     if (reason === 'network') return '网络失败'

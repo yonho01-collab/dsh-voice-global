@@ -159,6 +159,47 @@ if (typeof createErrorCard === 'function') {
   check(cleared.hidden === true, 'leaving the error state hides the card')
 }
 
+// ------------------------------------------------- describeFailure → 卡片文案
+// The real mapping runs here, not a hand-written failure object: each code
+// gets its own words, and none of them may leak the internal inventory or a
+// raw exception.
+if (typeof createErrorCard === 'function') {
+  const { describeFailure } = plugin.__test__ ?? {}
+  check(typeof describeFailure === 'function', 'the module exposes describeFailure', Object.keys(plugin.__test__ ?? {}).slice(0, 10))
+  if (typeof describeFailure === 'function') {
+    const card = createErrorCard({ channel: { getSnapshot: () => ({ phase: 'error' }) } })
+    const show = failure => renderState(card, { phase: 'error', error: failure })
+
+    const unmounted = show(describeFailure('speech', Object.assign(
+      new Error('internal: namespaces 4 个，语音相关 无'),
+      { code: 'speech-not-mounted', details: { stage: 'speech', waitedMs: 3000 } },
+    )))
+    check(/语音服务失败 · 语音服务没连上/.test(unmounted.text) && unmounted.text !== '语音服务失败 · 服务返回异常',
+      'an unmounted service says it never connected', unmounted.text)
+    check(!/namespaces|个|internal/.test(unmounted.text), 'the unmounted text carries no internal inventory', unmounted.text)
+
+    const catalog = show(describeFailure('speech', Object.assign(
+      new Error('RemoteError: protocol'),
+      { code: 'provider-failed', details: { at: 'catalog', reason: 'protocol' } },
+    )))
+    check(/读不到语音配置/.test(catalog.text), 'a catalogue failure says the configuration could not be read', catalog.text)
+
+    const provider = show(describeFailure('tts', Object.assign(
+      new Error('raw provider stack'),
+      { code: 'provider-failed', details: { reason: 'network' } },
+    )))
+    check(/合成失败 · 网络失败/.test(provider.text), 'a concrete provider failure keeps its own reason', provider.text)
+    check(!/raw provider stack/.test(provider.text), 'no raw exception text reaches the card', provider.text)
+
+    const legacy = show({ message: '麦克风失败 · 没有权限' })
+    check(legacy.text === '麦克风失败 · 没有权限', 'an older failure without a reason keeps its stored message', legacy.text)
+
+    const unknown = show({ code: 'provider-failed', details: {}, reason: '服务返回异常' })
+    check(unknown.settingsHidden === true && unknown.hintHidden === true,
+      'even the unknown default shows no microphone advice', { settings: unknown.settingsHidden, hint: unknown.hintHidden })
+  }
+}
+
 if (failures > 0) {
   console.error(`\n${failures} error card check(s) failed`)
   process.exit(1)

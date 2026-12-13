@@ -19,9 +19,18 @@ import { t } from '../../shared/i18n.js'
  */
 function errorText(state) {
   const error = state?.error
-  if (typeof error === 'string') return error || '出错了'
-  if (error && typeof error === 'object' && typeof error.message === 'string') return error.message
-  return '出错了'
+  if (typeof error === 'string') return error || t('出错了', 'Something went wrong')
+  if (error && typeof error === 'object') {
+    // A fresh failure uses the mapped reason (stage + reason); the stored
+    // message is the fallback for anything older that lacks a reason. Never
+    // show a raw exception text.
+    if (typeof error.reason === 'string' && error.reason !== '') {
+      const label = STAGE_LABEL[error.stage] ?? t('语音服务', 'Speech service')
+      return t(`${label}失败 · ${error.reason}`, `${label} failed · ${error.reason}`)
+    }
+    if (typeof error.message === 'string' && error.message !== '') return error.message
+  }
+  return t('出错了', 'Something went wrong')
 }
 
 /**
