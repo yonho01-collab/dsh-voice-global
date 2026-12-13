@@ -28,6 +28,7 @@ import { clockText } from './ui/format.js'
 import { installStyles } from './ui/styles.js'
 import { attachDock } from './ui/dock/index.js'
 import { createErrorCard } from './ui/dock/error-card.js'
+import { mountVoiceRemotes, REMOTE_CONTRIBUTIONS } from './ui/remotes.js'
 import { describeFailure } from './shared/errors.js'
 import { createSidebarEntry } from './ui/sidebar.js'
 import { createComposerEntry } from './ui/composer.js'
@@ -925,6 +926,13 @@ window.__ModuleLoader__.load({
         } catch (error) {
           reportEntryFailure(error)
         }
+        // The remotes themselves are mounted from here before they are
+        // awaited: the Host's client module graph only loads this package's
+        // client, so the speech stack's own client mount never arrived. The
+        // mount is idempotent and disposed with the plugin.
+        void mountVoiceRemotes(ctx).catch(error => {
+          trace(`remotes:mount-failed ${String(error?.message ?? error).slice(0, 80)}`)
+        })
         // Speech is awaited separately: making it a hard dependency meant the
         // whole plugin (and its dock) disappeared whenever the namespace had
         // not been mounted yet, which is a cold-start race.
@@ -967,6 +975,8 @@ window.__ModuleLoader__.load({
             makeSettingsPage,
             createErrorCard,
             describeFailure,
+            mountVoiceRemotes,
+            REMOTE_CONTRIBUTIONS,
             // Full card factories for tests: the standalone settings page renders them.
             cardComponents: {
               speech: context => createSpeechCard({ h, React, ctx: context, remoteService, speechOf: () => speechHolder.service }),
