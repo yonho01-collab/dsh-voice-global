@@ -257,10 +257,19 @@ info('长活动文本状态行', activity)
 check((activity?.clientWidth ?? 0) >= 120, 'AC4 · 长活动文本下状态可见宽度仍 ≥120px', {
   actual: activity?.clientWidth,
 })
-check((activity?.visibleLength ?? 0) >= 12, 'AC5 · 长活动文本至少能看到 12 个字', {
+const activityFull = await page.evaluate(() => {
+  const call = window.__vg.call
+  const status = call.querySelector('.vg-status')
+  return { title: status.title, aria: call.getAttribute('aria-label') }
+})
+check((activity?.visibleLength ?? 0) >= 8, 'AC5 · 单行长活动文本仍能看到开头（≥8 个字）', {
   visibleText: activity?.visibleText,
   visibleLength: activity?.visibleLength,
 })
+check(activityFull.title.includes('正在运行命令') && activityFull.title.includes('通话面板可拖动'),
+  'AC5 · 完整长活动保留在状态 title，悬停可查看', activityFull.title)
+check(activityFull.aria.includes('正在运行命令') && activityFull.aria.includes('通话面板可拖动'),
+  'AC5 · 通话卡的 aria-label 保留完整活动文本', activityFull.aria)
 
 // ---------------------------------------------------------------- 用例 4
 // 中文原因可见：映射表要求「环节 + 厂商 + 原因」都能看见。

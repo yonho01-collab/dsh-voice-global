@@ -235,7 +235,9 @@ const result = await page.evaluate(async () => {
   out.rect = cardBox()
   out.size = call.dataset.size
   out.pinned = call.dataset.pinned
-  out.barIcons = bar.querySelectorAll('.vg-icon-btn').length
+  out.barIcons = bar.querySelectorAll('.vg-ibtn').length
+  out.barButtonLabels = [...bar.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))
+  out.hasBarTitle = bar.querySelector('.vg-title') !== null
   const layerNode = call.parentElement
   const layerStyle = getComputedStyle(layerNode)
   out.layer = {
@@ -270,14 +272,22 @@ const result = await page.evaluate(async () => {
   out.compactHidesScene = getComputedStyle(scene).display === 'none'
   call.querySelector('.vg-size').click()
 
-  // Pin: default pinned to the bottom-right corner, unpin keeps the spot.
+  // More menu: the bar has the three buttons of the confirmed card; pin and
+  // collapse keep their behavior inside the ⋯ menu.
   out.pinnedDefault = stored().pinned !== false
-  call.querySelector('.vg-pin').click()
-  out.unpinned = call.dataset.pinned === 'false'
-  call.querySelector('.vg-pin').click()
-  out.repinned = call.dataset.pinned === 'true'
+  const menu = call.querySelector('.vg-menu')
+  const more = call.querySelector('.vg-more')
+  out.menuHiddenDefault = menu.hidden === true && more.getAttribute('aria-expanded') === 'false'
+  more.click()
+  out.menuOpened = menu.hidden === false && more.getAttribute('aria-expanded') === 'true'
+  out.menuOpenItems = [...menu.querySelectorAll('button')].filter(button => !button.hidden).map(button => button.textContent.trim())
+  out.menuPinnedHasPin = !menu.querySelector('.vg-pin').hidden
+  out.menuFocusInMenu = menu.contains(document.activeElement)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  out.menuEscClosed = menu.hidden === true && more.getAttribute('aria-expanded') === 'false' && document.activeElement === more
 
-  // Collapse to the pill and come back.
+  // Collapse to the pill from the menu and come back.
+  more.click()
   call.querySelector('.vg-min').click()
   out.collapsed = !visible(call) && visible(pill)
   out.pillTimer = pill.querySelector('.vg-pill-time').textContent
@@ -304,13 +314,17 @@ const result = await page.evaluate(async () => {
   channel.update({ duration: 125 })
   out.timerUpdated = call.querySelector('.vg-timer').textContent === '02:05'
 
-  // A turn running from any client shows analysis + elapsed time.
+  // A turn running from any client shows the working label; the timer is the
+  // single time display in the single-line bar.
   channel.update({ phase: 'speaking', agentActive: true, agentMs: 32000, activity: '' })
   out.analyzingStatus = call.querySelector('.vg-status').textContent
 
-  // While a tool runs, the status line shows elapsed time and what it is doing.
+  // While a tool runs, the single-line status names the activity; its full
+  // text stays available in the tooltip when the line has to ellipsize.
   channel.update({ phase: 'thinking', stage: 'sent', waitedMs: 19000, activity: '正在写文件 package.json', agentActive: false, agentMs: 0 })
   out.workingStatus = call.querySelector('.vg-status').textContent
+  out.workingTitle = call.querySelector('.vg-status').title
+  out.workingWhiteSpace = getComputedStyle(call.querySelector('.vg-status')).whiteSpace
 
   // Auto-mute shows its own label and status while the mic stays off.
   channel.update({ phase: 'listening', micMuted: false, autoMuted: true })
@@ -335,7 +349,10 @@ check(result.layer.position === 'fixed' && result.layer.pointerEvents === 'none'
   'the call layer covers the viewport without swallowing clicks', result.layer)
 check(result.card.position === 'absolute' && result.card.pointerEvents === 'auto' && result.card.boxSizing === 'border-box',
   'the card is positioned and clickable inside the layer', result.card)
-check(result.barIcons === 4, 'the bar carries pin, size, collapse and hang-up', result.barIcons)
+check(result.barIcons === 3 && result.hasBarTitle === false,
+  'the bar carries three buttons and no title, as in the confirmed card', result.barIcons)
+check(result.barButtonLabels?.join('/') === '展开对话/更多/挂断',
+  'the three bar buttons are expand, more and hang up', result.barButtonLabels)
 check(result.skinInitial === 'day' && result.skinDark === 'night' && result.skinLight === 'day',
   'the card follows the host theme', { initial: result.skinInitial, dark: result.skinDark, light: result.skinLight })
 check(result.sizeAfterExpand === 'full' && result.expandedShowsScene, 'the size control expands the transcript',
@@ -343,8 +360,11 @@ check(result.sizeAfterExpand === 'full' && result.expandedShowsScene, 'the size 
 check(result.fullStatus.includes('在听 · 直接说话'), 'the expanded card keeps the fuller status', result.fullStatus)
 check(result.sizeAfterCollapse === 'compact' && result.compactHidesScene, 'the size control collapses back to the bar',
   { size: result.sizeAfterCollapse, scene: result.compactHidesScene })
-check(result.pinnedDefault && result.unpinned && result.repinned, 'the pin unpins the card and pins it back',
-  { pinnedDefault: result.pinnedDefault, unpinned: result.unpinned, repinned: result.repinned })
+check(result.menuHiddenDefault && result.menuOpened && result.menuFocusInMenu,
+  'the more menu opens and moves keyboard focus into it', { open: result.menuOpened, focus: result.menuFocusInMenu })
+check(result.menuOpenItems?.join('/') === '收起成胶囊' && result.menuPinnedHasPin === false,
+  'a pinned card shows only collapse in the menu', result.menuOpenItems)
+check(result.menuEscClosed, 'Escape closes the menu and returns focus to 更多')
 check(result.collapsed, 'the minimize control collapses to the pill')
 check(result.pillTimer === '01:23', 'the pill keeps the timer', result.pillTimer)
 check(result.pillStatus === '在听', 'the pill names the call state', result.pillStatus)
@@ -355,10 +375,13 @@ check(result.controlCount === 3 && result.sameControlRow, 'mic, speaker and hang
   { controls: result.controlCount, sameRow: result.sameControlRow })
 check(result.sceneText.includes('150') && result.sceneHeight > 60, 'the transcript is always visible and readable', { text: result.sceneText, height: result.sceneHeight })
 check(result.timerUpdated, 'the clock updates from the channel snapshot', result.timerUpdated)
-check(result.analyzingStatus.includes('深度求索') && result.analyzingStatus.includes('32 秒'),
+check(result.analyzingStatus.includes('深度求索') && !/已提交|已说完|AI 正在说话|，用时/.test(result.analyzingStatus),
   'the window mirrors the main-chat working status', result.analyzingStatus)
-check(result.workingStatus.includes('深度求索') && result.workingStatus.includes('19 秒') && result.workingStatus.includes('写文件'),
-  'the status shows elapsed time and current tool work', result.workingStatus)
+check(result.workingStatus.includes('深度求索') && result.workingStatus.includes('写文件')
+  && result.workingWhiteSpace === 'nowrap',
+  'the single-line status names the current tool work', result.workingStatus)
+check(result.workingTitle === result.workingStatus && /正在写文件 package\.json/.test(result.workingTitle),
+  'the full long activity stays available as the tooltip', result.workingTitle)
 check(result.autoMuteLabel === '自动静音' && result.autoMuteStatus.includes('自动静音'),
   'auto-mute is visible on the mic control and status', { label: result.autoMuteLabel, status: result.autoMuteStatus })
 check(result.styleInstalled, 'the plugin stylesheet is installed once')
@@ -371,8 +394,21 @@ const settled = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
   return { width: rect.width, height: rect.height, size: window.__vgSmoke.call.dataset.size }
 })
-check(settled.size === 'full' && Math.round(settled.width) === 300 && Math.round(settled.height) === 300,
-  'the expanded card is the 300x300 full step', settled)
+check(settled.size === 'full' && Math.round(settled.width) === 300
+  && settled.height > 120 && settled.height < 300,
+  'the expanded card is content-height, not the old fixed 300px box', settled)
+const adaptive = await page.evaluate(() => {
+  const { call, channel } = window.__vgSmoke
+  const before = call.getBoundingClientRect().height
+  const assistantText = channel.getSnapshot().assistantText
+  channel.update({ assistantText: '' })
+  const empty = call.getBoundingClientRect().height
+  channel.update({ assistantText })
+  const restored = call.getBoundingClientRect().height
+  return { before, empty, restored }
+})
+check(adaptive.empty < adaptive.before - 10 && Math.abs(adaptive.restored - adaptive.before) < 1,
+  'the full card height follows its transcript content', adaptive)
 const box = await page.locator('.vg-bar').boundingBox()
 const beforeDrag = await page.evaluate(() => {
   const rect = window.__vgSmoke.call.getBoundingClientRect()
@@ -397,6 +433,32 @@ check(
 check(afterDrag.pinned === 'false', 'dragging unpins the card so it stays where it was dropped', afterDrag.pinned)
 check(Number.isFinite(afterDrag.stored?.x) && Number.isFinite(afterDrag.stored?.y),
   'the dragged position is remembered', afterDrag.stored)
+
+const repinned = await page.evaluate(() => {
+  const { call } = window.__vgSmoke
+  const menu = call.querySelector('.vg-menu')
+  const more = call.querySelector('.vg-more')
+  more.click()
+  const items = [...menu.querySelectorAll('button')].filter(button => !button.hidden)
+  const pin = call.querySelector('.vg-pin')
+  const visibleBefore = !pin.hidden
+  pin.click()
+  const rect = call.getBoundingClientRect()
+  return {
+    visibleBefore,
+    itemCount: items.length,
+    pinned: call.dataset.pinned,
+    menuHidden: menu.hidden,
+    focusMore: document.activeElement === more,
+    bottomGap: Math.round(window.innerHeight - rect.bottom),
+    rightGap: Math.round(window.innerWidth - rect.right),
+  }
+})
+check(repinned.visibleBefore && repinned.itemCount === 2 && repinned.pinned === 'true'
+  && repinned.menuHidden && repinned.focusMore,
+  'an unpinned card offers pin in the menu and pins back to the corner', repinned)
+check(repinned.bottomGap === 24 && repinned.rightGap === 24,
+  'a pinned content-height card sits 24px from the bottom-right corner', repinned)
 
 const finalState = await page.evaluate(() => {
   const { channel, call, pill } = window.__vgSmoke
@@ -424,6 +486,56 @@ const finalState = await page.evaluate(() => {
 check(finalState.errorVisible && finalState.errorText === '麦克风没有授权', 'an error keeps the window open and readable', finalState.errorText)
 check(finalState.idleAgain, 'hanging up hides the window again')
 check(finalState.fallbackVisible, 'a missing sidebar slot reveals the fallback entry')
+
+// D-2 vs D-3 on the real attachDock DOM: before submission ("transcribing")
+// the AI row stays empty; "正在想…" only appears after submission.
+const transcribingDom = await page.evaluate(() => {
+  const { channel, call } = window.__vgSmoke
+  const scene = call.querySelector('.vg-scene')
+  const aiRow = scene.querySelector('.vg-row.ai')
+  const aiVisible = () => getComputedStyle(aiRow).display !== 'none'
+  const aiText = () => aiRow.querySelector('.vg-text')?.textContent ?? ''
+  channel.update({
+    phase: 'thinking', stage: 'transcribing', recording: false, duration: 8,
+    waitedMs: 0, autoMuted: false, agentActive: false, activity: '', speakingKind: '',
+    error: '', userText: '帮我约一下周三下午三点吧，你帮我看看合不合适。', assistantText: '',
+  })
+  const transcribing = {
+    status: call.querySelector('.vg-status').textContent,
+    aiVisible: aiVisible(),
+    aiText: aiText(),
+    sceneText: scene.textContent.replace(/\s+/g, ' ').trim(),
+  }
+  channel.update({ phase: 'thinking', stage: 'queued', recording: false, duration: 10, waitedMs: 0 })
+  const queued = {
+    status: call.querySelector('.vg-status').textContent,
+    aiVisible: aiVisible(),
+    aiText: aiText(),
+  }
+  channel.update({
+    phase: 'thinking', stage: 'sent', duration: 12, waitedMs: 0, autoMuted: true,
+    agentActive: true, agentMs: 0, activity: '读日志',
+  })
+  const sent = {
+    status: call.querySelector('.vg-status').textContent,
+    aiVisible: aiVisible(),
+    aiText: aiText(),
+    tagHidden: aiRow.querySelector('.vg-tag')?.hidden,
+  }
+  return { transcribing, queued, sent }
+})
+check(transcribingDom.transcribing.status === '正在识别…'
+  && transcribingDom.transcribing.aiVisible === false
+  && !transcribingDom.transcribing.sceneText.includes('正在想'),
+'D-2 DOM: transcribing shows "正在识别…" with no AI "正在想…" row',
+transcribingDom.transcribing)
+check(transcribingDom.queued.status === '等上一轮回答完' && transcribingDom.queued.aiVisible === false,
+  'D-2 DOM: queued (recognized, not submitted yet) still has no AI "正在想…" row',
+  transcribingDom.queued)
+check(transcribingDom.sent.status.includes('深度求索') && transcribingDom.sent.aiVisible === true
+  && transcribingDom.sent.aiText === '正在想…' && transcribingDom.sent.tagHidden === true,
+'D-3 DOM: after submission the AI "正在想…" placeholder appears',
+transcribingDom.sent)
 
 
 // Render the real sidebar entry component into a DSH-like sidebar preview.

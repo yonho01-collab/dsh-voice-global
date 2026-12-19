@@ -40,8 +40,9 @@ export function createAdvancedCard({ h }) {
                   t(`只念前 ${count} 句`, `Only the first ${count} sentence${count === 1 ? '' : 's'}`))))),
               row('maxChars', t('单句最长字符', 'Max characters per sentence'), null,
                 numberInput('maxChars', { min: 60, max: 2000, step: 20 }), t('字', 'chars')),
-              row('firstChunkChars', t('第一句开口字符', 'First-chunk characters'), t('0 = 等完整一句', '0 = wait for a full sentence'),
-                numberInput('firstChunkChars', { min: 0, max: 80, step: 2 }), t('字', 'chars')),
+              row('firstChunkChars', t('第一句开口字符', 'First-chunk characters'), t('0 = 等完整句（句号、问号、感叹号…）', '0 = wait for a full sentence (period, question mark, exclamation mark…)'),
+                numberInput('firstChunkChars', { min: 0, max: 80, step: 2 }), '0–80',
+                { unit: t('字', 'chars'), className: 'pacing-row' }),
             ),
           )
     )

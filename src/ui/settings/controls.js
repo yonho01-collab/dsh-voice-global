@@ -5,9 +5,11 @@
 import { t } from '../../shared/i18n.js'
 
 export function createControls({ h, draft, set }) {
-  const row = (key, label, subLabel, control, value) => h('div', { className: 'vg-set-row' },
+  const row = (key, label, subLabel, control, value, options = {}) => h('div', {
+    className: `vg-set-row${options.className ? ` ${options.className}` : ''}`,
+  },
     h('span', { className: 'vg-set-key' }, label, subLabel ? h('small', null, subLabel) : null),
-    h('div', { className: 'vg-set-ctl' }, control),
+    h('div', { className: 'vg-set-ctl' }, control, options.unit ? h('span', { className: 'vg-set-unit' }, options.unit) : null),
     value !== undefined && value !== null ? h('span', { className: 'vg-set-val' }, value) : null,
   )
   const numberInput = (key, options, extra) => h('input', {

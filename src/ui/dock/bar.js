@@ -1,10 +1,9 @@
 /**
- * The call window's top bar: status dot, title, status line, timer and the
- * pin / expand / collapse / hang-up buttons.
+ * The call window's top bar: status dot, single-line status, timer and the
+ * expand / more / hang-up buttons. Pin and collapse live in the more menu.
  */
-import { CHEVRON_ICON, MINUS_ICON, PHONE_PATH, PIN_ICON, el, icon } from '../dom.js'
+import { CHEVRON_ICON, PHONE_PATH, el, icon, moreIcon } from '../dom.js'
 import { t } from '../../shared/i18n.js'
-import { createStatusLine } from './error-card.js'
 
 /**
  * Build the bar.
@@ -13,39 +12,35 @@ import { createStatusLine } from './error-card.js'
 export function createBar() {
   const bar = el('div', 'vg-bar')
 bar.appendChild(el('span', 'vg-dot'))
-bar.appendChild(el('span', 'vg-title', t('语音通话', 'Voice call')))
 const status = el('div', 'vg-status', t('连接中…', 'Connecting…'))
 bar.appendChild(status)
-const timer = el('span', 'vg-timer', '00:00')
+const timer = el('span', 'vg-time vg-timer', '00:00')
 bar.appendChild(timer)
 
-const pinButton = el('button', 'vg-icon-btn vg-pin')
-pinButton.type = 'button'
-pinButton.title = t('固定在右下角', 'Pin to the corner')
-pinButton.setAttribute('aria-pressed', 'false')
-pinButton.appendChild(icon(PIN_ICON))
-bar.appendChild(pinButton)
-
-const sizeButton = el('button', 'vg-icon-btn vg-size')
+const sizeButton = el('button', 'vg-ibtn vg-icon-btn vg-size')
 sizeButton.type = 'button'
 sizeButton.title = t('展开对话', 'Show transcript')
+sizeButton.setAttribute('aria-label', t('展开对话', 'Show transcript'))
 sizeButton.setAttribute('aria-expanded', 'false')
 const sizeGlyph = icon(CHEVRON_ICON.down)
 sizeButton.appendChild(sizeGlyph)
 bar.appendChild(sizeButton)
 
-const minButton = el('button', 'vg-icon-btn vg-min')
-minButton.type = 'button'
-minButton.title = t('收起为小胶囊', 'Collapse to pill')
-minButton.appendChild(icon(MINUS_ICON))
-bar.appendChild(minButton)
+const moreButton = el('button', 'vg-ibtn vg-icon-btn vg-more')
+moreButton.type = 'button'
+moreButton.title = t('更多', 'More')
+moreButton.setAttribute('aria-label', t('更多', 'More'))
+moreButton.setAttribute('aria-haspopup', 'menu')
+moreButton.setAttribute('aria-expanded', 'false')
+moreButton.appendChild(moreIcon())
+bar.appendChild(moreButton)
 
-const hang = el('button', 'vg-icon-btn hang vg-hang')
+const hang = el('button', 'vg-ibtn hang vg-hang')
 hang.type = 'button'
 hang.title = t('挂断', 'Hang up')
+hang.setAttribute('aria-label', t('挂断', 'Hang up'))
 hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: 'rotate(135 12 12)' }))
 bar.appendChild(hang)
 
-
-  return { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang }
+  return { bar, status, timer, sizeButton, sizeGlyph, moreButton, hang }
 }

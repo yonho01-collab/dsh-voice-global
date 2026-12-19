@@ -52,3 +52,21 @@ export const PIN_ICON = ['M12 16v5', 'M9.5 4h5l-1 6 3 3v1h-9v-1l3-3z']
 export const MINUS_ICON = ['M5 12h14']
 export const CHEVRON_ICON = { down: ['M6 9l6 6 6-6'], up: ['M6 15l6-6 6 6'] }
 
+  /**
+   * The three-dot "more" glyph from the call-card design (filled circles).
+   * @returns {SVGElement} the icon.
+   */
+export const moreIcon = () => {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    for (const cx of [5, 12, 19]) {
+      const dot = document.createElementNS(SVG_NS, 'circle')
+      dot.setAttribute('cx', String(cx))
+      dot.setAttribute('cy', '12')
+      dot.setAttribute('r', '1.7')
+      dot.setAttribute('fill', 'currentColor')
+      svg.appendChild(dot)
+    }
+    return svg
+  }

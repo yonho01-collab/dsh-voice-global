@@ -43,14 +43,12 @@ export function composerStatusOf(state) {
   if (state.phase === 'speaking' && state.speakingKind === 'answer') {
     return t('AI 正在说话', 'AI is speaking')
   }
-  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
-  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
   const activity = String(state.activity || '')
   if (state.agentActive === true || state.phase === 'thinking' || state.speakingKind === 'filler') {
-    if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
-    if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
-    return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
-      `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
+    if (state.stage === 'transcribing') return t('正在识别…', 'Transcribing…')
+    if (state.stage === 'queued') return t('等上一轮回答完', 'After the previous answer')
+    return t(`深度求索${activity === '' ? '' : ` · ${activity}`}…`,
+      `DeepSeek working${activity === '' ? '' : ` · ${activity}`}…`)
   }
   return t('在听 · 直接说话', 'Listening · just talk')
 }

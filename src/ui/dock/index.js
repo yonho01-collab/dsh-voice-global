@@ -9,7 +9,7 @@ import { STORAGE } from '../../shared/constants.js'
 import { t } from '../../shared/i18n.js'
 import { loadSettings } from '../../shared/settings.js'
 import { clockText } from '../format.js'
-import { CHEVRON_ICON, MIC_ICON, PHONE_PATH, SPEAKER_ICON, el, icon } from '../dom.js'
+import { CHEVRON_ICON, MIC_ICON, MINUS_ICON, PHONE_PATH, PIN_ICON, SPEAKER_ICON, el, icon } from '../dom.js'
 import { createBar } from './bar.js'
 import { createErrorCard } from './error-card.js'
 import { createPill } from './pill.js'
@@ -31,7 +31,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       call.setAttribute('role', 'dialog')
       call.setAttribute('aria-label', t('语音通话', 'Voice call'))
 
-      const { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang } = createBar()
+      const { bar, status, timer, sizeButton, sizeGlyph, moreButton, hang } = createBar()
       const errorCard = createErrorCard({ channel })
 
       const scene = el('div', 'vg-scene')
@@ -58,7 +58,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       const meRow = row('', t('你', 'You'))
       const aiRow = row('ai', 'AI', true)
 
-      const controls = el('div', 'vg-controls')
+      const controls = el('div', 'vg-controls sep')
       /**
        * Build one control in the bottom row.
        * @param {string|string[]} paths - icon paths.
@@ -79,10 +79,29 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       const speakerControl = action(SPEAKER_ICON, t('播放', 'Speaker'))
       const hangControl = action(PHONE_PATH, t('挂断', 'Hang up'), 'hang')
 
+      // Pin and collapse keep their old behavior but live in the ⋯ menu, so
+      // the bar keeps the three buttons of the confirmed call card.
+      const menu = el('div', 'vg-menu')
+      menu.hidden = true
+      menu.setAttribute('role', 'menu')
+      menu.setAttribute('aria-label', t('通话选项', 'Call options'))
+      const menuItem = (className, glyph, label) => {
+        const button = el('button', `vg-menu-item ${className}`)
+        button.type = 'button'
+        button.setAttribute('role', 'menuitem')
+        button.appendChild(glyph)
+        button.appendChild(el('span', '', label))
+        menu.appendChild(button)
+        return button
+      }
+      const minButton = menuItem('vg-min', icon(MINUS_ICON), t('收起成胶囊', 'Collapse to pill'))
+      const pinButton = menuItem('vg-pin', icon(PIN_ICON), t('钉在右下角', 'Pin to the corner'))
+
       call.appendChild(bar)
       call.appendChild(errorCard.node)
       call.appendChild(scene)
       call.appendChild(controls)
+      call.appendChild(menu)
       layer.appendChild(call)
 
       const { pill, pillTime, pillName, pillHang } = createPill()
@@ -190,22 +209,26 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         const { width, height } = dockSize()
         call.dataset.size = size
         call.dataset.pinned = String(pinned)
-        const anchor = pinned
-          ? cornerPosition(width, height)
-          : {
-            x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
-            y: manualPosition.y ?? 52,
-          }
-        // The card sizes itself from its content, so the anchor is computed
-        // from the painted height, not from the design constant.
+        // Keep the menu item in sync even when dragging (no snapshot change)
+        // is what unpins the card.
+        pinButton.hidden = pinned
+        // The card sizes itself from its content, so measure it before placing
+        // the anchor (the old fixed full height left a gap above the corner).
         call.style.left = '0px'
         call.style.top = '0px'
         const rendered = call.getBoundingClientRect()
         const liveHeight = rendered.height > 0 ? rendered.height : height
+        const anchor = pinned
+          ? cornerPosition(width, liveHeight)
+          : {
+            x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
+            y: manualPosition.y ?? 52,
+          }
         position = clampRect(anchor.x, anchor.y, width, liveHeight)
         call.style.left = `${position.x}px`
         call.style.top = `${position.y}px`
         sizeButton.title = size === 'full' ? t('收起对话', 'Hide transcript') : t('展开对话', 'Show transcript')
+        sizeButton.setAttribute('aria-label', sizeButton.title)
         sizeButton.setAttribute('aria-expanded', size === 'full' ? 'true' : 'false')
         sizeGlyph.replaceChildren(icon(CHEVRON_ICON[size === 'full' ? 'up' : 'down']))
         const pillPosition = clampRect(position.x, position.y, PILL_WIDTH, PILL_HEIGHT)
@@ -284,7 +307,11 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         call.hidden = !active || minimized
         pill.hidden = !active || !minimized
         fallback.hidden = active || !fallbackEnabled
-        if (!active) return
+        if (!active) {
+          menu.hidden = true
+          moreButton.setAttribute('aria-expanded', 'false')
+          return
+        }
         applyPosition()
         applySkin()
 
@@ -299,6 +326,9 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
                 : 'listening'
         call.dataset.mode = mode
         status.textContent = statusFor(snapshot, size === 'compact')
+        // The single-line bar may ellipsize a long tool activity; the full
+        // text stays available as the native tooltip.
+        status.title = status.textContent
         errorCard.render(snapshot)
         const clock = clockText(snapshot.duration)
         timer.textContent = clock
@@ -334,7 +364,10 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
           const fillerText = channel.fillerJob?.text ?? channel.fillerText()
           aiRow.text.textContent = fillerText
           aiRow.node.classList.add('has-text')
-        } else if (ai === '' && mode === 'thinking') {
+        } else if (ai === '' && mode === 'thinking' && snapshot.stage !== 'transcribing' && snapshot.stage !== 'queued') {
+          // Before submission (D-2 transcribing, queued waiting for the turn
+          // slot) the AI row stays empty. The "正在想…" placeholder belongs to
+          // D-3, after the prompt was actually sent.
           aiRow.text.textContent = t('正在想…', 'Thinking…')
           aiRow.node.classList.add('has-text')
         } else {
@@ -346,6 +379,7 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         // Controls
         const micMuted = snapshot.micMuted === true || snapshot.autoMuted === true
         micControl.button.classList.toggle('on', micMuted)
+        micControl.button.classList.toggle('auto', snapshot.autoMuted === true && snapshot.micMuted !== true)
         micControl.button.title = snapshot.autoMuted === true && snapshot.micMuted !== true
           ? t('AI 思考中已自动静音，点一下开麦', 'Auto-muted while the agent works; tap to open')
           : snapshot.micMuted ? t('取消静音', 'Unmute') : t('静音', 'Mute')
@@ -356,9 +390,9 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         speakerControl.button.classList.toggle('on', speakerMuted)
         speakerControl.label.textContent = speakerMuted ? t('静音', 'Muted') : t('播放', 'Speaker')
         speakerControl.button.title = speakerMuted ? t('恢复播放', 'Unmute the reply') : t('静音播放', 'Mute the reply')
-        pinButton.setAttribute('aria-pressed', pinned ? 'true' : 'false')
-        pinButton.classList.toggle('on', pinned)
-        pinButton.title = pinned ? t('已固定在右下角', 'Pinned to the corner') : t('固定在右下角', 'Pin to the corner')
+        // When pinned there is nothing to pin: the menu has only the collapse
+        // item (as in the confirmed card).
+        pinButton.hidden = pinned
         pill.classList.toggle('is-error', snapshot.phase === 'error')
       }
 
@@ -376,7 +410,23 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         update()
       }
 
-      minButton.addEventListener('click', collapse)
+      const closeMenu = (returnFocus = false) => {
+        if (menu.hidden) return
+        menu.hidden = true
+        moreButton.setAttribute('aria-expanded', 'false')
+        if (returnFocus) moreButton.focus()
+      }
+      const openMenu = () => {
+        menu.hidden = false
+        moreButton.setAttribute('aria-expanded', 'true')
+        const first = [...menu.querySelectorAll('button')].find(button => !button.hidden)
+        first?.focus()
+      }
+      moreButton.addEventListener('click', () => {
+        if (menu.hidden) openMenu()
+        else closeMenu()
+      })
+      minButton.addEventListener('click', () => { closeMenu(); collapse() })
       pill.addEventListener('click', event => {
         if (event.target.closest('button')) return
         expand()
@@ -415,9 +465,24 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         } else {
           pinned = true
         }
+        closeMenu(true)
         persistGeometry()
         update()
       })
+
+      const onDocPointerDown = event => {
+        if (menu.hidden) return
+        if (menu.contains(event.target) || moreButton.contains(event.target)) return
+        closeMenu()
+      }
+      const onMenuKey = event => {
+        if (event.key !== 'Escape' || menu.hidden) return
+        event.preventDefault()
+        event.stopPropagation()
+        closeMenu(true)
+      }
+      document.addEventListener('pointerdown', onDocPointerDown)
+      window.addEventListener('keydown', onMenuKey)
 
       // Drag by the bar, except on its buttons. Dragging always unpins, which is
       // what a user dragging the card means.
@@ -502,6 +567,8 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       return () => {
         unsubscribe()
         window.removeEventListener('keydown', onKey)
+        window.removeEventListener('keydown', onMenuKey)
+        document.removeEventListener('pointerdown', onDocPointerDown)
         window.removeEventListener('resize', onResize)
         offShowWindow()
         offSkinChanged()
@@ -514,4 +581,3 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         void channel.stop()
       }
     }
-

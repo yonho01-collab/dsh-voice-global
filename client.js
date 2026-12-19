@@ -1720,6 +1720,19 @@ var SETTINGS_CSS = `
 .vg-set-details summary::-webkit-details-marker { display: none; }
 .vg-set-details summary::after { content: "⌄"; margin-left: auto; opacity: .5; }
 .vg-set-details[open] summary::after { content: "⌃"; }
+
+/* D-10 定稿：只把断句静音、第一句开口字符两行还原为子标签 + 单位 + 范围。 */
+.vg-set-row.pacing-row { padding: 8px 16px; gap: 12px; }
+.vg-set-row.pacing-row .vg-set-key { width: 104px; flex: none; color: #17181a; }
+.vg-set-row.pacing-row .vg-set-key small { margin-top: 2px; font-size: 12px; line-height: 1.45; color: #6b7178; }
+.vg-set-row.pacing-row .vg-set-ctl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.vg-set-row.pacing-row .vg-set-input.num {
+  flex: 0 0 92px; width: 92px; padding: 0 10px;
+  border-color: color-mix(in srgb, var(--vgs-btn, #111214) 16%, transparent);
+  color: #17181a; text-align: right; font-variant-numeric: tabular-nums;
+}
+.vg-set-row.pacing-row .vg-set-unit { flex: none; font-size: 12px; color: #6b7178; font-variant-numeric: tabular-nums; }
+.vg-set-row.pacing-row .vg-set-val { margin-left: auto; flex: 0 0 auto; text-align: right; font-size: 12px; color: #5b6068; }
 `;
 var SIDEBAR_CSS = `
   .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
@@ -1763,13 +1776,26 @@ var CALL_CSS = `
   --vg-red: #c2363d;
   --vg-btn: #111214;
   --vg-btn-fg: #ffffff;
-  position: absolute; box-sizing: border-box; width: 300px; min-height: 82px; pointer-events: auto;
-  border: 1px solid var(--vg-line); border-radius: 12px; overflow: hidden;
+  --vg-r-card: 12px;
+  --vg-r-ctl: 8px;
+  --vg-r-icon: 6px;
+  --vg-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 14px 32px -10px rgba(15, 17, 21, .20);
+  --vg-shadow-menu: 0 1px 2px rgba(15, 17, 21, .06), 0 12px 28px -8px rgba(15, 17, 21, .22);
+  --vg-bar-h: 44px;
+  --vg-ctl-h: 32px;
+  --vg-icon-btn: 28px;
+  --vg-hang: 30px;
+  --vg-fs-status: 13px;
+  --vg-fs-text: 13px;
+  --vg-fs-meta: 12px;
+  --vg-lh: 1.55;
+  --vg-font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  position: absolute; box-sizing: border-box; width: 300px; pointer-events: auto;
+  border: 1px solid var(--vg-line); border-radius: var(--vg-r-card); overflow: hidden;
   display: flex; flex-direction: column;
   color: var(--vg-text); background: var(--vg-bg);
-  box-shadow: 0 1px 2px rgba(15, 17, 21, .06), 0 14px 32px -10px rgba(15, 17, 21, .20);
-  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
-  font-family: inherit; font-size: 13px; line-height: 1.5;
+  box-shadow: var(--vg-shadow);
+  font-family: var(--vg-font); font-size: var(--vg-fs-status); line-height: var(--vg-lh);
   animation: vgIn .18s ease-out;
 }
 .vg-call[data-skin="night"] {
@@ -1793,17 +1819,15 @@ var CALL_CSS = `
 @media (prefers-reduced-motion: reduce) { .vg-call { animation: none; } }
 .vg-call[hidden], .vg-pill[hidden] { display: none; }
 
-/* 顶部一条：状态点、标题、状态、计时、图钉、收起、挂断，整条可拖动 */
-.vg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px 0 12px; box-sizing: border-box; cursor: grab; touch-action: none; user-select: none; }
+/* 顶部一条：状态点、状态、计时、展开 / 更多 / 挂断，整条可拖动 */
+.vg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: var(--vg-bar-h); padding: 0 6px 0 12px; box-sizing: border-box; cursor: grab; touch-action: none; user-select: none; }
 .vg-bar:active { cursor: grabbing; }
 .vg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vg-blue); flex: none; }
 .vg-call[data-mode="recording"] .vg-dot { background: var(--vg-green); }
 .vg-call[data-mode="speaking"] .vg-dot { background: var(--vg-green); }
 .vg-call[data-mode="thinking"] .vg-dot { background: var(--vg-amber); }
 .vg-call[data-mode="error"] .vg-dot { background: var(--vg-red); }
-.vg-title { flex: none; font-size: 13px; font-weight: 500; color: var(--vg-text); white-space: nowrap; }
-.vg-call[data-size="compact"] .vg-status { max-width: 96px; }
-.vg-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--vg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.vg-status { flex: 1 1 auto; min-width: 0; font-size: var(--vg-fs-status); font-weight: 500; color: var(--vg-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .vg-call[data-mode="error"] .vg-status { color: var(--vg-red); }
 /* panel typography: design panel is 13px/1.55; the wrapper inherited 16 */
 .vg-set.sp, .vg-set.sp .sp-card, .vg-set.sp .sp-row { font-size: 13px; line-height: 1.55; }
@@ -1823,8 +1847,10 @@ var CALL_CSS = `
 .vg-set .sp-input { height: 30px; min-height: 30px; }
 .vg-set .sp-seg button { min-height: 26px; }
 .vg-set .sp-btn, .vg-set .sp-tab { min-height: 24px; }
-/* R3: a failure wraps and is never cut by the old 96px compact rule. */
+/* R3: an error still wraps in full and is never cut by the single-line bar. */
+.vg-call[data-mode="error"] .vg-bar { flex-wrap: wrap; height: auto; min-height: var(--vg-bar-h); padding-bottom: 4px; row-gap: 2px; }
 .vg-call[data-mode="error"] .vg-status {
+  flex: 1 1 100%; order: 9; min-width: 120px;
   max-width: none; white-space: normal; text-overflow: clip;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
 }
@@ -1845,27 +1871,43 @@ var CALL_CSS = `
 .vg-error-btn:disabled { opacity: .55; cursor: default; }
 .vg-error-hint { margin-top: 6px; font-size: 11px; line-height: 1.5; color: var(--vg-muted); }
 .vg-error-hint[hidden] { display: none; }
-.vg-timer { flex: none; font-size: 12px; color: var(--vg-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
-.vg-icon-btn {
-  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 6px;
+.vg-time { flex: none; font-size: var(--vg-fs-meta); color: var(--vg-muted); font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.vg-ibtn {
+  width: var(--vg-icon-btn); height: var(--vg-icon-btn); flex: none; padding: 0; border: 0; border-radius: var(--vg-r-icon);
   display: grid; place-items: center; background: transparent; color: var(--vg-muted);
   cursor: pointer; transition: background .12s ease, color .12s ease;
 }
-.vg-icon-btn:hover { background: var(--vg-hover); color: var(--vg-text); }
-.vg-icon-btn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
-.vg-icon-btn svg { width: 15px; height: 15px; display: block; }
-.vg-icon-btn.on { color: var(--vg-blue); }
-.vg-icon-btn.hang { color: var(--vg-red); }
-.vg-icon-btn.hang:hover { background: rgba(194, 54, 61, .10); }
-.vg-call[data-pinned="false"] .vg-pin { color: var(--vg-faint); }
+.vg-ibtn:hover { background: var(--vg-hover); color: var(--vg-text); }
+.vg-ibtn:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
+.vg-ibtn svg { width: 15px; height: 15px; display: block; }
+.vg-ibtn.hang { width: var(--vg-hang); height: var(--vg-hang); color: var(--vg-red); }
+.vg-ibtn.hang svg { width: 16px; height: 16px; }
+.vg-ibtn.hang:hover { background: color-mix(in srgb, var(--vg-red) 10%, transparent); }
+
+/* ⋯ 菜单：置顶与收起成胶囊保留原有行为，但不再占用状态条按钮位 */
+.vg-menu {
+  position: absolute; right: 8px; top: 46px; z-index: 2;
+  width: 168px; padding: 4px; border: 1px solid var(--vg-line); border-radius: 10px;
+  background: var(--vg-solid); box-shadow: var(--vg-shadow-menu);
+  display: grid; gap: 2px;
+}
+.vg-menu[hidden] { display: none; }
+.vg-menu button {
+  height: 30px; padding: 0 8px; display: flex; align-items: center; gap: 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  font: inherit; font-size: 13px; color: var(--vg-text); text-align: left; cursor: pointer;
+}
+.vg-menu button:hover { background: var(--vg-hover); }
+.vg-menu button[hidden] { display: none; }
+.vg-menu button svg { width: 15px; height: 15px; color: var(--vg-muted); flex: none; }
 
 /* 对话：只在 full 档出现，默认展示最近两句 */
-.vg-scene { flex: 0 1 auto; min-height: 0; max-height: 196px; overflow: auto; padding: 4px 14px 12px; display: grid; align-content: start; gap: 6px; scrollbar-width: thin; }
+.vg-scene { flex: 0 1 auto; min-height: 0; max-height: 200px; overflow: auto; padding: 10px 12px 12px; display: grid; align-content: start; gap: 6px; border-top: 1px solid var(--vg-line); scrollbar-width: thin; }
 .vg-row { display: none; grid-template-columns: 22px 1fr; gap: 8px; }
 .vg-row.has-text { display: grid; }
-.vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
-.vg-row.ai .vg-who { color: var(--vg-text); }
-.vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
+.vg-who { font-size: var(--vg-fs-meta); line-height: 1.55; color: var(--vg-muted); font-weight: 500; }
+.vg-row.ai .vg-who { color: var(--vg-text); font-weight: 600; }
+.vg-text { font-size: var(--vg-fs-text); line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; min-width: 0; }
 /* Filler label next to the AI row (D-4): the placeholder must read as "not the answer". */
 .vg-row.ai .vg-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; min-width: 0; }
 .vg-tag {
@@ -1875,29 +1917,25 @@ var CALL_CSS = `
 }
 .vg-tag[hidden] { display: none; }
 .vg-call[data-size="compact"] .vg-scene { display: none; }
-.vg-call[data-size="full"] { min-height: 300px; }
-/* In the readable form the status gets its own row, so a sentence is never cut to 96px. */
-.vg-call[data-size="full"] .vg-bar { flex-wrap: wrap; height: auto; min-height: 42px; padding-bottom: 4px; row-gap: 2px; }
-.vg-call[data-size="full"] .vg-status { flex: 1 1 100%; order: 9; min-width: 120px; white-space: normal; text-overflow: clip; }
-.vg-call[data-size="full"] .vg-status.vg-status-row { display: block; }
-.vg-call[data-size="full"] .vg-scene { flex: 0 1 auto; border-top: 1px solid var(--vg-line); padding-top: 10px; }
+.vg-call[data-size="compact"] .vg-controls { display: none; }
 
 /* 底部一格：麦克风 / 音量 / 挂断 */
-.vg-controls { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 10px; }
-.vg-call[data-size="full"] .vg-controls { border-top: 1px solid var(--vg-line); padding-top: 10px; }
+.vg-controls { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 10px; }
+.vg-controls.sep { border-top: 1px solid var(--vg-line); padding-top: 10px; }
 .vg-action {
-  height: 30px; flex: 1 1 0; min-width: 0; padding: 0 8px; box-sizing: border-box;
+  height: var(--vg-ctl-h); flex: 1 1 0; min-width: 0; padding: 0 8px; box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  border: 1px solid var(--vg-line); border-radius: 8px; background: var(--vg-solid);
-  font: inherit; font-size: 12px; color: var(--vg-text); cursor: pointer; white-space: nowrap;
+  border: 1px solid var(--vg-line); border-radius: var(--vg-r-ctl); background: var(--vg-solid);
+  font: inherit; font-size: var(--vg-fs-meta); color: var(--vg-text); cursor: pointer; white-space: nowrap;
   transition: background .12s ease, border-color .12s ease;
 }
 .vg-action:hover { background: var(--vg-hover); }
 .vg-action:focus-visible { outline: 2px solid var(--vg-blue); outline-offset: 1px; }
 .vg-action svg { width: 14px; height: 14px; flex: none; }
 .vg-action.on { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 40%, var(--vg-line)); }
-.vg-action.hang { flex: 0 0 auto; color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 35%, var(--vg-line)); }
-.vg-action.hang:hover { background: rgba(194, 54, 61, .08); }
+.vg-action.auto { color: var(--vg-amber); border-color: color-mix(in srgb, var(--vg-amber) 40%, var(--vg-line)); background: color-mix(in srgb, var(--vg-amber) 9%, transparent); }
+.vg-action.hang { color: var(--vg-red); border-color: color-mix(in srgb, var(--vg-red) 35%, var(--vg-line)); }
+.vg-action.hang:hover { background: color-mix(in srgb, var(--vg-red) 8%, transparent); }
 
 /* 收起后的胶囊：和通话条同一套语言，只是更小 */
 .vg-pill {
@@ -2152,6 +2190,53 @@ var SPEAKER_ICON = ["M4 9.5h3l4-3v11l-4-3H4z", "M15.5 9a4 4 0 0 1 0 6"];
 var PIN_ICON = ["M12 16v5", "M9.5 4h5l-1 6 3 3v1h-9v-1l3-3z"];
 var MINUS_ICON = ["M5 12h14"];
 var CHEVRON_ICON = { down: ["M6 9l6 6 6-6"], up: ["M6 15l6-6 6 6"] };
+var moreIcon = () => {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const cx of [5, 12, 19]) {
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", String(cx));
+    dot.setAttribute("cy", "12");
+    dot.setAttribute("r", "1.7");
+    dot.setAttribute("fill", "currentColor");
+    svg.appendChild(dot);
+  }
+  return svg;
+};
+
+// src/ui/dock/bar.js
+function createBar() {
+  const bar = el("div", "vg-bar");
+  bar.appendChild(el("span", "vg-dot"));
+  const status = el("div", "vg-status", t("连接中…", "Connecting…"));
+  bar.appendChild(status);
+  const timer = el("span", "vg-time vg-timer", "00:00");
+  bar.appendChild(timer);
+  const sizeButton = el("button", "vg-ibtn vg-icon-btn vg-size");
+  sizeButton.type = "button";
+  sizeButton.title = t("展开对话", "Show transcript");
+  sizeButton.setAttribute("aria-label", t("展开对话", "Show transcript"));
+  sizeButton.setAttribute("aria-expanded", "false");
+  const sizeGlyph = icon(CHEVRON_ICON.down);
+  sizeButton.appendChild(sizeGlyph);
+  bar.appendChild(sizeButton);
+  const moreButton = el("button", "vg-ibtn vg-icon-btn vg-more");
+  moreButton.type = "button";
+  moreButton.title = t("更多", "More");
+  moreButton.setAttribute("aria-label", t("更多", "More"));
+  moreButton.setAttribute("aria-haspopup", "menu");
+  moreButton.setAttribute("aria-expanded", "false");
+  moreButton.appendChild(moreIcon());
+  bar.appendChild(moreButton);
+  const hang = el("button", "vg-ibtn hang vg-hang");
+  hang.type = "button";
+  hang.title = t("挂断", "Hang up");
+  hang.setAttribute("aria-label", t("挂断", "Hang up"));
+  hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
+  bar.appendChild(hang);
+  return { bar, status, timer, sizeButton, sizeGlyph, moreButton, hang };
+}
 
 // src/ui/dock/error-card.js
 function errorText(state) {
@@ -2174,15 +2259,13 @@ var statusFor = (state, compactStatus = false) => {
   }
   if (state.recording) return t("正在听你说…", "Listening to you…");
   if (state.phase === "speaking" && state.speakingKind === "answer") return t("AI 正在说话", "AI is speaking");
-  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
-  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
   const activity = String(state.activity || "");
   if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
-    if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
-    if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
+    if (state.stage === "transcribing") return t("正在识别…", "Transcribing…");
+    if (state.stage === "queued") return t("等上一轮回答完", "After the previous answer");
     return t(
-      `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
-      `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
+      `深度求索${activity === "" ? "" : ` · ${activity}`}…`,
+      `DeepSeek working${activity === "" ? "" : ` · ${activity}`}…`
     );
   }
   return compactStatus ? t("在听", "Listening") : t("在听 · 直接说话", "Listening · just talk");
@@ -2266,41 +2349,6 @@ function createErrorCard({ channel }) {
   return { node, render };
 }
 
-// src/ui/dock/bar.js
-function createBar() {
-  const bar = el("div", "vg-bar");
-  bar.appendChild(el("span", "vg-dot"));
-  bar.appendChild(el("span", "vg-title", t("语音通话", "Voice call")));
-  const status = el("div", "vg-status", t("连接中…", "Connecting…"));
-  bar.appendChild(status);
-  const timer = el("span", "vg-timer", "00:00");
-  bar.appendChild(timer);
-  const pinButton = el("button", "vg-icon-btn vg-pin");
-  pinButton.type = "button";
-  pinButton.title = t("固定在右下角", "Pin to the corner");
-  pinButton.setAttribute("aria-pressed", "false");
-  pinButton.appendChild(icon(PIN_ICON));
-  bar.appendChild(pinButton);
-  const sizeButton = el("button", "vg-icon-btn vg-size");
-  sizeButton.type = "button";
-  sizeButton.title = t("展开对话", "Show transcript");
-  sizeButton.setAttribute("aria-expanded", "false");
-  const sizeGlyph = icon(CHEVRON_ICON.down);
-  sizeButton.appendChild(sizeGlyph);
-  bar.appendChild(sizeButton);
-  const minButton = el("button", "vg-icon-btn vg-min");
-  minButton.type = "button";
-  minButton.title = t("收起为小胶囊", "Collapse to pill");
-  minButton.appendChild(icon(MINUS_ICON));
-  bar.appendChild(minButton);
-  const hang = el("button", "vg-icon-btn hang vg-hang");
-  hang.type = "button";
-  hang.title = t("挂断", "Hang up");
-  hang.appendChild(icon(PHONE_PATH, { stroke: false, transform: "rotate(135 12 12)" }));
-  bar.appendChild(hang);
-  return { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang };
-}
-
 // src/ui/dock/pill.js
 function createPill() {
   const pill = el("div", "vg-pill");
@@ -2334,7 +2382,7 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
   call.hidden = true;
   call.setAttribute("role", "dialog");
   call.setAttribute("aria-label", t("语音通话", "Voice call"));
-  const { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang } = createBar();
+  const { bar, status, timer, sizeButton, sizeGlyph, moreButton, hang } = createBar();
   const errorCard = createErrorCard({ channel });
   const scene = el("div", "vg-scene");
   const row = (className, who, withLine = false) => {
@@ -2357,7 +2405,7 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
   };
   const meRow = row("", t("你", "You"));
   const aiRow = row("ai", "AI", true);
-  const controls = el("div", "vg-controls");
+  const controls = el("div", "vg-controls sep");
   const action = (paths, label, extra = "") => {
     const button = el("button", `vg-action${extra === "" ? "" : ` ${extra}`}`);
     button.type = "button";
@@ -2370,10 +2418,26 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
   const micControl = action(MIC_ICON, t("静音", "Mute"));
   const speakerControl = action(SPEAKER_ICON, t("播放", "Speaker"));
   const hangControl = action(PHONE_PATH, t("挂断", "Hang up"), "hang");
+  const menu = el("div", "vg-menu");
+  menu.hidden = true;
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", t("通话选项", "Call options"));
+  const menuItem = (className, glyph, label) => {
+    const button = el("button", `vg-menu-item ${className}`);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.appendChild(glyph);
+    button.appendChild(el("span", "", label));
+    menu.appendChild(button);
+    return button;
+  };
+  const minButton = menuItem("vg-min", icon(MINUS_ICON), t("收起成胶囊", "Collapse to pill"));
+  const pinButton = menuItem("vg-pin", icon(PIN_ICON), t("钉在右下角", "Pin to the corner"));
   call.appendChild(bar);
   call.appendChild(errorCard.node);
   call.appendChild(scene);
   call.appendChild(controls);
+  call.appendChild(menu);
   layer.appendChild(call);
   const { pill, pillTime, pillName, pillHang } = createPill();
   layer.appendChild(pill);
@@ -2452,18 +2516,20 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     const { width, height } = dockSize();
     call.dataset.size = size;
     call.dataset.pinned = String(pinned);
-    const anchor = pinned ? cornerPosition(width, height) : {
-      x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
-      y: manualPosition.y ?? 52
-    };
+    pinButton.hidden = pinned;
     call.style.left = "0px";
     call.style.top = "0px";
     const rendered = call.getBoundingClientRect();
     const liveHeight = rendered.height > 0 ? rendered.height : height;
+    const anchor = pinned ? cornerPosition(width, liveHeight) : {
+      x: manualPosition.x ?? Math.max(8, window.innerWidth - width - 24),
+      y: manualPosition.y ?? 52
+    };
     position = clampRect(anchor.x, anchor.y, width, liveHeight);
     call.style.left = `${position.x}px`;
     call.style.top = `${position.y}px`;
     sizeButton.title = size === "full" ? t("收起对话", "Hide transcript") : t("展开对话", "Show transcript");
+    sizeButton.setAttribute("aria-label", sizeButton.title);
     sizeButton.setAttribute("aria-expanded", size === "full" ? "true" : "false");
     sizeGlyph.replaceChildren(icon(CHEVRON_ICON[size === "full" ? "up" : "down"]));
     const pillPosition = clampRect(position.x, position.y, PILL_WIDTH, PILL_HEIGHT);
@@ -2509,12 +2575,17 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     call.hidden = !active || minimized;
     pill.hidden = !active || !minimized;
     fallback.hidden = active || !fallbackEnabled;
-    if (!active) return;
+    if (!active) {
+      menu.hidden = true;
+      moreButton.setAttribute("aria-expanded", "false");
+      return;
+    }
     applyPosition();
     applySkin();
     const mode = snapshot.phase === "error" ? "error" : snapshot.recording ? "recording" : snapshot.phase === "speaking" ? "speaking" : snapshot.phase === "thinking" ? "thinking" : "listening";
     call.dataset.mode = mode;
     status.textContent = statusFor(snapshot, size === "compact");
+    status.title = status.textContent;
     errorCard.render(snapshot);
     const clock = clockText(snapshot.duration);
     timer.textContent = clock;
@@ -2531,7 +2602,7 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
       const fillerText2 = channel.fillerJob?.text ?? channel.fillerText();
       aiRow.text.textContent = fillerText2;
       aiRow.node.classList.add("has-text");
-    } else if (ai === "" && mode === "thinking") {
+    } else if (ai === "" && mode === "thinking" && snapshot.stage !== "transcribing" && snapshot.stage !== "queued") {
       aiRow.text.textContent = t("正在想…", "Thinking…");
       aiRow.node.classList.add("has-text");
     } else {
@@ -2541,15 +2612,14 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     scene.scrollTop = scene.scrollHeight;
     const micMuted = snapshot.micMuted === true || snapshot.autoMuted === true;
     micControl.button.classList.toggle("on", micMuted);
+    micControl.button.classList.toggle("auto", snapshot.autoMuted === true && snapshot.micMuted !== true);
     micControl.button.title = snapshot.autoMuted === true && snapshot.micMuted !== true ? t("AI 思考中已自动静音，点一下开麦", "Auto-muted while the agent works; tap to open") : snapshot.micMuted ? t("取消静音", "Unmute") : t("静音", "Mute");
     micControl.label.textContent = snapshot.micMuted === true ? t("取消静音", "Unmute") : snapshot.autoMuted === true ? t("自动静音", "Auto-muted") : t("静音", "Mute");
     const speakerMuted = snapshot.speakerMuted === true;
     speakerControl.button.classList.toggle("on", speakerMuted);
     speakerControl.label.textContent = speakerMuted ? t("静音", "Muted") : t("播放", "Speaker");
     speakerControl.button.title = speakerMuted ? t("恢复播放", "Unmute the reply") : t("静音播放", "Mute the reply");
-    pinButton.setAttribute("aria-pressed", pinned ? "true" : "false");
-    pinButton.classList.toggle("on", pinned);
-    pinButton.title = pinned ? t("已固定在右下角", "Pinned to the corner") : t("固定在右下角", "Pin to the corner");
+    pinButton.hidden = pinned;
     pill.classList.toggle("is-error", snapshot.phase === "error");
   };
   const collapse = () => {
@@ -2562,7 +2632,26 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     writeWindowState({ minimized: false });
     update();
   };
-  minButton.addEventListener("click", collapse);
+  const closeMenu = (returnFocus = false) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    moreButton.setAttribute("aria-expanded", "false");
+    if (returnFocus) moreButton.focus();
+  };
+  const openMenu = () => {
+    menu.hidden = false;
+    moreButton.setAttribute("aria-expanded", "true");
+    const first = [...menu.querySelectorAll("button")].find((button) => !button.hidden);
+    first?.focus();
+  };
+  moreButton.addEventListener("click", () => {
+    if (menu.hidden) openMenu();
+    else closeMenu();
+  });
+  minButton.addEventListener("click", () => {
+    closeMenu();
+    collapse();
+  });
   pill.addEventListener("click", (event) => {
     if (event.target.closest("button")) return;
     expand();
@@ -2596,9 +2685,23 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     } else {
       pinned = true;
     }
+    closeMenu(true);
     persistGeometry();
     update();
   });
+  const onDocPointerDown = (event) => {
+    if (menu.hidden) return;
+    if (menu.contains(event.target) || moreButton.contains(event.target)) return;
+    closeMenu();
+  };
+  const onMenuKey = (event) => {
+    if (event.key !== "Escape" || menu.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu(true);
+  };
+  document.addEventListener("pointerdown", onDocPointerDown);
+  window.addEventListener("keydown", onMenuKey);
   let drag = null;
   const startDrag = (event) => {
     if (event.button !== void 0 && event.button !== 0) return;
@@ -2671,6 +2774,8 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
   return () => {
     unsubscribe();
     window.removeEventListener("keydown", onKey);
+    window.removeEventListener("keydown", onMenuKey);
+    document.removeEventListener("pointerdown", onDocPointerDown);
     window.removeEventListener("resize", onResize);
     offShowWindow();
     offSkinChanged();
@@ -17731,15 +17836,13 @@ function composerStatusOf(state) {
   if (state.phase === "speaking" && state.speakingKind === "answer") {
     return t("AI 正在说话", "AI is speaking");
   }
-  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
-  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
   const activity = String(state.activity || "");
   if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
-    if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
-    if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
+    if (state.stage === "transcribing") return t("正在识别…", "Transcribing…");
+    if (state.stage === "queued") return t("等上一轮回答完", "After the previous answer");
     return t(
-      `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
-      `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
+      `深度求索${activity === "" ? "" : ` · ${activity}`}…`,
+      `DeepSeek working${activity === "" ? "" : ` · ${activity}`}…`
     );
   }
   return t("在听 · 直接说话", "Listening · just talk");
@@ -18197,11 +18300,13 @@ function createComposerEntry({ h, React }) {
 
 // src/ui/settings/controls.js
 function createControls({ h, draft, set: set2 }) {
-  const row = (key, label, subLabel, control, value) => h(
+  const row = (key, label, subLabel, control, value, options = {}) => h(
     "div",
-    { className: "vg-set-row" },
+    {
+      className: `vg-set-row${options.className ? ` ${options.className}` : ""}`
+    },
     h("span", { className: "vg-set-key" }, label, subLabel ? h("small", null, subLabel) : null),
-    h("div", { className: "vg-set-ctl" }, control),
+    h("div", { className: "vg-set-ctl" }, control, options.unit ? h("span", { className: "vg-set-unit" }, options.unit) : null),
     value !== void 0 && value !== null ? h("span", { className: "vg-set-val" }, value) : null
   );
   const numberInput = (key, options, extra) => h("input", {
@@ -19123,9 +19228,10 @@ function createVadCard({ h }) {
       row(
         "silenceMs",
         t("断句静音", "End-of-speech silence"),
-        null,
+        t("停多久算说完", "How long a pause counts as done"),
         numberInput("silenceMs", { min: 300, max: 4e3, step: 50 }),
-        `${draft.silenceMs} ms`
+        t("范围 300–4000", "Range 300–4000"),
+        { unit: "ms", className: "pacing-row" }
       ),
       row(
         "prefillSilenceMs",
@@ -19287,9 +19393,10 @@ function createAdvancedCard({ h }) {
         row(
           "firstChunkChars",
           t("第一句开口字符", "First-chunk characters"),
-          t("0 = 等完整一句", "0 = wait for a full sentence"),
+          t("0 = 等完整句（句号、问号、感叹号…）", "0 = wait for a full sentence (period, question mark, exclamation mark…)"),
           numberInput("firstChunkChars", { min: 0, max: 80, step: 2 }),
-          t("字", "chars")
+          "0–80",
+          { unit: t("字", "chars"), className: "pacing-row" }
         )
       )
     );

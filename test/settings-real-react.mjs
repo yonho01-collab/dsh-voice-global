@@ -513,8 +513,8 @@ check(pacing.freshPrompt === false, 'AC-20: a fresh install sees no pacing promp
 check(pacing.freshSilence === '900', 'AC-20: end-of-speech silence defaults to 900 ms', pacing.freshSilence)
 check(pacing.freshSilenceRange?.join('/') === '300/4000', 'AC-23: the silence range is unchanged (300-4000)', pacing.freshSilenceRange)
 check(pacing.freshFirstChunk === '0', 'AC-20: first-chunk characters defaults to 0', pacing.freshFirstChunk)
-check(/等完整一句/.test(pacing.freshHelp) && !/等句号/.test(pacing.freshHelp),
-  'AC-23: the first-chunk help reads 0 = 等完整一句', pacing.freshHelp)
+check(/等完整句（句号、问号、感叹号…）/.test(pacing.freshHelp) && !/等句号/.test(pacing.freshHelp),
+  'AC-23: the first-chunk help reads the confirmed 0 = 等完整句（句号、问号、感叹号…）', pacing.freshHelp)
 check(pacing.rowsAdvanced === 7, 'AC-20: no new setting row is added', pacing.rowsAdvanced)
 check(pacing.oldPrompt === true && /新节奏可用：续说约 0\.9 秒 \+ 第一句完整再读/.test(pacing.oldPromptText)
   && /使用新节奏/.test(pacing.oldPromptText) && /保留我的设置/.test(pacing.oldPromptText),
