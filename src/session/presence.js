@@ -215,7 +215,16 @@ export function consume(channel, entries, settled) {
               : (kind === 'answer' && channel.speaker?.playing ? 'speaking' : 'listening')
             channel.update({ phase, activity: '' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
+            // The turn ended without an answer. A filler only fills silence
+            // while that turn is alive: stop its timer, in-flight synthesis
+            // and scheduled audio so it cannot speak after the turn ended.
+            // clearFiller stops by the filler's own tag and never cuts answer
+            // audio (this branch can run while a scheduled answer drains).
+            channel.clearFiller()
             channel.flushReply()
+            // Let a queued next utterance through at once: the turn is over,
+            // there is no answer whose tail must still hold the gate.
+            channel.closeTurn()
             channel.update({ activity: '' })
           }
         }

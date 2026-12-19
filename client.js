@@ -20068,7 +20068,9 @@ function consume(channel, entries, settled) {
       const phase = channel.state.phase === "error" ? "error" : kind === "answer" && channel.speaker?.playing ? "speaking" : "listening";
       channel.update({ phase, activity: "" });
     } else if (event.type === "turn/end" || event.type === "turn/failed") {
+      channel.clearFiller();
       channel.flushReply();
+      channel.closeTurn();
       channel.update({ activity: "" });
     }
   }

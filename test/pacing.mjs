@@ -229,6 +229,10 @@ function makeBinding() {
       seq += 1
       publish({ kind: 'settle-assistant', entry: { type: 'event', event: { type: 'assistant/message', seq, data: { content: [{ type: 'text', text }] } } } })
     },
+    event(type, data = {}) {
+      seq += 1
+      publish({ kind: 'append', entries: [{ type: 'event', event: { type, seq, time: Date.now(), data } }] })
+    },
   }
 }
 
@@ -607,6 +611,209 @@ function feed(channel, frame, ms) {
   await channel.stop()
 }
 
+// ============================ P1: a turn can end while its filler is present
+{
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'P1 prompt')
+  binding.event('turn/start')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, 'P1 filler synthesis')
+  speech.streams[0].push(Buffer.from('filler#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'filler', 2000, 'P1 filler scheduled')
+  let snap = channel.getSnapshot()
+  check(snap.phase === 'thinking' && snap.speakingKind === 'filler' && snap.autoMuted === true,
+    'P1 setup: a first-turn filler is audible while the turn is still thinking',
+    { phase: snap.phase, kind: snap.speakingKind, autoMuted: snap.autoMuted })
+
+  binding.event('turn/end')
+  snap = channel.getSnapshot()
+  check(snap.phase === 'listening' && snap.speakingKind === '' && snap.autoMuted === false
+    && channel.awaiting === false,
+  'P1 turn/end: the scheduled filler is cut and the call returns to listening',
+  { phase: snap.phase, kind: snap.speakingKind, autoMuted: snap.autoMuted, awaiting: channel.awaiting })
+  check(!speaker.playing && speaker.stopTagCalls >= 1 && channel.fillerJob === null,
+    'P1 turn/end: only the filler is stopped and no placeholder job stays behind',
+    { playing: speaker.playing, stopTagCalls: speaker.stopTagCalls, fillerJob: channel.fillerJob !== null })
+  check(statusFor(snap) === '在听 · 直接说话' && composerStatusOf(snap) === '在听 · 直接说话',
+    'P1 turn/end: neither status keeps saying DeepSeek is thinking',
+    { dock: statusFor(snap), composer: composerStatusOf(snap) })
+
+  // The next turn still works after a turn ended with no answer.
+  // The echo guard from the filler that just got cut has to pass first.
+  await waitFor(() => Date.now() >= channel.playbackGuardUntil, 2000, 'P1 playback guard')
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  const nextPrompt = await waitFor(() => binding.prompts.length === 2, 2000, 'P1 next prompt')
+    .then(() => true, () => false)
+  snap = channel.getSnapshot()
+  check(nextPrompt && snap.phase === 'thinking' && snap.stage === 'sent',
+    'P1 turn/end: the next turn still submits after the cleanup',
+    { prompts: binding.prompts.length, phase: snap.phase, stage: snap.stage })
+  await channel.stop()
+}
+
+{
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'P1 failed prompt')
+  binding.event('turn/start')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, 'P1 failed filler synthesis')
+  speech.streams[0].push(Buffer.from('filler#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'filler', 2000, 'P1 failed filler scheduled')
+
+  // A manual mute during auto-mute must survive the automatic release.
+  channel.toggleMicMute()
+  channel.toggleMicMute()
+  let snap = channel.getSnapshot()
+  check(snap.micMuted === true && snap.autoMuted === false,
+    'P1 setup: the user chose to mute by hand while the filler played',
+    { micMuted: snap.micMuted, autoMuted: snap.autoMuted })
+
+  binding.event('turn/failed')
+  snap = channel.getSnapshot()
+  check(snap.phase === 'listening' && snap.speakingKind === '' && snap.autoMuted === false
+    && snap.micMuted === true,
+  'P1 turn/failed: auto-mute is released and the call returns to listening, manual mute stays',
+  { phase: snap.phase, kind: snap.speakingKind, autoMuted: snap.autoMuted, micMuted: snap.micMuted })
+  check(speaker.stopTagCalls >= 1 && !speaker.playing,
+    'P1 turn/failed: the scheduled filler stops with the failed turn')
+  await channel.stop()
+}
+
+for (const type of ['turn/end', 'turn/failed']) {
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, `P1 ${type} prompt`)
+  binding.event('turn/start')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, `P1 ${type} filler synthesis`)
+  let snap = channel.getSnapshot()
+  check(snap.phase === 'thinking' && snap.speakingKind === '' && speaker.appended.length === 0,
+    `P1 ${type}: the filler has not been scheduled yet`,
+    { phase: snap.phase, kind: snap.speakingKind, appended: speaker.appended.length })
+
+  binding.event(type)
+  snap = channel.getSnapshot()
+  check(snap.phase === 'listening' && snap.speakingKind === '' && !channel.awaiting
+    && channel.fillerJob === null && channel.jobs.length === 0 && speaker.appended.length === 0,
+  `P1 ${type}: an in-flight filler is cancelled by the turn ending`,
+  { phase: snap.phase, kind: snap.speakingKind, jobs: channel.jobs.length, fillerJob: channel.fillerJob !== null })
+
+  // Audio the provider emits after the abort must never reach the speaker.
+  speech.streams[0].push(Buffer.from('late#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await delay(60)
+  snap = channel.getSnapshot()
+  check(speaker.appended.length === 0 && snap.phase === 'listening' && snap.speakingKind === '',
+    `P1 ${type}: late filler audio can no longer be scheduled after the turn ends`,
+    { appended: speaker.appended.length, phase: snap.phase, kind: snap.speakingKind })
+  await channel.stop()
+}
+
+{
+  // The placeholder timer has been armed but has not fired yet.
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 200, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'P1 timer prompt')
+  binding.event('turn/start')
+  binding.event('turn/end')
+  const timerCleared = channel.fillerTimer === null
+  await delay(260)
+  const snap = channel.getSnapshot()
+  check(timerCleared && speech.calls.synthesize.length === 0 && speaker.appended.length === 0
+    && snap.phase === 'listening' && snap.speakingKind === '',
+  'P1 turn/end: a filler timer that has not fired is cleared and cannot speak late',
+  { timerCleared, synth: speech.calls.synthesize.length, appended: speaker.appended.length, phase: snap.phase })
+  await channel.stop()
+}
+
+{
+  // Answer audio is a different job/tag and must keep playing through turn/end.
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 0, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'P1 answer prompt')
+  binding.event('turn/start')
+  binding.streamText('第一句完整。')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, 'P1 answer synthesis')
+  speech.streams[0].push(Buffer.from('answer#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'answer', 2000, 'P1 answer scheduled')
+  let snap = channel.getSnapshot()
+  check(snap.phase === 'speaking' && snap.speakingKind === 'answer' && speaker.playing,
+    'P1 answer setup: the answer audio is playing while the turn is still open')
+  binding.event('turn/end')
+  snap = channel.getSnapshot()
+  check(speaker.playing && snap.phase === 'speaking' && snap.speakingKind === 'answer',
+    'P1 turn/end: ending the turn never cuts the answer that is still playing',
+    { playing: speaker.playing, phase: snap.phase, kind: snap.speakingKind })
+  speaker.finish(speaker.appended[speaker.appended.length - 1].tag)
+  await waitFor(() => channel.getSnapshot().phase === 'listening', 2000, 'P1 answer drained')
+  snap = channel.getSnapshot()
+  check(snap.phase === 'listening' && snap.speakingKind === '',
+    'P1 turn/end: the call returns to listening once the answer audio drains')
+  await channel.stop()
+}
+
+{
+  // A state without a finished turn must not be painted as listening.
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 0, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel } = await makeCall(speech)
+  channel.update({ phase: 'thinking', stage: 'transcribing' })
+  channel.awaiting = false
+  channel.settlePlayback()
+  check(channel.getSnapshot().phase === 'thinking' && channel.getSnapshot().stage === 'transcribing',
+    'P1 guard: settling without audio never turns transcribing into listening')
+  channel.update({ stage: 'queued' })
+  channel.settlePlayback()
+  check(channel.getSnapshot().phase === 'thinking' && channel.getSnapshot().stage === 'queued',
+    'P1 guard: settling without audio never turns queued into listening')
+  channel.update({ phase: 'listening', stage: '' })
+  feed(channel, LOUD, 260)
+  check(channel.getSnapshot().recording === true, 'P1 guard: the next utterance is recording')
+  channel.settlePlayback()
+  check(channel.getSnapshot().recording === true && channel.getSnapshot().phase === 'listening',
+    'P1 guard: settling does not interrupt an utterance being recorded')
+  await channel.stop()
+}
+
+{
+  // Hanging up while a filler is playing still parks the call at idle.
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
+  const speech = makeControlledSpeech()
+  const { channel, binding, speaker } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'P1 hangup prompt')
+  binding.event('turn/start')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, 'P1 hangup filler synthesis')
+  speech.streams[0].push(Buffer.from('filler#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'filler', 2000, 'P1 hangup filler scheduled')
+  await channel.stop()
+  const snap = channel.getSnapshot()
+  check(snap.phase === 'idle' && snap.speakingKind === '' && channel.fillerJob === null
+    && speaker.disposed >= 1,
+  'P1 guard: hanging up while a filler is playing still returns idle',
+  { phase: snap.phase, kind: snap.speakingKind, disposed: speaker.disposed })
+}
+
 // =================== D-4/D-5/AC-15: auto-mute ownership + real status combos
 {
   setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
@@ -777,6 +984,10 @@ function feed(channel, frame, ms) {
     'AC-18: the failed answer is dropped instead of silently hanging')
   await delay(80)
   check(channel.getSnapshot().phase === 'error', 'AC-18: a late drain does not paint over the reported failure')
+  binding.event('turn/end')
+  await delay(30)
+  check(channel.getSnapshot().phase === 'error' && channel.getSnapshot().error?.stage === 'tts',
+    'AC-18: a later turn/end cannot hide the reported failure')
   check(channel.getSnapshot().userText === '问个问题', 'AC-18: the user text is kept')
   await channel.stop()
 }
