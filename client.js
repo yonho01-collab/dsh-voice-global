@@ -568,12 +568,9 @@ function syncAudioState(channel) {
 }
 function onAudioScheduled(channel, job) {
   channel.update({ speakingKind: job.kind });
-  if (job.kind === "answer") {
-    channel.markFirstAudio();
-    channel.enterSpeaking();
-  } else if (channel.autoMuted) {
-    channel.setAutoMuted(false);
-  }
+  if (job.kind !== "answer") return;
+  channel.markFirstAudio();
+  channel.enterSpeaking();
 }
 function failSpeechJob(channel, job, error51) {
   if (job.kind !== "answer") return;
@@ -1811,8 +1808,10 @@ var CALL_CSS = `
 /* panel typography: design panel is 13px/1.55; the wrapper inherited 16 */
 .vg-set.sp, .vg-set.sp .sp-card, .vg-set.sp .sp-row { font-size: 13px; line-height: 1.55; }
 .vg-set .sp-row .sp-val { text-align: left; }
-/* the design panel owns its own spacing; the old card wrapper must not add any */
-.vg-set.sp { gap: 0; padding: 0; border: 0; background: transparent; box-shadow: none; max-width: none; }
+/* the design panel owns its own spacing; the old card wrapper must not add any.
+   Keep .sp's own 1px border / surface / shadow: removing them widened the
+   inner body by 2px and changed the prompt copy's line breaks. */
+.vg-set.sp { gap: 0; padding: 0; max-width: none; }
 /* design parity: segment height, 40px result bars, three aligned fact columns */
 .vg-set .sp-seg button { height: 26px; min-height: 26px; padding: 0 12px; }
 .vg-set .sp-result { min-height: 40px; }
@@ -2174,6 +2173,7 @@ var statusFor = (state, compactStatus = false) => {
     return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
   }
   if (state.recording) return t("正在听你说…", "Listening to you…");
+  if (state.phase === "speaking" && state.speakingKind === "answer") return t("AI 正在说话", "AI is speaking");
   const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
   const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
   const activity = String(state.activity || "");
@@ -2185,7 +2185,6 @@ var statusFor = (state, compactStatus = false) => {
       `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
     );
   }
-  if (state.phase === "speaking" && state.speakingKind !== "") return t("AI 正在说话", "AI is speaking");
   return compactStatus ? t("在听", "Listening") : t("在听 · 直接说话", "Listening · just talk");
 };
 var STAGE_LABEL = { asr: "识别", tts: "合成", session: "会话", microphone: "麦克风", speech: "语音服务" };
@@ -17722,6 +17721,29 @@ function errorText2(state) {
   if (error51 && typeof error51 === "object" && typeof error51.message === "string") return error51.message;
   return "出错了";
 }
+function composerStatusOf(state) {
+  if (state.phase === "error") return errorText2(state);
+  if (state.phase === "starting") return t("连接中…", "Connecting…");
+  if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
+    return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
+  }
+  if (state.recording) return t("正在听你说…", "Listening to you…");
+  if (state.phase === "speaking" && state.speakingKind === "answer") {
+    return t("AI 正在说话", "AI is speaking");
+  }
+  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
+  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
+  const activity = String(state.activity || "");
+  if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
+    if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
+    if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
+    return t(
+      `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
+      `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
+    );
+  }
+  return t("在听 · 直接说话", "Listening · just talk");
+}
 function createComposerEntry({ h, React }) {
   function phoneIcon(down) {
     return h("svg", {
@@ -17736,27 +17758,7 @@ function createComposerEntry({ h, React }) {
     }));
   }
   return function makeComposerEntry(getChannel) {
-    const statusOf = (state) => {
-      if (state.phase === "error") return errorText2(state);
-      if (state.phase === "starting") return t("连接中…", "Connecting…");
-      if ((state.micMuted === true || state.autoMuted === true) && (state.phase === "listening" || state.recording)) {
-        return state.autoMuted === true && state.micMuted !== true ? t("AI 工作中 · 麦克风已自动静音", "Agent is working · microphone auto-muted") : t("麦克风已静音", "Microphone muted");
-      }
-      if (state.recording) return t("正在听你说…", "Listening to you…");
-      const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
-      const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
-      const activity = String(state.activity || "");
-      if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
-        if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
-        if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
-        return t(
-          `深度求索${elapsed}${activity === "" ? "" : ` · ${activity}`}…`,
-          `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
-        );
-      }
-      if (state.phase === "speaking" && state.speakingKind !== "") return t("AI 正在说话", "AI is speaking");
-      return t("在听 · 直接说话", "Listening · just talk");
-    };
+    const statusOf = composerStatusOf;
     const panel = (rows, status, state, locked, live, mic, spot, dragPanel, resetPanelSpot, panelRef) => h(
       "div",
       {
@@ -18306,6 +18308,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const [credentialState, setCredentialState] = React.useState("unknown");
     const [hint, setHint] = React.useState("");
     const [saving, setSaving] = React.useState(false);
+    const savingRef = React.useRef(false);
     const serviceApi = React.useRef({});
     const pacingTouched = React.useRef(false);
     const [tab, setTab] = React.useState("service");
@@ -18340,27 +18343,45 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       setDraft((current) => ({ ...current, [key]: value }));
     };
     const pacingPending = pacingPromptPending();
+    const pacingWriteFailed = () => {
+      setHint(t(
+        "保存失败：无法写入本机设置，请检查浏览器存储空间或权限后重试。",
+        "Save failed: local settings could not be written. Check storage space or permissions and try again."
+      ));
+    };
     const useNewPacing = () => {
-      const next = acceptPacingDefaults();
-      pacingTouched.current = false;
-      setDraft((current) => ({
-        ...current,
-        silenceMs: next.silenceMs,
-        firstChunkChars: next.firstChunkChars,
-        pacingChoice: next.pacingChoice
-      }));
-      setSavedDraft((current) => ({
-        ...current,
-        silenceMs: next.silenceMs,
-        firstChunkChars: next.firstChunkChars,
-        pacingChoice: next.pacingChoice
-      }));
+      if (savingRef.current) return;
+      try {
+        const next = acceptPacingDefaults();
+        pacingTouched.current = false;
+        setHint("");
+        setDraft((current) => ({
+          ...current,
+          silenceMs: next.silenceMs,
+          firstChunkChars: next.firstChunkChars,
+          pacingChoice: next.pacingChoice
+        }));
+        setSavedDraft((current) => ({
+          ...current,
+          silenceMs: next.silenceMs,
+          firstChunkChars: next.firstChunkChars,
+          pacingChoice: next.pacingChoice
+        }));
+      } catch {
+        pacingWriteFailed();
+      }
     };
     const keepMyPacing = () => {
-      const next = keepPacing();
-      pacingTouched.current = false;
-      setDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
-      setSavedDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
+      if (savingRef.current) return;
+      try {
+        const next = keepPacing();
+        pacingTouched.current = false;
+        setHint("");
+        setDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
+        setSavedDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
+      } catch {
+        pacingWriteFailed();
+      }
     };
     const noteCheck = (result) => {
       setNote("");
@@ -18369,35 +18390,46 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const prefDirty = Object.keys({ ...draft, ...savedDraft }).filter((key) => !Object.is(draft[key], savedDraft[key])).length;
     const dirtyCount = prefDirty + serviceDirty;
     const save = async () => {
-      if (saving) return;
+      if (savingRef.current) return;
+      savingRef.current = true;
       setSaving(true);
       setNote("");
       let result = { ok: true, total: 0, failures: [] };
+      let localWrite = false;
       try {
         const run = serviceApi.current?.save;
         if (typeof run === "function") result = await run() ?? result;
         const manualPacing = pacingPromptPending() && pacingTouched.current;
         const patch = manualPacing ? { ...draft, pacingChoice: "manual" } : draft;
-        if (manualPacing) trace("pacing:choice manual");
+        localWrite = true;
         const next = saveSettings(patch);
+        if (manualPacing) trace("pacing:choice manual");
         pacingTouched.current = false;
         setDraft(next);
         setSavedDraft(next);
         appBus.emit(BUS.skinChanged);
         appBus.emit(BUS.settingsChanged);
-        if (result.total > 0) {
+        if (result.total > 0 || result.ok) {
           setSaveResult(result);
-          if (result.ok) setServiceCheck(null);
+          if (result.ok && result.total > 0) setServiceCheck(null);
         }
         if (result.failures.length === 0) {
+          setHint("");
           setNote(t("已保存", "Saved"));
           setTimeout(() => setNote(""), 1600);
         }
       } catch (error51) {
-        result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t("语音服务", "Speech service")] };
-        setSaveResult(result);
-        setHint(String(error51?.message ?? error51));
+        if (localWrite) {
+          const failures = [...Array.isArray(result.failures) ? result.failures : [], t("本机设置", "Local settings")];
+          setSaveResult({ ok: false, total: Math.max(1, (Number(result.total) || 0) + 1), failures });
+          pacingWriteFailed();
+        } else {
+          result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t("语音服务", "Speech service")] };
+          setSaveResult(result);
+          setHint(String(error51?.message ?? error51));
+        }
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     };
@@ -18481,7 +18513,6 @@ function createSettingsPage({ h, React, cards, speechOf }) {
                 "p",
                 null,
                 t("你之前保存的是旧默认值（断句静音 400 ms、第一句开口字符 10）。要换成新默认吗？", "You saved the old defaults (end-of-speech silence 400 ms, first-chunk characters 10). Switch to the new defaults?"),
-                " ",
                 h("b", null, t("只改这两项，其他设置不动。", "Only these two change; everything else stays."))
               )
             )
@@ -18489,8 +18520,8 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           h(
             "div",
             { className: "sp-prompt-actions" },
-            h("button", { type: "button", className: "sp-btn primary", onClick: useNewPacing }, t("使用新节奏", "Use the new pacing")),
-            h("button", { type: "button", className: "sp-btn", onClick: keepMyPacing }, t("保留我的设置", "Keep my settings")),
+            h("button", { type: "button", className: "sp-btn primary", disabled: saving, onClick: useNewPacing }, t("使用新节奏", "Use the new pacing")),
+            h("button", { type: "button", className: "sp-btn", disabled: saving, onClick: keepMyPacing }, t("保留我的设置", "Keep my settings")),
             h("span", { className: "sp-prompt-note" }, t("不选就保持现在的值", "Leave it to keep your values"))
           )
         ) : null,
@@ -21254,6 +21285,7 @@ window.__ModuleLoader__.load({
           makeSettingsPage,
           createErrorCard,
           statusFor,
+          composerStatusOf,
           describeFailure,
           mountVoiceRemotes,
           attachVoiceRemotes,

@@ -23,6 +23,38 @@ import { VOICE_WORKSPACE_TITLE } from '../shared/constants.js'
 import { loadSettings } from '../shared/settings.js'
 import { clockText } from './format.js'
 
+/**
+ * One status phrase, mirroring the floating call window's labels.
+ * @param {object} state - channel snapshot.
+ * @returns {string} short status.
+ */
+export function composerStatusOf(state) {
+  if (state.phase === 'error') return errorText(state)
+  if (state.phase === 'starting') return t('连接中…', 'Connecting…')
+  if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
+    return state.autoMuted === true && state.micMuted !== true
+      ? t('AI 工作中 · 麦克风已自动静音', 'Agent is working · microphone auto-muted')
+      : t('麦克风已静音', 'Microphone muted')
+  }
+  if (state.recording) return t('正在听你说…', 'Listening to you…')
+  // Actual answer audio wins over the agent's working label: a turn can
+  // still be marked active while the first sentence is already audible.
+  // Errors, cancellation and a new utterance (above) always win first.
+  if (state.phase === 'speaking' && state.speakingKind === 'answer') {
+    return t('AI 正在说话', 'AI is speaking')
+  }
+  const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
+  const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
+  const activity = String(state.activity || '')
+  if (state.agentActive === true || state.phase === 'thinking' || state.speakingKind === 'filler') {
+    if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
+    if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
+    return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
+      `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
+  }
+  return t('在听 · 直接说话', 'Listening · just talk')
+}
+
 export function createComposerEntry({ h, React }) {
     /**
      * Phone glyph, mirrored for the hang-up affordance.
@@ -61,32 +93,7 @@ export function createComposerEntry({ h, React }) {
      * @returns {Function} React component for `conversation.input.activity`.
      */
   return function makeComposerEntry(getChannel) {
-      /**
-       * One status phrase, mirroring the floating call window's labels.
-       * @param {object} state - channel snapshot.
-       * @returns {string} short status.
-       */
-      const statusOf = state => {
-        if (state.phase === 'error') return errorText(state)
-        if (state.phase === 'starting') return t('连接中…', 'Connecting…')
-        if ((state.micMuted === true || state.autoMuted === true) && (state.phase === 'listening' || state.recording)) {
-          return state.autoMuted === true && state.micMuted !== true
-            ? t('AI 工作中 · 麦克风已自动静音', 'Agent is working · microphone auto-muted')
-            : t('麦克风已静音', 'Microphone muted')
-        }
-        if (state.recording) return t('正在听你说…', 'Listening to you…')
-        const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
-        const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
-        const activity = String(state.activity || '')
-        if (state.agentActive === true || state.phase === 'thinking' || state.speakingKind === 'filler') {
-          if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
-          if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
-          return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
-            `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
-        }
-        if (state.phase === 'speaking' && state.speakingKind !== '') return t('AI 正在说话', 'AI is speaking')
-        return t('在听 · 直接说话', 'Listening · just talk')
-      }
+      const statusOf = composerStatusOf
 
       /**
        * The call panel. Only ever mounted while the host has expanded the

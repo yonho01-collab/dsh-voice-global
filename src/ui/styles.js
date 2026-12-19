@@ -191,8 +191,10 @@ export const CALL_CSS = `
 /* panel typography: design panel is 13px/1.55; the wrapper inherited 16 */
 .vg-set.sp, .vg-set.sp .sp-card, .vg-set.sp .sp-row { font-size: 13px; line-height: 1.55; }
 .vg-set .sp-row .sp-val { text-align: left; }
-/* the design panel owns its own spacing; the old card wrapper must not add any */
-.vg-set.sp { gap: 0; padding: 0; border: 0; background: transparent; box-shadow: none; max-width: none; }
+/* the design panel owns its own spacing; the old card wrapper must not add any.
+   Keep .sp's own 1px border / surface / shadow: removing them widened the
+   inner body by 2px and changed the prompt copy's line breaks. */
+.vg-set.sp { gap: 0; padding: 0; max-width: none; }
 /* design parity: segment height, 40px result bars, three aligned fact columns */
 .vg-set .sp-seg button { height: 26px; min-height: 26px; padding: 0 12px; }
 .vg-set .sp-result { min-height: 40px; }

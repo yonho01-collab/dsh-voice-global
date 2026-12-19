@@ -124,20 +124,17 @@ export function syncAudioState(channel) {
  * First chunk of a job was actually scheduled by the speaker.
  *
  * Only here does the call become "speaking": a reply whose text is ready but
- * whose audio has not been scheduled stays in the thinking state. Filler
- * releases auto-mute too (the microphone stays open to barge in) but keeps
- * the thinking phase, because a placeholder is not the answer.
+ * whose audio has not been scheduled stays in the thinking state. A filler
+ * is thinking feedback, not the answer: it keeps the thinking phase and must
+ * not release auto-mute. Only answer audio opens the microphone for barge-in.
  * @param {any} channel - the live voice channel.
  * @param {object} job - the job whose first chunk landed.
  */
 export function onAudioScheduled(channel, job) {
   channel.update({ speakingKind: job.kind })
-  if (job.kind === 'answer') {
-    channel.markFirstAudio()
-    channel.enterSpeaking()
-  } else if (channel.autoMuted) {
-    channel.setAutoMuted(false)
-  }
+  if (job.kind !== 'answer') return
+  channel.markFirstAudio()
+  channel.enterSpeaking()
 }
 
 /**

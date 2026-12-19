@@ -30,6 +30,8 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [credentialState, setCredentialState] = React.useState('unknown')
         const [hint, setHint] = React.useState('')
         const [saving, setSaving] = React.useState(false)
+        /** Synchronous latch: `saving` only disables buttons after a re-render. */
+        const savingRef = React.useRef(false)
         /** The speech card registers its save action here. */
         const serviceApi = React.useRef({})
         /** The user changed silenceMs / firstChunkChars while the prompt was open. */
@@ -73,27 +75,44 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
          * on every render so the choice hides it at once.
          */
         const pacingPending = pacingPromptPending()
+        const pacingWriteFailed = () => {
+          setHint(t('保存失败：无法写入本机设置，请检查浏览器存储空间或权限后重试。',
+            'Save failed: local settings could not be written. Check storage space or permissions and try again.'))
+        }
         const useNewPacing = () => {
-          const next = acceptPacingDefaults()
-          pacingTouched.current = false
-          setDraft(current => ({
-            ...current,
-            silenceMs: next.silenceMs,
-            firstChunkChars: next.firstChunkChars,
-            pacingChoice: next.pacingChoice,
-          }))
-          setSavedDraft(current => ({
-            ...current,
-            silenceMs: next.silenceMs,
-            firstChunkChars: next.firstChunkChars,
-            pacingChoice: next.pacingChoice,
-          }))
+          if (savingRef.current) return
+          try {
+            const next = acceptPacingDefaults()
+            pacingTouched.current = false
+            setHint('')
+            setDraft(current => ({
+              ...current,
+              silenceMs: next.silenceMs,
+              firstChunkChars: next.firstChunkChars,
+              pacingChoice: next.pacingChoice,
+            }))
+            setSavedDraft(current => ({
+              ...current,
+              silenceMs: next.silenceMs,
+              firstChunkChars: next.firstChunkChars,
+              pacingChoice: next.pacingChoice,
+            }))
+          } catch {
+            // A failed write must leave the prompt and the stored values alone.
+            pacingWriteFailed()
+          }
         }
         const keepMyPacing = () => {
-          const next = keepPacing()
-          pacingTouched.current = false
-          setDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
-          setSavedDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
+          if (savingRef.current) return
+          try {
+            const next = keepPacing()
+            pacingTouched.current = false
+            setHint('')
+            setDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
+            setSavedDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
+          } catch {
+            pacingWriteFailed()
+          }
         }
         /** A self-check result takes the header back from a stale note. */
         const noteCheck = result => {
@@ -110,10 +129,12 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
          * providers), then the local preferences. One action, one storage path.
          */
         const save = async () => {
-          if (saving) return
+          if (savingRef.current) return
+          savingRef.current = true
           setSaving(true)
           setNote('')
           let result = { ok: true, total: 0, failures: [] }
+          let localWrite = false
           try {
             const run = serviceApi.current?.save
             if (typeof run === 'function') result = (await run()) ?? result
@@ -121,8 +142,9 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             // has made the choice by hand: record it so the prompt stays gone.
             const manualPacing = pacingPromptPending() && pacingTouched.current
             const patch = manualPacing ? { ...draft, pacingChoice: 'manual' } : draft
-            if (manualPacing) trace('pacing:choice manual')
+            localWrite = true
             const next = saveSettings(patch)
+            if (manualPacing) trace('pacing:choice manual')
             pacingTouched.current = false
             setDraft(next)
             // The preference half did save; the service half is reported through
@@ -131,14 +153,15 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             bus.emit(BUS.skinChanged)
             // The composer phone button reads its own switch; tell it to repaint.
             bus.emit(BUS.settingsChanged)
-            if (result.total > 0) {
+            if (result.total > 0 || result.ok) {
               setSaveResult(result)
               // A fully successful save invalidates the old self-check result.
-              if (result.ok) setServiceCheck(null)
+              if (result.ok && result.total > 0) setServiceCheck(null)
             }
             // Only a complete save says "saved"; a partial one keeps the
             // failure in the header instead of flashing success over it.
             if (result.failures.length === 0) {
+              setHint('')
               // Short-lived: the note must never cover a later dirty count or a
               // self-check result, so it clears itself and any new edit or
               // check drops it immediately (below).
@@ -146,11 +169,20 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
               setTimeout(() => setNote(''), 1600)
             }
           } catch (error) {
-            // A throwing service save is a failure, never a silent success.
-            result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t('语音服务', 'Speech service')] }
-            setSaveResult(result)
-            setHint(String(error?.message ?? error))
+            if (localWrite) {
+              // The Host half may have saved, but the local preference write
+              // did not: say that plainly instead of reporting success.
+              const failures = [...(Array.isArray(result.failures) ? result.failures : []), t('本机设置', 'Local settings')]
+              setSaveResult({ ok: false, total: Math.max(1, (Number(result.total) || 0) + 1), failures })
+              pacingWriteFailed()
+            } else {
+              // A throwing service save is a failure, never a silent success.
+              result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t('语音服务', 'Speech service')] }
+              setSaveResult(result)
+              setHint(String(error?.message ?? error))
+            }
           } finally {
+            savingRef.current = false
             setSaving(false)
           }
         }
@@ -219,13 +251,13 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
                 h('span', { className: 'sp-prompt-mark', 'aria-hidden': 'true' }),
                 h('div', null,
                   h('b', null, t('新节奏可用：续说约 0.9 秒 + 第一句完整再读', 'New pacing available: about 0.9 s to keep talking, and read the first sentence in full')),
-                  h('p', null, t('你之前保存的是旧默认值（断句静音 400 ms、第一句开口字符 10）。要换成新默认吗？', 'You saved the old defaults (end-of-speech silence 400 ms, first-chunk characters 10). Switch to the new defaults?'), ' ',
+                  h('p', null, t('你之前保存的是旧默认值（断句静音 400 ms、第一句开口字符 10）。要换成新默认吗？', 'You saved the old defaults (end-of-speech silence 400 ms, first-chunk characters 10). Switch to the new defaults?'),
                     h('b', null, t('只改这两项，其他设置不动。', 'Only these two change; everything else stays.'))),
                 ),
               ),
               h('div', { className: 'sp-prompt-actions' },
-                h('button', { type: 'button', className: 'sp-btn primary', onClick: useNewPacing }, t('使用新节奏', 'Use the new pacing')),
-                h('button', { type: 'button', className: 'sp-btn', onClick: keepMyPacing }, t('保留我的设置', 'Keep my settings')),
+                h('button', { type: 'button', className: 'sp-btn primary', disabled: saving, onClick: useNewPacing }, t('使用新节奏', 'Use the new pacing')),
+                h('button', { type: 'button', className: 'sp-btn', disabled: saving, onClick: keepMyPacing }, t('保留我的设置', 'Keep my settings')),
                 h('span', { className: 'sp-prompt-note' }, t('不选就保持现在的值', 'Leave it to keep your values')),
               ),
             ) : null,

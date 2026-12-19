@@ -65,7 +65,7 @@ const plugin = captured.factory(name => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
 })
-const { VoiceChannel, Speaker, splitSentences, speakableSentence, statusFor, audioCache } = plugin.__test__
+const { VoiceChannel, Speaker, splitSentences, speakableSentence, statusFor, composerStatusOf, audioCache } = plugin.__test__
 const SETTINGS_KEY = 'dsh.voice-global.settings'
 const DEBUG_KEY = 'dsh.voice-global.debug'
 
@@ -604,6 +604,68 @@ function feed(channel, frame, ms) {
   speech.streams[1].end()
   await waitFor(() => channel.getSnapshot().speakingKind === 'answer', 2000, 'answer after filler')
   check(channel.getSnapshot().phase === 'speaking', 'D-5: the answer chunk flips the call to speaking')
+  await channel.stop()
+}
+
+// =================== D-4/D-5/AC-15: auto-mute ownership + real status combos
+{
+  setStored({ silenceMs: 150, prefillSilenceMs: 0, fillerDelayMs: 60, minSpeechMs: 60 })
+  clearTrace()
+  const speech = makeControlledSpeech()
+  const { channel, binding } = await makeCall(speech)
+  feed(channel, LOUD, 260)
+  feed(channel, QUIET, 260)
+  await waitFor(() => binding.prompts.length === 1, 2000, 'prompt')
+  await waitFor(() => speech.calls.synthesize.length === 1, 2000, 'filler synthesis')
+  speech.streams[0].push(Buffer.from('filler#0', 'utf8').toString('base64'))
+  speech.streams[0].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'filler', 2000, 'filler scheduled')
+  let snap = channel.getSnapshot()
+  check(snap.phase === 'thinking' && snap.speakingKind === 'filler' && snap.autoMuted === true && channel.micIsMuted() === true,
+    'D-4/AC-15: filler audio keeps auto-mute on (thinking feedback, not the answer)',
+    { phase: snap.phase, kind: snap.speakingKind, autoMuted: snap.autoMuted })
+
+  // The user opened the mic by hand during auto-mute: their choice wins over
+  // the next automatic mute request (and over the answer's release).
+  channel.toggleMicMute()
+  check(channel.autoMuted === false && channel.micMuted === false && channel.autoMuteOverride === true,
+    'manual unmute during auto-mute is remembered for this turn')
+  channel.setAutoMuted(true)
+  check(channel.autoMuted === false, 'a manual unmute is not overridden by a later automatic mute')
+  // Then mute by hand: answer audio may release the automatic flag, never the
+  // manual one.
+  channel.toggleMicMute()
+  check(channel.micMuted === true, 'manual mute is active before the answer plays')
+
+  // The agent stays "active" while the first full sentence becomes audible.
+  binding.streamText('第一句完整。')
+  await waitFor(() => traceLines().some(line => line === 'filler:cut'), 2000, 'filler cut')
+  channel.touchAgent()
+  await waitFor(() => speech.calls.synthesize.length === 2, 2000, 'answer synthesis')
+  speech.streams[1].push(Buffer.from('answer#0', 'utf8').toString('base64'))
+  speech.streams[1].end()
+  await waitFor(() => channel.getSnapshot().speakingKind === 'answer', 2000, 'answer scheduled')
+  snap = channel.getSnapshot()
+  check(snap.agentActive === true && snap.speakingKind === 'answer' && snap.phase === 'speaking',
+    'D-5 state: agentActive and real answer audio are true together',
+    { agentActive: snap.agentActive, kind: snap.speakingKind, phase: snap.phase })
+  check(statusFor(snap) === 'AI 正在说话' && composerStatusOf(snap) === 'AI 正在说话',
+    'both status functions show AI 正在说话 when answer audio wins over agentActive',
+    { dock: statusFor(snap), composer: composerStatusOf(snap) })
+  check(snap.autoMuted === false, 'D-5: valid answer audio releases auto-mute so the user can barge in')
+  check(snap.micMuted === true, 'D-5: answer audio never clears the manual mute')
+
+  const errorSnap = { ...snap, phase: 'error', error: { stage: 'tts', reason: '网络失败' } }
+  check(/合成失败/.test(statusFor(errorSnap)) && !/AI 正在说话/.test(statusFor(errorSnap))
+    && !/AI 正在说话/.test(composerStatusOf(errorSnap)),
+  'error outranks a stale speaking state in both status functions',
+  { dock: statusFor(errorSnap), composer: composerStatusOf(errorSnap) })
+  const bargeSnap = { ...snap, phase: 'listening', recording: true, micMuted: false, autoMuted: false }
+  check(statusFor(bargeSnap) === '正在听你说…' && composerStatusOf(bargeSnap) === '正在听你说…',
+    'a new utterance (barge-in) outranks a stale speaking state in both status functions')
+  const cancelled = { ...snap, phase: 'idle', speakingKind: '', agentActive: false, recording: false, autoMuted: false, micMuted: false }
+  check(!/AI 正在说话/.test(statusFor(cancelled)) && !/AI 正在说话/.test(composerStatusOf(cancelled)),
+    'cancelled/hung up state never keeps the speaking label')
   await channel.stop()
 }
 

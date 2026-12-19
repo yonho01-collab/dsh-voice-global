@@ -32,7 +32,7 @@ import { createErrorCard, statusFor } from './ui/dock/error-card.js'
 import { attachVoiceRemotes, mountVoiceRemotes, REMOTE_CONTRIBUTIONS } from './ui/remotes.js'
 import { describeFailure } from './shared/errors.js'
 import { createSidebarEntry } from './ui/sidebar.js'
-import { createComposerEntry } from './ui/composer.js'
+import { createComposerEntry, composerStatusOf } from './ui/composer.js'
 import { createSettingsPage } from './ui/settings/page.js'
 import { createSpeechCard } from './ui/settings/cards/speech.js'
 import { createParamsCard } from './ui/settings/cards/params.js'
@@ -979,6 +979,7 @@ window.__ModuleLoader__.load({
             makeSettingsPage,
             createErrorCard,
             statusFor,
+            composerStatusOf,
             describeFailure,
             mountVoiceRemotes,
             attachVoiceRemotes,

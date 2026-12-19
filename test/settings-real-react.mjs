@@ -542,6 +542,166 @@ check(pacing.customPrompt === false && pacing.customStored.silenceMs === 1500
 'AC-21: custom values are never prompted or overwritten', pacing.customStored)
 check(pacing.reopenKeptPrompt === false, 'AC-22: a kept choice stays gone after reopening')
 
+// --- A prompt choice must not race an in-flight save, and a failed local
+// write must be visible instead of pretending the choice was stored.
+const pacingRace = await page.evaluate(async () => {
+  const React = window.__vgRealReact
+  const plugin = window.__vgCaptured.factory(name => {
+    if (name === 'react') return React
+    throw new Error(`unexpected require(${name})`)
+  })
+  const { makeSettingsPage } = plugin.__test__
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const text = node => (node?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  const KEY = 'dsh.voice-global.settings'
+  const stored = () => JSON.parse(window.localStorage.getItem(KEY) ?? '{}')
+  const setValue = (input, value) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  const out = {}
+  let root = null
+  let host = null
+  let releaseGate = null
+  const mount = async ({ raw, slow = false }) => {
+    if (root) { root.unmount(); host.remove() }
+    root = null
+    host = null
+    releaseGate = null
+    window.localStorage.setItem(KEY, JSON.stringify(raw))
+    host = document.createElement('div')
+    host.style.cssText = 'width:658px;padding:24px'
+    document.body.appendChild(host)
+    const gate = slow ? new Promise(resolve => { releaseGate = resolve }) : null
+    const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
+    const forms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { ...formValue } }), update: async () => true }) }
+    const speech = {
+      catalog: async () => ({
+        asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },
+        voices: [], settingsNamespace: 'ns',
+        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+      }),
+    }
+    const remote = {
+      namespaces: { voiceSpeech: { service: speech } },
+      credentials: {
+        describe: async refs => ({ ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: false }])) }),
+        // The credential write is the awaited Host step of 保存, held open by
+        // the gate while the test tries to pick a pacing choice.
+        set: async () => { if (gate) await gate },
+      },
+    }
+    const Page = makeSettingsPage({ remote, get: name => (name === 'configForms' ? forms : undefined) })
+    root = React.createRoot(host)
+    root.render(React.createElement(Page, {}))
+    await sleep(80)
+  }
+  const prompt = () => host.querySelector('.sp-prompt')
+  const promptButtons = () => [...host.querySelectorAll('.sp-prompt .sp-btn')]
+  const headerSave = () => host.querySelector('.sp-save .sp-btn')
+
+  // 1. While the normal save awaits the Host, the prompt choice is disabled and
+  //    a same-tick click before the re-render is blocked by the ref latch.
+  await mount({ raw: { silenceMs: 400, firstChunkChars: 10 }, slow: true })
+  const keyInput = host.querySelector('input[type="password"]')
+  setValue(keyInput, 'not-a-real-key')
+  await sleep(30)
+  headerSave().click()
+  promptButtons()[0].click()
+  await sleep(40)
+  out.duringDisabled = promptButtons().map(button => button.disabled)
+  out.duringPrompt = prompt() !== null
+  out.duringStored = stored()
+  out.duringSaveLabel = text(headerSave())
+  releaseGate?.()
+  await sleep(160)
+  out.afterPrompt = prompt() !== null
+  out.afterStored = stored()
+  out.afterDisabled = promptButtons().map(button => button.disabled)
+  out.afterSaveLabel = text(headerSave())
+  // Once the save is over the choice works normally again.
+  promptButtons()[0].click()
+  await sleep(80)
+  out.afterChoice = stored()
+  out.afterChoicePrompt = prompt() !== null
+
+  // 2. A rejected local write: both the accept and the keep choice stay on
+  //    screen, no value changes, and a visible error appears (no fake success).
+  await mount({ raw: { silenceMs: 400, firstChunkChars: 10 } })
+  const originalSet = window.localStorage.setItem.bind(window.localStorage)
+  let broken = true
+  window.localStorage.setItem = (...args) => {
+    if (broken) throw new Error('quota exceeded')
+    return originalSet(...args)
+  }
+  promptButtons()[0].click()
+  await sleep(80)
+  out.acceptFailedPrompt = prompt() !== null
+  out.acceptFailedStored = stored()
+  out.acceptFailedHint = text(host.querySelector('.sp-hint'))
+  out.acceptFailedStatus = text(host.querySelector('.sp-status'))
+  promptButtons()[1].click()
+  await sleep(80)
+  out.keepFailedPrompt = prompt() !== null
+  out.keepFailedStored = stored()
+  out.keepFailedHint = text(host.querySelector('.sp-hint'))
+
+  // 3. The normal save path reports a local storage failure as a partial save,
+  //    not as "已保存", and a retry after storage recovers does write.
+  headerSave().click()
+  await sleep(160)
+  out.saveFailedStatus = text(host.querySelector('.sp-status'))
+  out.saveFailedState = host.querySelector('.sp-status')?.dataset.state
+  out.saveFailedHint = text(host.querySelector('.sp-hint'))
+  out.saveFailedNote = text(host.querySelector('.sp-note'))
+  out.saveFailedStored = stored()
+  broken = false
+  headerSave().click()
+  await sleep(160)
+  out.retryStored = stored()
+  out.retryStatus = text(host.querySelector('.sp-status'))
+  out.retryHint = text(host.querySelector('.sp-hint'))
+  window.localStorage.setItem = originalSet
+  if (root) root.unmount()
+  host?.remove()
+  return out
+})
+
+check(pacingRace.duringDisabled?.join(',') === 'true,true',
+  'an in-flight save disables both pacing prompt choices', pacingRace.duringDisabled)
+check(pacingRace.duringPrompt === true && pacingRace.duringStored.silenceMs === 400
+  && pacingRace.duringStored.pacingChoice === undefined,
+  'a click on a prompt choice during the save does not land in storage',
+  pacingRace.duringStored)
+check(/保存中/.test(pacingRace.duringSaveLabel), 'the save button reads 保存中 while the save awaits', pacingRace.duringSaveLabel)
+check(pacingRace.afterPrompt === true && pacingRace.afterStored.silenceMs === 400
+  && pacingRace.afterStored.pacingChoice === undefined,
+  'the completed save did not overwrite the prompt with a stale draft', pacingRace.afterStored)
+check(pacingRace.afterDisabled?.join(',') === 'false,false',
+  'the prompt choices are usable again after the save settles', pacingRace.afterDisabled)
+check(pacingRace.afterChoice.silenceMs === 900 && pacingRace.afterChoice.firstChunkChars === 0
+  && pacingRace.afterChoice.pacingChoice === 'accepted' && pacingRace.afterChoicePrompt === false,
+  'after the save the prompt choice still writes 900/0/accepted', pacingRace.afterChoice)
+check(pacingRace.acceptFailedPrompt === true && pacingRace.acceptFailedStored.silenceMs === 400
+  && pacingRace.acceptFailedStored.pacingChoice === undefined
+  && /保存失败/.test(pacingRace.acceptFailedHint) && /本机设置/.test(pacingRace.acceptFailedHint),
+  'a failed local write leaves the prompt open and shows the error', pacingRace.acceptFailedHint)
+check(pacingRace.keepFailedPrompt === true && pacingRace.keepFailedStored.silenceMs === 400
+  && pacingRace.keepFailedStored.pacingChoice === undefined
+  && /保存失败/.test(pacingRace.keepFailedHint),
+  'keeping also reports a failed local write and changes nothing', pacingRace.keepFailedHint)
+check(pacingRace.saveFailedState === 'partial' && /本机设置未生效/.test(pacingRace.saveFailedStatus)
+  && !/已保存 · 未验证/.test(pacingRace.saveFailedStatus) && pacingRace.saveFailedNote === '',
+  'a failed preference write is reported as partial, never as saved',
+  { status: pacingRace.saveFailedStatus, state: pacingRace.saveFailedState, note: pacingRace.saveFailedNote })
+check(/保存失败/.test(pacingRace.saveFailedHint) && pacingRace.saveFailedStored.silenceMs === 400,
+  'the failed save leaves the stored value untouched and shows the error', pacingRace.saveFailedHint)
+check(pacingRace.retryStored.silenceMs === 400 && !/保存失败/.test(pacingRace.retryHint)
+  && !/未生效/.test(pacingRace.retryStatus),
+  'after storage recovers, retrying saves and clears the error',
+  { status: pacingRace.retryStatus, hint: pacingRace.retryHint, stored: pacingRace.retryStored })
+
 await browser.close()
 if (failures > 0) {
   console.error(`\n${failures} settings page check(s) failed`)
