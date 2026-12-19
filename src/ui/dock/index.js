@@ -35,16 +35,28 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
       const errorCard = createErrorCard({ channel })
 
       const scene = el('div', 'vg-scene')
-      const row = (className, who) => {
+      const row = (className, who, withLine = false) => {
         const node = el('div', `vg-row${className === '' ? '' : ` ${className}`}`)
         node.appendChild(el('span', 'vg-who', who))
         const text = el('span', 'vg-text')
-        node.appendChild(text)
+        let tag = null
+        if (withLine) {
+          // The AI row can carry a placeholder plus its label. The answer row
+          // stays a plain text span so existing geometry is unchanged.
+          const line = el('div', 'vg-line')
+          line.appendChild(text)
+          tag = el('span', 'vg-tag', t('垫音 · 不是回答', 'Filler · not the answer'))
+          tag.hidden = true
+          line.appendChild(tag)
+          node.appendChild(line)
+        } else {
+          node.appendChild(text)
+        }
         scene.appendChild(node)
-        return { node, text }
+        return { node, text, tag }
       }
       const meRow = row('', t('你', 'You'))
-      const aiRow = row('ai', 'AI')
+      const aiRow = row('ai', 'AI', true)
 
       const controls = el('div', 'vg-controls')
       /**
@@ -315,7 +327,14 @@ export function attachDock(ctx, channel, gate = {}, helpers = {}) {
         const ai = shortText(snapshot.assistantText)
         meRow.text.textContent = user
         meRow.node.classList.toggle('has-text', user !== '')
-        if (ai === '' && mode === 'thinking') {
+        const fillerPlaying = snapshot.speakingKind === 'filler'
+        if (aiRow.tag) aiRow.tag.hidden = !fillerPlaying
+        if (fillerPlaying) {
+          // A placeholder is shown with its own label, never as the answer.
+          const fillerText = channel.fillerJob?.text ?? channel.fillerText()
+          aiRow.text.textContent = fillerText
+          aiRow.node.classList.add('has-text')
+        } else if (ai === '' && mode === 'thinking') {
           aiRow.text.textContent = t('正在想…', 'Thinking…')
           aiRow.node.classList.add('has-text')
         } else {

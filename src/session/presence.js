@@ -6,6 +6,7 @@ import { personalHolder, remoteService } from '../shared/remote.js'
 import { t } from '../shared/i18n.js'
 import { loadSettings } from '../shared/settings.js'
 import { DEFAULT_MAX_TEXT } from '../shared/constants.js'
+import { activeKind, syncAudioState } from '../speech/tts.js'
 
 export function openPresence(channel, sessionId) {
         const service = personalHolder.service ?? remoteService(channel.ctx, 'personalAgent')
@@ -208,13 +209,17 @@ export function consume(channel, entries, settled) {
             channel.stopWaitClock()
             if (channel.watchdog !== null) { clearTimeout(channel.watchdog); channel.watchdog = null }
             channel.setAutoMuted(false)
-            channel.update({ phase: channel.speaker?.playing ? 'speaking' : 'listening', activity: '' })
+            const kind = activeKind(channel)
+            const phase = channel.state.phase === 'error'
+              ? 'error'
+              : (kind === 'answer' && channel.speaker?.playing ? 'speaking' : 'listening')
+            channel.update({ phase, activity: '' })
           } else if (event.type === 'turn/end' || event.type === 'turn/failed') {
             channel.flushReply()
             channel.update({ activity: '' })
           }
         }
-        if (settled && channel.speaker?.playing) channel.enterSpeaking()
+        if (settled && channel.speaker?.playing && activeKind(channel) === 'answer') channel.enterSpeaking()
       }
 
       /**
@@ -269,6 +274,13 @@ export function flushSentences(channel, flush) {
             continue
           }
           channel.spokenSentences += 1
+          // First complete sentence of the turn: ready for synthesis with no
+          // extra wait. Only the length is traced, never the text.
+          const marks = channel.turnMarks
+          if (marks !== null && marks !== undefined && marks.sentenceAt === undefined) {
+            marks.sentenceAt = Date.now()
+            trace(`sentence:first-ready ${Array.from(clean).length}`)
+          }
           void channel.speak(clean, 'answer')
         }
       }
@@ -280,7 +292,10 @@ export function flushReply(channel) {
         channel.awaiting = false
         channel.stopWaitClock()
         if (channel.watchdog !== null) { clearTimeout(channel.watchdog); channel.watchdog = null }
-        if (!channel.speaker?.playing) channel.update({ phase: 'listening' })
+        // A reported speech failure must not be painted over by the reply
+        // finishing; only the audio actually still queued keeps `speaking`.
+        if (channel.state.phase === 'error') return
+        if (!channel.speaker?.playing && activeKind(channel) === '') channel.update({ phase: 'listening' })
       }
 
       /**
@@ -341,6 +356,9 @@ export function enterSpeaking(channel) {
        */
 
 export function settlePlayback(channel) {
+        // Reconcile the visible kind first; with nothing scheduled while the
+        // answer is still pending, the call goes back to `thinking` (D-6).
+        if (channel.speaker !== null && channel.speaker !== undefined) syncAudioState(channel)
         if (channel.awaiting) return
         if (channel.speaker?.playing) return
         if (channel.state.phase === 'speaking') channel.update({ phase: 'listening' })

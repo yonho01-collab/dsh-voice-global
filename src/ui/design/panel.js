@@ -566,4 +566,23 @@ export const PANEL = `/* 设置页面板 · 结构层
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---------- 新节奏提示卡（D-10） ---------- */
+.sp-prompt {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.sp-prompt-main { display: flex; gap: 12px; padding: 14px var(--pad-card) 4px; }
+.sp-prompt-mark {
+  flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%;
+  background: var(--accent);
+}
+.sp-prompt b { display: block; font-size: var(--fs-body); font-weight: 600; color: var(--ink); line-height: 1.5; }
+.sp-prompt p { margin: 4px 0 0; font-size: var(--fs-meta); line-height: 1.65; color: var(--ink-2); }
+.sp-prompt p b { display: inline; font-weight: 600; color: var(--ink); }
+.sp-prompt-actions {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: 10px var(--pad-card) 14px 44px;
+}
+.sp-prompt-note { margin-left: auto; font-size: var(--fs-meta); color: var(--ink-3); }
 `

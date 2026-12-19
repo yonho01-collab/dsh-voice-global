@@ -398,6 +398,150 @@ check(measured.afterRetryStored === true, 'the retry writes the key once the sto
 check(measured.afterRetryCleared === true, 'a written key leaves the form')
 check(pageErrors.length === 0, 'the page renders on real React without script errors', pageErrors)
 
+
+// --- Pacing prompt (D-10): old 400/10 gets one non-blocking, refusable prompt.
+const pacing = await page.evaluate(async () => {
+  const React = window.__vgRealReact
+  const plugin = window.__vgCaptured.factory(name => {
+    if (name === 'react') return React
+    throw new Error(`unexpected require(${name})`)
+  })
+  const { makeSettingsPage } = plugin.__test__
+  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+  const text = node => (node?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  const setValue = (input, value) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  }
+  const stored = () => JSON.parse(window.localStorage.getItem('dsh.voice-global.settings') ?? '{}')
+  const out = {}
+  const mocks = () => {
+    const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
+    const forms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { ...formValue } }), update: async () => true }) }
+    const speech = {
+      catalog: async () => ({
+        asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },
+        voices: [], settingsNamespace: 'ns', credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+      }),
+    }
+    return { remote: { namespaces: { voiceSpeech: { service: speech } }, credentials: { describe: async refs => ({ ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: false }])) }), set: async () => {} } }, get: name => (name === 'configForms' ? forms : undefined) }
+  }
+  let root = null
+  let host = null
+  const mountWith = async (raw) => {
+    if (root) { root.unmount(); host.remove() }
+    if (raw === null) window.localStorage.removeItem('dsh.voice-global.settings')
+    else window.localStorage.setItem('dsh.voice-global.settings', JSON.stringify(raw))
+    host = document.createElement('div')
+    host.className = 'pacing-host'
+    host.style.cssText = 'width:658px;padding:24px'
+    document.body.appendChild(host)
+    const Page = makeSettingsPage(mocks())
+    root = React.createRoot(host)
+    root.render(React.createElement(Page, {}))
+    await settle()
+  }
+  const tabs = () => [...host.querySelectorAll('.sp-tab')]
+  const clickTab = async name => { tabs().find(node => text(node) === name)?.click(); await settle() }
+  const row = label => [...host.querySelectorAll('.vg-set-row')].find(node => node.textContent.includes(label))
+  const prompt = () => host.querySelector('.sp-prompt')
+
+  // 1. Fresh install: no prompt, new defaults, no extra setting row.
+  await mountWith(null)
+  out.freshPrompt = prompt() !== null
+  await clickTab('通用')
+  out.freshSilence = row('断句静音')?.querySelector('input')?.value ?? null
+  out.freshSilenceRange = (() => { const input = row('断句静音')?.querySelector('input'); return input ? [input.min, input.max] : null })()
+  await clickTab('高级')
+  const advancedRow = row('第一句开口字符')
+  out.freshFirstChunk = advancedRow?.querySelector('input')?.value ?? null
+  out.freshHelp = text(advancedRow)
+  out.rowsAdvanced = host.querySelectorAll('.vg-set-row').length
+
+  // 2. Old defaults 400/10 with no choice: prompt shows, values untouched.
+  await mountWith({ silenceMs: 400, firstChunkChars: 10 })
+  out.oldPrompt = prompt() !== null
+  out.oldPromptText = text(prompt())
+  await clickTab('通用')
+  out.oldSilence = row('断句静音')?.querySelector('input')?.value ?? null
+  // An unrelated unsaved edit must survive the pacing choice.
+  const hotkey = [...host.querySelectorAll('input.vg-set-input')].find(input => input.getAttribute('placeholder') === 'Alt+V')
+  if (hotkey) { setValue(hotkey, 'Alt+Shift+V'); await settle() }
+  out.oldDirty = text(host.querySelector('.sp-status'))
+  out.oldStoredBefore = stored()
+  ;[...host.querySelectorAll('.sp-prompt .sp-btn')].find(node => text(node) === '使用新节奏')?.click()
+  await settle()
+  out.acceptedStored = stored()
+  out.acceptedPrompt = prompt() !== null
+  out.acceptedDirty = text(host.querySelector('.sp-status'))
+  out.acceptedSilenceInput = row('断句静音')?.querySelector('input')?.value ?? null
+
+  // 3. Keep: only pacingChoice is written; the old values stay.
+  await mountWith({ silenceMs: 400, firstChunkChars: 10 })
+  out.keptPromptBefore = prompt() !== null
+  ;[...host.querySelectorAll('.sp-prompt .sp-btn')].find(node => text(node) === '保留我的设置')?.click()
+  await settle()
+  out.keptStored = stored()
+  out.keptPrompt = prompt() !== null
+  await clickTab('通用')
+  out.keptSilenceInput = row('断句静音')?.querySelector('input')?.value ?? null
+
+  // 4. Manual edit + save while the prompt is open: choice recorded as manual.
+  await mountWith({ silenceMs: 400, firstChunkChars: 10 })
+  await clickTab('通用')
+  const silenceInput = row('断句静音')?.querySelector('input')
+  if (silenceInput) { setValue(silenceInput, '1200'); await settle() }
+  host.querySelector('.sp-save .sp-btn')?.click()
+  await settle()
+  await settle()
+  out.manualStored = stored()
+  out.manualPrompt = prompt() !== null
+
+  // 5. Custom values: never prompted, never changed.
+  await mountWith({ silenceMs: 1500, firstChunkChars: 20, fillerDelayMs: 0, maxSpokenSentences: 3 })
+  out.customPrompt = prompt() !== null
+  out.customStored = stored()
+
+  // 6. A kept user reopens: no prompt (not just hidden this session).
+  await mountWith({ silenceMs: 400, firstChunkChars: 10, pacingChoice: 'kept' })
+  out.reopenKeptPrompt = prompt() !== null
+  return out
+})
+
+check(pacing.freshPrompt === false, 'AC-20: a fresh install sees no pacing prompt')
+check(pacing.freshSilence === '900', 'AC-20: end-of-speech silence defaults to 900 ms', pacing.freshSilence)
+check(pacing.freshSilenceRange?.join('/') === '300/4000', 'AC-23: the silence range is unchanged (300-4000)', pacing.freshSilenceRange)
+check(pacing.freshFirstChunk === '0', 'AC-20: first-chunk characters defaults to 0', pacing.freshFirstChunk)
+check(/等完整一句/.test(pacing.freshHelp) && !/等句号/.test(pacing.freshHelp),
+  'AC-23: the first-chunk help reads 0 = 等完整一句', pacing.freshHelp)
+check(pacing.rowsAdvanced === 7, 'AC-20: no new setting row is added', pacing.rowsAdvanced)
+check(pacing.oldPrompt === true && /新节奏可用：续说约 0\.9 秒 \+ 第一句完整再读/.test(pacing.oldPromptText)
+  && /使用新节奏/.test(pacing.oldPromptText) && /保留我的设置/.test(pacing.oldPromptText),
+'AC-22: old 400/10 shows the pacing prompt with both choices', pacing.oldPromptText)
+check(pacing.oldSilence === '400', 'AC-22: old 400 is not changed silently', pacing.oldSilence)
+check(pacing.acceptedPrompt === false, 'AC-22: accepting hides the prompt', pacing.acceptedPrompt)
+check(pacing.acceptedStored.silenceMs === 900 && pacing.acceptedStored.firstChunkChars === 0
+  && pacing.acceptedStored.pacingChoice === 'accepted',
+'AC-22: accepting writes only 900/0 + accepted', pacing.acceptedStored)
+check(pacing.acceptedStored.hotkey === 'Alt+V' && /未保存的改动 1 项/.test(pacing.acceptedDirty),
+  'AC-22: accepting does not save other draft edits (hotkey keeps its stored value and stays dirty)',
+  { stored: pacing.acceptedStored.hotkey, dirty: pacing.acceptedDirty })
+check(pacing.acceptedSilenceInput === '900', 'AC-22: the silence input follows the accepted default', pacing.acceptedSilenceInput)
+check(pacing.keptPromptBefore === true && pacing.keptPrompt === false, 'AC-22: keeping hides the prompt')
+check(pacing.keptStored.silenceMs === 400 && pacing.keptStored.firstChunkChars === 10
+  && pacing.keptStored.pacingChoice === 'kept',
+'AC-22: keeping writes only the choice and keeps 400/10', pacing.keptStored)
+check(pacing.keptSilenceInput === '400', 'AC-22: keeping leaves the old value in the form', pacing.keptSilenceInput)
+check(pacing.manualStored.silenceMs === 1200 && pacing.manualStored.pacingChoice === 'manual'
+  && pacing.manualPrompt === false,
+'AC-22: a manual edit of the pacing values + save records manual and hides the prompt', pacing.manualStored)
+check(pacing.customPrompt === false && pacing.customStored.silenceMs === 1500
+  && pacing.customStored.firstChunkChars === 20 && pacing.customStored.fillerDelayMs === 0
+  && pacing.customStored.maxSpokenSentences === 3,
+'AC-21: custom values are never prompted or overwritten', pacing.customStored)
+check(pacing.reopenKeptPrompt === false, 'AC-22: a kept choice stays gone after reopening')
+
 await browser.close()
 if (failures > 0) {
   console.error(`\n${failures} settings page check(s) failed`)

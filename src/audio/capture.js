@@ -233,6 +233,8 @@ export function cutSpeech(channel) {
         }
         channel.fillerJob = null
         channel.speaker?.stop()
+        // Nothing of ours is scheduled any more; the kind must say so.
+        if (channel.state.speakingKind !== '') channel.update({ speakingKind: '' })
       }
 
       /** Run the call timer and publish elapsed seconds once per tick. */

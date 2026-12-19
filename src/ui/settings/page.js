@@ -3,7 +3,8 @@
  */
 import { appBus as bus, BUS } from '../../bus.js'
 import { STORAGE, VOICE_WORKSPACE_TITLE } from '../../shared/constants.js'
-import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../../shared/settings.js'
+import { DEFAULT_SETTINGS, loadSettings, pacingPromptPending, acceptPacingDefaults, keepPacing, saveSettings } from '../../shared/settings.js'
+import { trace } from '../../shared/debug.js'
 import { t } from '../../shared/i18n.js'
 import { unwrap } from '../../shared/remote.js'
 import { createControls } from './controls.js'
@@ -31,6 +32,8 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         const [saving, setSaving] = React.useState(false)
         /** The speech card registers its save action here. */
         const serviceApi = React.useRef({})
+        /** The user changed silenceMs / firstChunkChars while the prompt was open. */
+        const pacingTouched = React.useRef(false)
         /** 610 panel group tab: service / general / advanced. */
         const [tab, setTab] = React.useState('service')
 
@@ -61,7 +64,36 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
         /** Write one setting into the local draft; a new edit drops the note. */
         const set = (key, value) => {
           setNote('')
+          if (key === 'silenceMs' || key === 'firstChunkChars') pacingTouched.current = true
           setDraft(current => ({ ...current, [key]: value }))
+        }
+        /**
+         * One-time pacing prompt: shown only while the raw stored values are
+         * still the old defaults and the user has not chosen. Read from storage
+         * on every render so the choice hides it at once.
+         */
+        const pacingPending = pacingPromptPending()
+        const useNewPacing = () => {
+          const next = acceptPacingDefaults()
+          pacingTouched.current = false
+          setDraft(current => ({
+            ...current,
+            silenceMs: next.silenceMs,
+            firstChunkChars: next.firstChunkChars,
+            pacingChoice: next.pacingChoice,
+          }))
+          setSavedDraft(current => ({
+            ...current,
+            silenceMs: next.silenceMs,
+            firstChunkChars: next.firstChunkChars,
+            pacingChoice: next.pacingChoice,
+          }))
+        }
+        const keepMyPacing = () => {
+          const next = keepPacing()
+          pacingTouched.current = false
+          setDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
+          setSavedDraft(current => ({ ...current, pacingChoice: next.pacingChoice }))
         }
         /** A self-check result takes the header back from a stale note. */
         const noteCheck = result => {
@@ -85,7 +117,13 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           try {
             const run = serviceApi.current?.save
             if (typeof run === 'function') result = (await run()) ?? result
-            const next = saveSettings(draft)
+            // A user who edits either pacing value while the prompt is open
+            // has made the choice by hand: record it so the prompt stays gone.
+            const manualPacing = pacingPromptPending() && pacingTouched.current
+            const patch = manualPacing ? { ...draft, pacingChoice: 'manual' } : draft
+            if (manualPacing) trace('pacing:choice manual')
+            const next = saveSettings(patch)
+            pacingTouched.current = false
             setDraft(next)
             // The preference half did save; the service half is reported through
             // saveResult, so the header shows "已保存 N/M" instead of "已保存".
@@ -174,6 +212,23 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             ...tabs.map(tabButton),
           ),
           h('div', { className: 'sp-body' },
+            // Top of the settings page, above every tab: the two values it
+            // changes live in different tabs, so the prompt must not hide in one.
+            pacingPending ? h('section', { className: 'sp-card sp-prompt', role: 'note', 'aria-label': t('新节奏提示', 'New pacing') },
+              h('div', { className: 'sp-prompt-main' },
+                h('span', { className: 'sp-prompt-mark', 'aria-hidden': 'true' }),
+                h('div', null,
+                  h('b', null, t('新节奏可用：续说约 0.9 秒 + 第一句完整再读', 'New pacing available: about 0.9 s to keep talking, and read the first sentence in full')),
+                  h('p', null, t('你之前保存的是旧默认值（断句静音 400 ms、第一句开口字符 10）。要换成新默认吗？', 'You saved the old defaults (end-of-speech silence 400 ms, first-chunk characters 10). Switch to the new defaults?'), ' ',
+                    h('b', null, t('只改这两项，其他设置不动。', 'Only these two change; everything else stays.'))),
+                ),
+              ),
+              h('div', { className: 'sp-prompt-actions' },
+                h('button', { type: 'button', className: 'sp-btn primary', onClick: useNewPacing }, t('使用新节奏', 'Use the new pacing')),
+                h('button', { type: 'button', className: 'sp-btn', onClick: keepMyPacing }, t('保留我的设置', 'Keep my settings')),
+                h('span', { className: 'sp-prompt-note' }, t('不选就保持现在的值', 'Leave it to keep your values')),
+              ),
+            ) : null,
             // The speech card owns the service half of this page: it registers
             // its save action here, reports dirty/changed/credential state, and
             // asks the page to show notes. All five are required — without them

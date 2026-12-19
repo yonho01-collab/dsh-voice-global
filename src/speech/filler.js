@@ -6,7 +6,7 @@ import { unwrap } from '../shared/remote.js'
 import { t } from '../shared/i18n.js'
 import { loadSettings } from '../shared/settings.js'
 import { FILLER_MIN_INTERVAL_MS } from '../shared/constants.js'
-import { audioCache, rememberPhrase } from './tts.js'
+import { audioCache, rememberPhrase, syncAudioState } from './tts.js'
 
 export async function primePhrase(channel, text) {
         const speech = channel.speech()
@@ -110,6 +110,10 @@ export function clearFiller(channel) {
         // A cached placeholder schedules all of its audio at once, so cut by
         // tag: the answer and any audio from another turn stay intact.
         channel.speaker?.stopTag(job.tag)
+        // The placeholder may have been the only audio: drop `filler` from the
+        // snapshot at once, and do not leave the call in `speaking` waiting
+        // for a first sentence that has not been synthesized yet.
+        if (channel.speaker !== null && channel.speaker !== undefined) syncAudioState(channel)
         const index = channel.jobs.indexOf(job)
         if (index >= 0) channel.jobs.splice(index, 1)
         channel.wakeJob(job)

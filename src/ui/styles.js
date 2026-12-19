@@ -247,6 +247,14 @@ export const CALL_CSS = `
 .vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
 .vg-row.ai .vg-who { color: var(--vg-text); }
 .vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
+/* Filler label next to the AI row (D-4): the placeholder must read as "not the answer". */
+.vg-row.ai .vg-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; min-width: 0; }
+.vg-tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+  border-radius: 999px; background: #fbf0df; color: #7a4a00;
+  font-size: 12px; line-height: 1; white-space: nowrap; margin-left: 4px;
+}
+.vg-tag[hidden] { display: none; }
 .vg-call[data-size="compact"] .vg-scene { display: none; }
 .vg-call[data-size="full"] { min-height: 300px; }
 /* In the readable form the status gets its own row, so a sentence is never cut to 96px. */

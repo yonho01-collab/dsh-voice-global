@@ -102,6 +102,7 @@ export async function recognize(channel, wavBase64, speculative = null) {
             if (token.isStale()) return
             channel.closeTurn()
             channel.awaiting = true
+            channel.ttsFailureReported = false
             channel.muted = false
             channel.replyText = ''
             channel.pending = ''

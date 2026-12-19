@@ -320,12 +320,13 @@ export async function start(channel, options = {}) {
         channel.fillerPhrase = null
         channel.lastFillerAt = 0
         channel.turnIndex = 0
+        channel.ttsFailureReported = false
         channel.sessionStamp = ''
         channel.titleSummary = ''
         channel.update({
           phase: 'starting', error: null, userText: '', assistantText: '', recording: false,
           stage: '', waitedMs: 0, activity: '', agentActive: false, agentMs: 0, firstResponseMs: 0, latency: null,
-          micMuted: false, autoMuted: false, speakerMuted: false,
+          micMuted: false, autoMuted: false, speakerMuted: false, speakingKind: '',
         })
         // Microphone first: permission can take a second on its own.
         try {

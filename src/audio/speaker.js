@@ -30,10 +30,14 @@ export class Speaker {
    * @param {string} audio - base64 PCM16 mono audio.
    * @param {number} rate - sample rate of the chunk.
    * @param {number} [tag] - owning speech job, so it can be cut on its own.
+   * @param {'answer'|'filler'|''} [kind] - what this audio is, so the call can
+   *   tell a placeholder from the answer.
+   * @returns {boolean} whether audio was actually scheduled.
    */
-  append(audio, rate, tag = 0) {
+  append(audio, rate, tag = 0, kind = '') {
     const samples = floatOfPcm16(bytesOf(audio))
-    if (samples.length === 0) return
+    // An empty chunk has nothing to play; it must not read as scheduled audio.
+    if (samples.length === 0) return false
     const context = this.contextOf()
     const buffer = context.createBuffer(1, samples.length, rate)
     buffer.copyToChannel(samples, 0)
@@ -48,12 +52,29 @@ export class Speaker {
     const start = Math.max(context.currentTime + 0.02, this.cursor)
     source.start(start)
     this.cursor = start + buffer.duration
-    this.sources.set(source, { source, gain, tag })
+    this.sources.set(source, { source, gain, tag, kind })
     source.onended = () => {
       this.sources.delete(source)
       try { gain.disconnect() } catch { /* already detached */ }
       if (this.sources.size === 0) this.onIdle?.()
     }
+    return true
+  }
+
+  /**
+   * What kind of audio is currently queued or playing.
+   *
+   * An answer wins over a placeholder if both somehow overlap: the user is
+   * hearing the answer, not the acknowledgement.
+   * @returns {'answer'|'filler'|''} the active kind, empty when silent.
+   */
+  activeKind() {
+    let filler = false
+    for (const entry of this.sources.values()) {
+      if (entry.kind === 'answer') return 'answer'
+      if (entry.kind === 'filler') filler = true
+    }
+    return filler ? 'filler' : ''
   }
 
   /** @returns {boolean} whether audio is still queued or playing. */

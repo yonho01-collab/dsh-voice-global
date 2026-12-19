@@ -52,13 +52,15 @@ export const statusFor = (state, compactStatus = false) => {
   const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1000)
   const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : ''
   const activity = String(state.activity || '')
-  if (state.agentActive === true || state.phase === 'thinking') {
+  // A filler is a placeholder, not the answer: keep the thinking/tool text
+  // even if the phase were ever left at speaking.
+  if (state.agentActive === true || state.phase === 'thinking' || state.speakingKind === 'filler') {
     if (state.stage === 'transcribing') return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`)
     if (state.stage === 'queued') return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`)
     return t(`深度求索${elapsed}${activity === '' ? '' : ` · ${activity}`}…`,
       `DeepSeek working${elapsed}${activity === '' ? '' : ` · ${activity}`}…`)
   }
-  if (state.phase === 'speaking') return t('AI 正在说话', 'AI is speaking')
+  if (state.phase === 'speaking' && state.speakingKind !== '') return t('AI 正在说话', 'AI is speaking')
   return compactStatus ? t('在听', 'Listening') : t('在听 · 直接说话', 'Listening · just talk')
 }
 

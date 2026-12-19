@@ -321,10 +321,13 @@ var Speaker = class {
    * @param {string} audio - base64 PCM16 mono audio.
    * @param {number} rate - sample rate of the chunk.
    * @param {number} [tag] - owning speech job, so it can be cut on its own.
+   * @param {'answer'|'filler'|''} [kind] - what this audio is, so the call can
+   *   tell a placeholder from the answer.
+   * @returns {boolean} whether audio was actually scheduled.
    */
-  append(audio, rate, tag = 0) {
+  append(audio, rate, tag = 0, kind = "") {
     const samples = floatOfPcm16(bytesOf(audio));
-    if (samples.length === 0) return;
+    if (samples.length === 0) return false;
     const context = this.contextOf();
     const buffer = context.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
@@ -337,7 +340,7 @@ var Speaker = class {
     const start2 = Math.max(context.currentTime + 0.02, this.cursor);
     source.start(start2);
     this.cursor = start2 + buffer.duration;
-    this.sources.set(source, { source, gain, tag });
+    this.sources.set(source, { source, gain, tag, kind });
     source.onended = () => {
       this.sources.delete(source);
       try {
@@ -346,6 +349,22 @@ var Speaker = class {
       }
       if (this.sources.size === 0) this.onIdle?.();
     };
+    return true;
+  }
+  /**
+   * What kind of audio is currently queued or playing.
+   *
+   * An answer wins over a placeholder if both somehow overlap: the user is
+   * hearing the answer, not the acknowledgement.
+   * @returns {'answer'|'filler'|''} the active kind, empty when silent.
+   */
+  activeKind() {
+    let filler = false;
+    for (const entry of this.sources.values()) {
+      if (entry.kind === "answer") return "answer";
+      if (entry.kind === "filler") filler = true;
+    }
+    return filler ? "filler" : "";
   }
   /** @returns {boolean} whether audio is still queued or playing. */
   get playing() {
@@ -514,6 +533,8 @@ function speak(channel, text, kind = "answer") {
     done: false,
     failure: null,
     producerStarted: false,
+    /** Whether any chunk of this job has actually been scheduled. */
+    scheduled: false,
     waiters: []
   };
   job.promise = new Promise((resolve) => {
@@ -529,6 +550,43 @@ function speak(channel, text, kind = "answer") {
   }
   pumpSpeech(channel);
   return job.promise;
+}
+function activeKind(channel) {
+  const speaker = channel.speaker;
+  if (speaker === null || speaker === void 0) return "";
+  if (typeof speaker.activeKind === "function") return speaker.activeKind() || "";
+  return speaker.playing ? channel.state.speakingKind || "" : "";
+}
+function syncAudioState(channel) {
+  const kind = activeKind(channel);
+  if ((channel.state.speakingKind || "") !== kind) channel.update({ speakingKind: kind });
+  if (kind === "" && channel.state.phase === "speaking") {
+    if (channel.awaiting) channel.update({ phase: "thinking" });
+    else channel.update({ phase: "listening" });
+  }
+  return kind;
+}
+function onAudioScheduled(channel, job) {
+  channel.update({ speakingKind: job.kind });
+  if (job.kind === "answer") {
+    channel.markFirstAudio();
+    channel.enterSpeaking();
+  } else if (channel.autoMuted) {
+    channel.setAutoMuted(false);
+  }
+}
+function failSpeechJob(channel, job, error51) {
+  if (job.kind !== "answer") return;
+  if (channel.ttsFailureReported) return;
+  channel.ttsFailureReported = true;
+  channel.muted = true;
+  channel.clearFiller();
+  channel.cutSpeech();
+  channel.stopWaitClock();
+  channel.closeTurn();
+  channel.awaiting = false;
+  if (channel.autoMuted) channel.setAutoMuted(false);
+  channel.report("tts", error51);
 }
 function wakeJob(job) {
   const waiters = job.waiters;
@@ -555,8 +613,15 @@ function startJob(channel, job) {
     job.failure = new Error("no speech service");
     job.done = true;
     wakeJob(job);
+    trace("speak:no-service");
+    failSpeechJob(channel, job, job.failure);
     return;
   }
+  const marks = channel.turnMarks;
+  if (job.kind === "answer" && marks !== null && marks !== void 0 && marks.synthAt === void 0) {
+    marks.synthAt = Date.now();
+  }
+  trace(`speech:synth ${job.kind} ${marks?.endAt !== void 0 ? Date.now() - marks.endAt : 0}`);
   let stream;
   try {
     stream = unwrap(speech.synthesize(channel.synthesisRequest(job.text), job.controller.signal));
@@ -564,8 +629,8 @@ function startJob(channel, job) {
     job.failure = error51;
     job.done = true;
     wakeJob(job);
-    channel.report("tts", error51);
     trace(`speak:rejected ${String(error51?.message ?? error51).slice(0, 120)}`);
+    failSpeechJob(channel, job, error51);
     return;
   }
   void (async () => {
@@ -577,9 +642,10 @@ function startJob(channel, job) {
         wakeJob(job);
       }
     } catch (error51) {
-      if (job.generation === channel.speakGeneration) {
+      if (job.generation === channel.speakGeneration && !job.controller.signal.aborted) {
         job.failure = error51;
         trace(`speak:failed ${String(error51?.message ?? error51).slice(0, 120)}`);
+        failSpeechJob(channel, job, error51);
       }
     } finally {
       job.done = true;
@@ -601,23 +667,35 @@ async function playJobs(channel) {
         continue;
       }
       startJob(channel, job);
-      channel.enterSpeaking();
       let index = 0;
       try {
         while (job.generation === channel.speakGeneration && !token.isStale() && channel.speaker !== null) {
           if (index < job.chunks.length) {
             const chunk = job.chunks[index];
             index += 1;
+            let scheduled;
             try {
-              channel.speaker.append(chunk.audio, Number(chunk.sampleRate ?? channel.catalog?.sampleRate ?? 24e3), job.tag);
+              scheduled = channel.speaker.append(
+                chunk.audio,
+                Number(chunk.sampleRate ?? channel.catalog?.sampleRate ?? 24e3),
+                job.tag,
+                job.kind
+              );
             } catch (error51) {
               job.failure = error51;
               trace(`playback:dropped ${String(error51?.message ?? error51).slice(0, 120)}`);
+              failSpeechJob(channel, job, error51);
               break;
             }
+            if (scheduled === false) continue;
             channel.lastPlaybackAt = Date.now();
-            if (index === 1) channel.playbackGuardUntil = Date.now() + 150;
-            if (job.kind === "answer") channel.markFirstAudio();
+            if (!job.scheduled) {
+              job.scheduled = true;
+              channel.playbackGuardUntil = Date.now() + 150;
+              const marks = channel.turnMarks;
+              trace(`speech:audio-scheduled ${job.kind} ${marks?.endAt !== void 0 ? Date.now() - marks.endAt : 0}`);
+              channel.onAudioScheduled(job);
+            }
             channel.scheduleSettle();
             continue;
           }
@@ -626,6 +704,7 @@ async function playJobs(channel) {
           if (stalled === "timeout") {
             job.failure = new Error("tts stall");
             trace("speak:stalled");
+            failSpeechJob(channel, job, job.failure);
             break;
           }
         }
@@ -643,7 +722,8 @@ async function playJobs(channel) {
     }
   } finally {
     channel.playerRunning = false;
-    if (!token.isStale() && channel.speaker !== null && !channel.awaiting && !channel.speaker.playing) {
+    if (channel.speaker !== null) syncAudioState(channel);
+    if (!token.isStale() && channel.speaker !== null && !channel.awaiting && !channel.speaker.playing && channel.state.phase !== "error") {
       channel.update({ phase: "listening" });
     }
   }
@@ -658,17 +738,18 @@ var DEFAULT_SETTINGS = {
   // channel instead of that plugin's per-session call.
   composerEntry: true,
   volume: 1,
-  // Short enough to feel responsive, long enough not to cut a hesitation.
-  silenceMs: 400,
+  // About 0.9 s: long enough for a natural pause between clauses to stay
+  // inside the same turn, short enough not to feel like the call stopped
+  // listening. Endpointing only counts silence; no extra timer is added after.
+  silenceMs: 900,
   threshold: 0.012,
   minSpeechMs: 200,
   maxUtteranceMs: 14e3,
   maxChars: 600,
-  // A voice reply can start on its first clause instead of its first full
-  // stop. The comma cut usually sends the first synthesis request a second
-  // earlier, which is most of the delay a listener notices. 0 waits for the
-  // punctuation, the old behaviour.
-  firstChunkChars: 10,
+  // 0 waits for the first complete sentence (a terminator) before speaking,
+  // so a piece ending on a comma is never sent to synthesis on its own.
+  // A positive value is a user's opt-in eager first piece (old behaviour).
+  firstChunkChars: 0,
   // While the end-of-speech timer is still running, recognition can already
   // be asked to transcribe the audio captured so far. If speaking resumes
   // the guess is thrown away; if it does not, the transcript is ready by the
@@ -715,6 +796,30 @@ function saveSettings(patch) {
   if ("maxSpokenSentences" in patch) next.spokenCapVersion = 2;
   localStorage.setItem(STORAGE.settings, JSON.stringify(next));
   return next;
+}
+function loadStoredSettings() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE.settings) ?? "{}");
+    return stored && typeof stored === "object" ? stored : {};
+  } catch {
+    return {};
+  }
+}
+var PACING_DEFAULTS = Object.freeze({ silenceMs: 900, firstChunkChars: 0 });
+function pacingPromptPending() {
+  const stored = loadStoredSettings();
+  return stored.silenceMs === 400 && stored.firstChunkChars === 10 && stored.pacingChoice === void 0;
+}
+function acceptPacingDefaults() {
+  trace("pacing:choice accepted");
+  return saveSettings({ ...PACING_DEFAULTS, pacingChoice: "accepted" });
+}
+function keepPacing() {
+  trace("pacing:choice kept");
+  const stored = loadStoredSettings();
+  const next = { ...stored, pacingChoice: "kept" };
+  localStorage.setItem(STORAGE.settings, JSON.stringify(next));
+  return loadSettings();
 }
 
 // src/shared/i18n.js
@@ -1295,6 +1400,25 @@ var PANEL = `/* 设置页面板 · 结构层
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---------- 新节奏提示卡（D-10） ---------- */
+.sp-prompt {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.sp-prompt-main { display: flex; gap: 12px; padding: 14px var(--pad-card) 4px; }
+.sp-prompt-mark {
+  flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%;
+  background: var(--accent);
+}
+.sp-prompt b { display: block; font-size: var(--fs-body); font-weight: 600; color: var(--ink); line-height: 1.5; }
+.sp-prompt p { margin: 4px 0 0; font-size: var(--fs-meta); line-height: 1.65; color: var(--ink-2); }
+.sp-prompt p b { display: inline; font-weight: 600; color: var(--ink); }
+.sp-prompt-actions {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: 10px var(--pad-card) 14px 44px;
+}
+.sp-prompt-note { margin-left: auto; font-size: var(--fs-meta); color: var(--ink-3); }
 `;
 
 // src/ui/design/tokens.js
@@ -1743,6 +1867,14 @@ var CALL_CSS = `
 .vg-who { font-size: 12px; line-height: 1.5; color: var(--vg-muted); font-weight: 500; }
 .vg-row.ai .vg-who { color: var(--vg-text); }
 .vg-text { font-size: 13px; line-height: 1.55; color: var(--vg-text); word-break: break-word; white-space: pre-wrap; }
+/* Filler label next to the AI row (D-4): the placeholder must read as "not the answer". */
+.vg-row.ai .vg-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; min-width: 0; }
+.vg-tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+  border-radius: 999px; background: #fbf0df; color: #7a4a00;
+  font-size: 12px; line-height: 1; white-space: nowrap; margin-left: 4px;
+}
+.vg-tag[hidden] { display: none; }
 .vg-call[data-size="compact"] .vg-scene { display: none; }
 .vg-call[data-size="full"] { min-height: 300px; }
 /* In the readable form the status gets its own row, so a sentence is never cut to 96px. */
@@ -2045,7 +2177,7 @@ var statusFor = (state, compactStatus = false) => {
   const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
   const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
   const activity = String(state.activity || "");
-  if (state.agentActive === true || state.phase === "thinking") {
+  if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
     if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
     if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
     return t(
@@ -2053,7 +2185,7 @@ var statusFor = (state, compactStatus = false) => {
       `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
     );
   }
-  if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
+  if (state.phase === "speaking" && state.speakingKind !== "") return t("AI 正在说话", "AI is speaking");
   return compactStatus ? t("在听", "Listening") : t("在听 · 直接说话", "Listening · just talk");
 };
 var STAGE_LABEL = { asr: "识别", tts: "合成", session: "会话", microphone: "麦克风", speech: "语音服务" };
@@ -2206,16 +2338,26 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
   const { bar, status, timer, pinButton, sizeButton, sizeGlyph, minButton, hang } = createBar();
   const errorCard = createErrorCard({ channel });
   const scene = el("div", "vg-scene");
-  const row = (className, who) => {
+  const row = (className, who, withLine = false) => {
     const node = el("div", `vg-row${className === "" ? "" : ` ${className}`}`);
     node.appendChild(el("span", "vg-who", who));
     const text = el("span", "vg-text");
-    node.appendChild(text);
+    let tag = null;
+    if (withLine) {
+      const line = el("div", "vg-line");
+      line.appendChild(text);
+      tag = el("span", "vg-tag", t("垫音 · 不是回答", "Filler · not the answer"));
+      tag.hidden = true;
+      line.appendChild(tag);
+      node.appendChild(line);
+    } else {
+      node.appendChild(text);
+    }
     scene.appendChild(node);
-    return { node, text };
+    return { node, text, tag };
   };
   const meRow = row("", t("你", "You"));
-  const aiRow = row("ai", "AI");
+  const aiRow = row("ai", "AI", true);
   const controls = el("div", "vg-controls");
   const action = (paths, label, extra = "") => {
     const button = el("button", `vg-action${extra === "" ? "" : ` ${extra}`}`);
@@ -2384,7 +2526,13 @@ function attachDock(ctx, channel, gate = {}, helpers = {}) {
     const ai = shortText(snapshot.assistantText);
     meRow.text.textContent = user;
     meRow.node.classList.toggle("has-text", user !== "");
-    if (ai === "" && mode === "thinking") {
+    const fillerPlaying = snapshot.speakingKind === "filler";
+    if (aiRow.tag) aiRow.tag.hidden = !fillerPlaying;
+    if (fillerPlaying) {
+      const fillerText2 = channel.fillerJob?.text ?? channel.fillerText();
+      aiRow.text.textContent = fillerText2;
+      aiRow.node.classList.add("has-text");
+    } else if (ai === "" && mode === "thinking") {
       aiRow.text.textContent = t("正在想…", "Thinking…");
       aiRow.node.classList.add("has-text");
     } else {
@@ -17563,7 +17711,8 @@ var IDLE_SNAPSHOT = Object.freeze({
   waitedMs: 0,
   micMuted: false,
   speakerMuted: false,
-  autoMuted: false
+  autoMuted: false,
+  speakingKind: ""
 });
 
 // src/ui/composer.js
@@ -17597,7 +17746,7 @@ function createComposerEntry({ h, React }) {
       const seconds = Math.floor(Math.max(0, Number(state.agentActive ? state.agentMs : state.waitedMs) || 0) / 1e3);
       const elapsed = seconds >= 1 ? t(`，用时 ${seconds} 秒`, `, ${seconds}s`) : "";
       const activity = String(state.activity || "");
-      if (state.agentActive === true || state.phase === "thinking") {
+      if (state.agentActive === true || state.phase === "thinking" || state.speakingKind === "filler") {
         if (state.stage === "transcribing") return t(`正在识别${elapsed}…`, `Transcribing${elapsed}…`);
         if (state.stage === "queued") return t(`等上一轮回答完${elapsed}`, `After the previous answer${elapsed}`);
         return t(
@@ -17605,7 +17754,7 @@ function createComposerEntry({ h, React }) {
           `DeepSeek working${elapsed}${activity === "" ? "" : ` · ${activity}`}…`
         );
       }
-      if (state.phase === "speaking") return t("AI 正在说话", "AI is speaking");
+      if (state.phase === "speaking" && state.speakingKind !== "") return t("AI 正在说话", "AI is speaking");
       return t("在听 · 直接说话", "Listening · just talk");
     };
     const panel = (rows, status, state, locked, live, mic, spot, dragPanel, resetPanelSpot, panelRef) => h(
@@ -18158,6 +18307,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const [hint, setHint] = React.useState("");
     const [saving, setSaving] = React.useState(false);
     const serviceApi = React.useRef({});
+    const pacingTouched = React.useRef(false);
     const [tab, setTab] = React.useState("service");
     React.useEffect(() => {
       navigator.mediaDevices?.enumerateDevices?.().then((devices) => {
@@ -18186,7 +18336,31 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     }, []);
     const set2 = (key, value) => {
       setNote("");
+      if (key === "silenceMs" || key === "firstChunkChars") pacingTouched.current = true;
       setDraft((current) => ({ ...current, [key]: value }));
+    };
+    const pacingPending = pacingPromptPending();
+    const useNewPacing = () => {
+      const next = acceptPacingDefaults();
+      pacingTouched.current = false;
+      setDraft((current) => ({
+        ...current,
+        silenceMs: next.silenceMs,
+        firstChunkChars: next.firstChunkChars,
+        pacingChoice: next.pacingChoice
+      }));
+      setSavedDraft((current) => ({
+        ...current,
+        silenceMs: next.silenceMs,
+        firstChunkChars: next.firstChunkChars,
+        pacingChoice: next.pacingChoice
+      }));
+    };
+    const keepMyPacing = () => {
+      const next = keepPacing();
+      pacingTouched.current = false;
+      setDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
+      setSavedDraft((current) => ({ ...current, pacingChoice: next.pacingChoice }));
     };
     const noteCheck = (result) => {
       setNote("");
@@ -18202,7 +18376,11 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       try {
         const run = serviceApi.current?.save;
         if (typeof run === "function") result = await run() ?? result;
-        const next = saveSettings(draft);
+        const manualPacing = pacingPromptPending() && pacingTouched.current;
+        const patch = manualPacing ? { ...draft, pacingChoice: "manual" } : draft;
+        if (manualPacing) trace("pacing:choice manual");
+        const next = saveSettings(patch);
+        pacingTouched.current = false;
         setDraft(next);
         setSavedDraft(next);
         appBus.emit(BUS.skinChanged);
@@ -18286,6 +18464,36 @@ function createSettingsPage({ h, React, cards, speechOf }) {
       h(
         "div",
         { className: "sp-body" },
+        // Top of the settings page, above every tab: the two values it
+        // changes live in different tabs, so the prompt must not hide in one.
+        pacingPending ? h(
+          "section",
+          { className: "sp-card sp-prompt", role: "note", "aria-label": t("新节奏提示", "New pacing") },
+          h(
+            "div",
+            { className: "sp-prompt-main" },
+            h("span", { className: "sp-prompt-mark", "aria-hidden": "true" }),
+            h(
+              "div",
+              null,
+              h("b", null, t("新节奏可用：续说约 0.9 秒 + 第一句完整再读", "New pacing available: about 0.9 s to keep talking, and read the first sentence in full")),
+              h(
+                "p",
+                null,
+                t("你之前保存的是旧默认值（断句静音 400 ms、第一句开口字符 10）。要换成新默认吗？", "You saved the old defaults (end-of-speech silence 400 ms, first-chunk characters 10). Switch to the new defaults?"),
+                " ",
+                h("b", null, t("只改这两项，其他设置不动。", "Only these two change; everything else stays."))
+              )
+            )
+          ),
+          h(
+            "div",
+            { className: "sp-prompt-actions" },
+            h("button", { type: "button", className: "sp-btn primary", onClick: useNewPacing }, t("使用新节奏", "Use the new pacing")),
+            h("button", { type: "button", className: "sp-btn", onClick: keepMyPacing }, t("保留我的设置", "Keep my settings")),
+            h("span", { className: "sp-prompt-note" }, t("不选就保持现在的值", "Leave it to keep your values"))
+          )
+        ) : null,
         // The speech card owns the service half of this page: it registers
         // its save action here, reports dirty/changed/credential state, and
         // asks the page to show notes. All five are required — without them
@@ -19048,7 +19256,7 @@ function createAdvancedCard({ h }) {
         row(
           "firstChunkChars",
           t("第一句开口字符", "First-chunk characters"),
-          t("0 = 等句号", "0 = wait for a full stop"),
+          t("0 = 等完整一句", "0 = wait for a full sentence"),
           numberInput("firstChunkChars", { min: 0, max: 80, step: 2 }),
           t("字", "chars")
         )
@@ -19367,6 +19575,7 @@ async function start(channel, options = {}) {
   channel.fillerPhrase = null;
   channel.lastFillerAt = 0;
   channel.turnIndex = 0;
+  channel.ttsFailureReported = false;
   channel.sessionStamp = "";
   channel.titleSummary = "";
   channel.update({
@@ -19384,7 +19593,8 @@ async function start(channel, options = {}) {
     latency: null,
     micMuted: false,
     autoMuted: false,
-    speakerMuted: false
+    speakerMuted: false,
+    speakingKind: ""
   });
   try {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
@@ -19534,6 +19744,7 @@ function clearFiller(channel) {
   } catch {
   }
   channel.speaker?.stopTag(job.tag);
+  if (channel.speaker !== null && channel.speaker !== void 0) syncAudioState(channel);
   const index = channel.jobs.indexOf(job);
   if (index >= 0) channel.jobs.splice(index, 1);
   channel.wakeJob(job);
@@ -19715,13 +19926,15 @@ function consume(channel, entries, settled) {
         channel.watchdog = null;
       }
       channel.setAutoMuted(false);
-      channel.update({ phase: channel.speaker?.playing ? "speaking" : "listening", activity: "" });
+      const kind = activeKind(channel);
+      const phase = channel.state.phase === "error" ? "error" : kind === "answer" && channel.speaker?.playing ? "speaking" : "listening";
+      channel.update({ phase, activity: "" });
     } else if (event.type === "turn/end" || event.type === "turn/failed") {
       channel.flushReply();
       channel.update({ activity: "" });
     }
   }
-  if (settled && channel.speaker?.playing) channel.enterSpeaking();
+  if (settled && channel.speaker?.playing && activeKind(channel) === "answer") channel.enterSpeaking();
 }
 function appendReply(channel, text, flush) {
   if (String(text).trim() !== "") channel.clearFiller();
@@ -19754,6 +19967,11 @@ function flushSentences(channel, flush) {
       continue;
     }
     channel.spokenSentences += 1;
+    const marks = channel.turnMarks;
+    if (marks !== null && marks !== void 0 && marks.sentenceAt === void 0) {
+      marks.sentenceAt = Date.now();
+      trace(`sentence:first-ready ${Array.from(clean).length}`);
+    }
     void channel.speak(clean, "answer");
   }
 }
@@ -19765,7 +19983,8 @@ function flushReply(channel) {
     clearTimeout(channel.watchdog);
     channel.watchdog = null;
   }
-  if (!channel.speaker?.playing) channel.update({ phase: "listening" });
+  if (channel.state.phase === "error") return;
+  if (!channel.speaker?.playing && activeKind(channel) === "") channel.update({ phase: "listening" });
 }
 function markFirstAudio(channel) {
   const marks = channel.turnMarks;
@@ -19797,6 +20016,7 @@ function enterSpeaking(channel) {
   channel.update({ phase: "speaking" });
 }
 function settlePlayback(channel) {
+  if (channel.speaker !== null && channel.speaker !== void 0) syncAudioState(channel);
   if (channel.awaiting) return;
   if (channel.speaker?.playing) return;
   if (channel.state.phase === "speaking") channel.update({ phase: "listening" });
@@ -19950,6 +20170,7 @@ async function recognize(channel, wavBase64, speculative = null) {
       if (token.isStale()) return;
       channel.closeTurn();
       channel.awaiting = true;
+      channel.ttsFailureReported = false;
       channel.muted = false;
       channel.replyText = "";
       channel.pending = "";
@@ -20187,6 +20408,7 @@ function cutSpeech(channel) {
   }
   channel.fillerJob = null;
   channel.speaker?.stop();
+  if (channel.state.speakingKind !== "") channel.update({ speakingKind: "" });
 }
 
 // src/speech/voice.js
@@ -20349,7 +20571,8 @@ window.__ModuleLoader__.load({
           agentActive: false,
           agentMs: 0,
           micMuted: false,
-          speakerMuted: false
+          speakerMuted: false,
+          speakingKind: ""
         };
         this.listeners = /* @__PURE__ */ new Set();
         this.reference = null;
@@ -20380,6 +20603,7 @@ window.__ModuleLoader__.load({
         this.speakGeneration = 0;
         this.jobs = [];
         this.playerRunning = false;
+        this.ttsFailureReported = false;
         this.muted = false;
         this.speculation = null;
         this.speculationCount = 0;
@@ -20644,6 +20868,9 @@ window.__ModuleLoader__.load({
       }
       enterSpeaking(...args) {
         return enterSpeaking(this, ...args);
+      }
+      onAudioScheduled(...args) {
+        return onAudioScheduled(this, ...args);
       }
       settlePlayback(...args) {
         return settlePlayback(this, ...args);
@@ -21026,6 +21253,7 @@ window.__ModuleLoader__.load({
           makeComposerEntry,
           makeSettingsPage,
           createErrorCard,
+          statusFor,
           describeFailure,
           mountVoiceRemotes,
           attachVoiceRemotes,

@@ -13,6 +13,7 @@ import { audioRuntime, loudness, sharedAudioContext, wavOfFrames } from './audio
 import { Speaker } from './audio/speaker.js'
 import {
   audioCache,
+  onAudioScheduled as onAudioScheduledIn,
   nextChunk as nextSpeechChunk,
   playJobs as playSpeechJobs,
   pumpSpeech as pumpSpeechQueue,
@@ -27,7 +28,7 @@ import { t } from './shared/i18n.js'
 import { clockText } from './ui/format.js'
 import { installStyles } from './ui/styles.js'
 import { attachDock } from './ui/dock/index.js'
-import { createErrorCard } from './ui/dock/error-card.js'
+import { createErrorCard, statusFor } from './ui/dock/error-card.js'
 import { attachVoiceRemotes, mountVoiceRemotes, REMOTE_CONTRIBUTIONS } from './ui/remotes.js'
 import { describeFailure } from './shared/errors.js'
 import { createSidebarEntry } from './ui/sidebar.js'
@@ -65,11 +66,11 @@ import {
   flushReply as flushReplyIn,
   flushSentences as flushSentencesIn,
   markFirstAudio as markFirstAudioIn,
+  settlePlayback as settlePlaybackIn,
   noteToolCall as noteToolCallIn,
   onEventWindow as onEventWindowIn,
   openPresence as openPresenceIn,
   scheduleSettle as scheduleSettleIn,
-  settlePlayback as settlePlaybackIn,
   startCallClock as startCallClockIn,
   startWaitClock as startWaitClockIn,
   stopCallClock as stopCallClockIn,
@@ -290,6 +291,7 @@ window.__ModuleLoader__.load({
           agentMs: 0,
           micMuted: false,
           speakerMuted: false,
+          speakingKind: '',
         }
         this.listeners = new Set()
         this.reference = null
@@ -328,6 +330,8 @@ window.__ModuleLoader__.load({
         this.jobs = []
         /** Whether the ordered playback loop is running. */
         this.playerRunning = false
+        /** TTS failure already reported for this turn (first one wins). */
+        this.ttsFailureReported = false
         /** Set while the abandoned answer must stay silent after a barge-in. */
         this.muted = false
         /** Provisional transcript started while the endpoint timer still runs. */
@@ -572,6 +576,7 @@ window.__ModuleLoader__.load({
       markFirstAudio(...args) { return markFirstAudioIn(this, ...args) }
       scheduleSettle(...args) { return scheduleSettleIn(this, ...args) }
       enterSpeaking(...args) { return enterSpeakingIn(this, ...args) }
+      onAudioScheduled(...args) { return onAudioScheduledIn(this, ...args) }
       settlePlayback(...args) { return settlePlaybackIn(this, ...args) }
       finishUtterance(...args) { return finishUtteranceIn(this, ...args) }
       recognize(...args) { return recognizeIn(this, ...args) }
@@ -973,6 +978,7 @@ window.__ModuleLoader__.load({
             makeComposerEntry,
             makeSettingsPage,
             createErrorCard,
+            statusFor,
             describeFailure,
             mountVoiceRemotes,
             attachVoiceRemotes,

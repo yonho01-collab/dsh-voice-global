@@ -68,6 +68,8 @@ export function speak(channel, text, kind = 'answer') {
     done: false,
     failure: null,
     producerStarted: false,
+    /** Whether any chunk of this job has actually been scheduled. */
+    scheduled: false,
     waiters: [],
   }
   job.promise = new Promise(resolve => { job.resolve = resolve })
@@ -81,6 +83,85 @@ export function speak(channel, text, kind = 'answer') {
   }
   pumpSpeech(channel)
   return job.promise
+}
+
+/**
+ * The kind of audio this plugin currently has scheduled.
+ *
+ * Read from the speaker when it can tell (the real one can); test doubles
+ * without that ability fall back to the kind recorded on the snapshot while
+ * they report themselves playing.
+ * @param {any} channel - the live voice channel.
+ * @returns {'answer'|'filler'|''} active kind.
+ */
+export function activeKind(channel) {
+  const speaker = channel.speaker
+  if (speaker === null || speaker === undefined) return ''
+  if (typeof speaker.activeKind === 'function') return speaker.activeKind() || ''
+  return speaker.playing ? (channel.state.speakingKind || '') : ''
+}
+
+/**
+ * Bring `speakingKind` (and the waiting phase) in line with what is audible.
+ *
+ * - no own audio and the answer is still pending: back to `thinking`;
+ * - no own audio and nothing pending: back to `listening`;
+ * - an error stays an error: a late drain must not hide it.
+ * @param {any} channel - the live voice channel.
+ * @returns {'answer'|'filler'|''} active kind.
+ */
+export function syncAudioState(channel) {
+  const kind = activeKind(channel)
+  if ((channel.state.speakingKind || '') !== kind) channel.update({ speakingKind: kind })
+  if (kind === '' && channel.state.phase === 'speaking') {
+    if (channel.awaiting) channel.update({ phase: 'thinking' })
+    else channel.update({ phase: 'listening' })
+  }
+  return kind
+}
+
+/**
+ * First chunk of a job was actually scheduled by the speaker.
+ *
+ * Only here does the call become "speaking": a reply whose text is ready but
+ * whose audio has not been scheduled stays in the thinking state. Filler
+ * releases auto-mute too (the microphone stays open to barge in) but keeps
+ * the thinking phase, because a placeholder is not the answer.
+ * @param {any} channel - the live voice channel.
+ * @param {object} job - the job whose first chunk landed.
+ */
+export function onAudioScheduled(channel, job) {
+  channel.update({ speakingKind: job.kind })
+  if (job.kind === 'answer') {
+    channel.markFirstAudio()
+    channel.enterSpeaking()
+  } else if (channel.autoMuted) {
+    channel.setAutoMuted(false)
+  }
+}
+
+/**
+ * Fail one speech job. The first answer failure of a turn is reported so the
+ * user sees an error instead of a silent card; the rest of that answer is
+ * dropped (the streamed text stays on screen) and the microphone is released.
+ * Filler failures are best-effort and never surface.
+ * @param {any} channel - the live voice channel.
+ * @param {object} job - the failed job.
+ * @param {any} error - what went wrong.
+ */
+export function failSpeechJob(channel, job, error) {
+  if (job.kind !== 'answer') return
+  if (channel.ttsFailureReported) return
+  channel.ttsFailureReported = true
+  // The abandoned answer must not keep playing over the error card.
+  channel.muted = true
+  channel.clearFiller()
+  channel.cutSpeech()
+  channel.stopWaitClock()
+  channel.closeTurn()
+  channel.awaiting = false
+  if (channel.autoMuted) channel.setAutoMuted(false)
+  channel.report('tts', error)
 }
 
 /**
@@ -130,8 +211,15 @@ export function startJob(channel, job) {
     job.failure = new Error('no speech service')
     job.done = true
     wakeJob(job)
+    trace('speak:no-service')
+    failSpeechJob(channel, job, job.failure)
     return
   }
+  const marks = channel.turnMarks
+  if (job.kind === 'answer' && marks !== null && marks !== undefined && marks.synthAt === undefined) {
+    marks.synthAt = Date.now()
+  }
+  trace(`speech:synth ${job.kind} ${marks?.endAt !== undefined ? Date.now() - marks.endAt : 0}`)
   let stream
   try {
     // A stream method returns a stream handle, not a plain async iterable:
@@ -141,8 +229,8 @@ export function startJob(channel, job) {
     job.failure = error
     job.done = true
     wakeJob(job)
-    channel.report('tts', error)
     trace(`speak:rejected ${String(error?.message ?? error).slice(0, 120)}`)
+    failSpeechJob(channel, job, error)
     return
   }
   void (async () => {
@@ -154,9 +242,10 @@ export function startJob(channel, job) {
         wakeJob(job)
       }
     } catch (error) {
-      if (job.generation === channel.speakGeneration) {
+      if (job.generation === channel.speakGeneration && !job.controller.signal.aborted) {
         job.failure = error
         trace(`speak:failed ${String(error?.message ?? error).slice(0, 120)}`)
+        failSpeechJob(channel, job, error)
       }
     } finally {
       job.done = true
@@ -188,7 +277,6 @@ export async function playJobs(channel) {
         continue
       }
       startJob(channel, job)
-      channel.enterSpeaking()
       let index = 0
       try {
         while (
@@ -199,20 +287,36 @@ export async function playJobs(channel) {
           if (index < job.chunks.length) {
             const chunk = job.chunks[index]
             index += 1
+            let scheduled
             try {
-              channel.speaker.append(chunk.audio, Number(chunk.sampleRate ?? channel.catalog?.sampleRate ?? 24000), job.tag)
+              scheduled = channel.speaker.append(
+                chunk.audio,
+                Number(chunk.sampleRate ?? channel.catalog?.sampleRate ?? 24000),
+                job.tag,
+                job.kind,
+              )
             } catch (error) {
               // A malformed provider chunk must drop this sentence, not
               // wedge the queue or surface as an unhandled rejection.
               job.failure = error
               trace(`playback:dropped ${String(error?.message ?? error).slice(0, 120)}`)
+              failSpeechJob(channel, job, error)
               break
             }
+            // An empty sample is a no-op: not scheduled, not "first sound".
+            if (scheduled === false) continue
             // The echo canceller needs a moment to converge after our own
             // audio starts; frames inside this window never barge in.
             channel.lastPlaybackAt = Date.now()
-            if (index === 1) channel.playbackGuardUntil = Date.now() + 150
-            if (job.kind === 'answer') channel.markFirstAudio()
+            if (!job.scheduled) {
+              // First chunk of this job that the speaker actually took. An
+              // earlier empty chunk must not consume the "first sound" flag.
+              job.scheduled = true
+              channel.playbackGuardUntil = Date.now() + 150
+              const marks = channel.turnMarks
+              trace(`speech:audio-scheduled ${job.kind} ${marks?.endAt !== undefined ? Date.now() - marks.endAt : 0}`)
+              channel.onAudioScheduled(job)
+            }
             channel.scheduleSettle()
             continue
           }
@@ -223,6 +327,7 @@ export async function playJobs(channel) {
           if (stalled === 'timeout') {
             job.failure = new Error('tts stall')
             trace('speak:stalled')
+            failSpeechJob(channel, job, job.failure)
             break
           }
         }
@@ -241,11 +346,13 @@ export async function playJobs(channel) {
     channel.playerRunning = false
     // A hang-up runs stop() first and leaves a null speaker; a late
     // continuation must never publish `listening` over the idle card.
+    if (channel.speaker !== null) syncAudioState(channel)
     if (
       !token.isStale()
       && channel.speaker !== null
       && !channel.awaiting
       && !channel.speaker.playing
+      && channel.state.phase !== 'error'
     ) {
       channel.update({ phase: 'listening' })
     }
