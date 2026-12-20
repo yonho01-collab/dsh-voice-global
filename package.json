@@ -56,7 +56,7 @@
     "build": "node scripts/build.mjs",
     "check": "node --check client.js && node --check index.js && node --check scripts/build.mjs && node --check scripts/vendor-patch.mjs && for f in $(find src -name '*.js'); do node --check \"$f\" || exit 1; done",
     "test": "node test/harness.mjs && node test/endpoint.mjs && node test/pipeline.mjs && node test/host.mjs && node test/pacing.mjs && node test/preview.mjs",
-    "test:ui": "node test/ui-smoke.mjs && node test/settings-real-react.mjs",
+    "test:ui": "node test/ui-smoke.mjs && node test/settings-real-react.mjs && node test/voice-preview-real-react.mjs",
     "vendor:patch": "node scripts/vendor-patch.mjs",
     "vendor:patch:revert": "node scripts/vendor-patch.mjs --revert",
     "test:wiring": "node test/settings-wiring.mjs"

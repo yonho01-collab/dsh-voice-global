@@ -29,6 +29,7 @@ const SUITES = [
   { id: 'preview', file: 'test/preview.mjs', what: 'v0.10.3 语音测试：预检/独立 WebAudio/播放完成与超时/取消、result codec 与旧通话消费者兼容' },
   { id: 'wiring', file: 'test/settings-wiring.mjs', what: '设置页接线：speech 卡五个回调、失败不误报成功、切 tab 保草稿（静态断言）' },
   { id: 'settings', file: 'test/settings-real-react.mjs', what: '设置页真实 React：三 tab、草稿保留、保存防重入、凭据 set、providers 生效' },
+  { id: 'voice-preview-ui', file: 'test/voice-preview-real-react.mjs', what: 'v0.10.3 真实 React 界面：S1–S7/N1、单请求、保存刷新、通话抢占、切 tab 清理（假 speech + 固定 PCM）' },
   { id: 'ui-smoke', file: 'test/ui-smoke.mjs', what: '通话窗口 / 侧栏 / 输入框按钮 / 设置页其余检查（Playwright）' },
 ]
 
