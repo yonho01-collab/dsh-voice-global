@@ -1,9 +1,12 @@
 /* Browser-side half of the offline v0.10.3 voice-preview harness.
  *
- * It mounts the REAL client.js factory and the REAL React code. Only the
- * speech service, credential store and call observer are fakes. Synthesis is
- * driven by the fixed PCM16 fixture; playback goes through Chromium's real
- * AudioContext (we only wrap createBufferSource to count start/stop/ended).
+ * It mounts the REAL client.js factory and the REAL React code. The speech
+ * service, credential store, call observer and AudioContext clock are fakes.
+ * Synthesis is driven by the fixed PCM16 fixture. Chromium's AudioContext
+ * clock is frozen in this environment, so playback (still the production
+ * createGain/createBuffer/copyToChannel/createBufferSource/start/stop/close
+ * path) runs against an explicitly advanced test clock. That is simulated
+ * output, not an output capture and not evidence of physical audibility.
  */
 (function () {
   'use strict'
@@ -65,6 +68,8 @@
     H.audioNow = 0
     H.audioContexts = []
     H.audioSources = []
+    H.deferAudioResume = false
+    H.resumeWaiters = []
 
     class DeterministicAudioContext {
       constructor() {
@@ -94,6 +99,9 @@
 
       async resume() {
         stats.resumes += 1
+        if (H.deferAudioResume) {
+          await new Promise(resolve => H.resumeWaiters.push(resolve))
+        }
         if (!this.closed) {
           this.state = 'running'
           this.dispatch('statechange')
@@ -197,6 +205,17 @@
     H.audioNow = 0
     H.audioContexts = []
     H.audioSources = []
+    H.deferAudioResume = false
+    H.resumeWaiters = []
+  }
+
+  H.setDeferAudioResume = function setDeferAudioResume(value) {
+    H.deferAudioResume = Boolean(value)
+  }
+
+  H.releaseAudioResume = function releaseAudioResume() {
+    H.deferAudioResume = false
+    for (const resolve of H.resumeWaiters.splice(0)) resolve()
   }
 
   H.audio = function audio() {
@@ -466,6 +485,20 @@
     H.rt = null
   }
 
+  /**
+   * Test-page scoping only: the design's single-card baseline contains the
+   * .vt-card region and not the unchanged providers/credentials card below it.
+   * Keep the real first card and remove the second card from the check page.
+   */
+  H.onlyFirstCard = function onlyFirstCard() {
+    const host = H.rt?.host
+    if (!host) return false
+    for (const card of [...host.querySelectorAll('.sp-card')]) {
+      if (!card.classList.contains('vt-card')) card.remove()
+    }
+    return true
+  }
+
   H.dom = function dom() {
     const rt = H.rt
     const host = rt?.host ?? null
@@ -479,7 +512,7 @@
       exists: Boolean(card),
       kind: status?.getAttribute('data-kind') ?? '',
       statusText: text(status?.querySelector('.vt-text')),
-      statusSub: text(status?.querySelector('.vt-sub')),
+      statusSub: (status?.querySelector('.vt-sub')?.innerText ?? text(status?.querySelector('.vt-sub'))).replace(/\s+/g, ' ').trim(),
       buttonText: text(button),
       buttonDisabled: button?.disabled === true,
       notice: (note?.querySelector('p') ? text(note.querySelector('p')) : ''),
@@ -619,7 +652,7 @@
     host.className = 'vg-set'
     host.setAttribute('data-dir', 'a')
     host.setAttribute('data-theme', 'light')
-    host.style.cssText = `width:${options.width ?? 360}px;padding:0;margin:0;max-width:none;background:var(--bg-canvas)`
+    host.style.cssText = `width:${options.width ?? 360}px;padding:0;margin:0;max-width:${options.responsive ? '100vw' : 'none'};background:var(--bg-canvas)`
     document.getElementById('root').replaceChildren(host)
     rt.host = host
     const plugin = getPlugin()
@@ -633,6 +666,7 @@
       onCredentialState: () => {},
       onHint: () => {},
       onLoadState: () => {},
+      timeoutMs: options.timeoutMs,
       saving: false,
       isSaving: () => false,
     }))

@@ -129,6 +129,7 @@ export const VOICE_PREVIEW_CSS = `
 .vt-main { min-width: 0; }
 .vt-text { display: block; }
 .vt-sub { margin: 2px 0 0; font-size: var(--fs-meta); line-height: 1.55; color: var(--ink-2); }
+.vt-sub-more { display: none; }
 .vt-status[data-kind="idle"] .vt-text { color: var(--ink-2); }
 .vt-status[data-kind="preparing"] .vt-text,
 .vt-status[data-kind="playing"] .vt-text,
@@ -166,6 +167,7 @@ export const VOICE_PREVIEW_CSS = `
   .vt-card .vt-head { flex-wrap: wrap; gap: 10px; }
   .vt-card .vt-btn { width: 100%; height: 34px; }
   .vt-card .vt-status { padding: 8px 10px; }
+  .vt-card .vt-sub-more { display: inline; }
 }
 `
 

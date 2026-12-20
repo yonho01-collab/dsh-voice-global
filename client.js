@@ -1754,6 +1754,7 @@ var VOICE_PREVIEW_CSS = `
 .vt-main { min-width: 0; }
 .vt-text { display: block; }
 .vt-sub { margin: 2px 0 0; font-size: var(--fs-meta); line-height: 1.55; color: var(--ink-2); }
+.vt-sub-more { display: none; }
 .vt-status[data-kind="idle"] .vt-text { color: var(--ink-2); }
 .vt-status[data-kind="preparing"] .vt-text,
 .vt-status[data-kind="playing"] .vt-text,
@@ -1791,6 +1792,7 @@ var VOICE_PREVIEW_CSS = `
   .vt-card .vt-head { flex-wrap: wrap; gap: 10px; }
   .vt-card .vt-btn { width: 100%; height: 34px; }
   .vt-card .vt-status { padding: 8px 10px; }
+  .vt-card .vt-sub-more { display: inline; }
 }
 `;
 var SIDEBAR_CSS = `
@@ -19500,7 +19502,8 @@ function previewView(snapshot, { dirty = false, saving = false, busy = false } =
     );
   }
   if (saving || busy) disabled = true;
-  return { kind, icon: icon2, button, disabled, main, sub, notice };
+  const subExtra = kind === "fail" && snapshot.reason === "rejected" ? t("检查下方合成凭据后再试。", "Check the synthesis credentials below and try again.") : "";
+  return { kind, icon: icon2, button, disabled, main, sub, notice, subExtra };
 }
 function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speechOf }) {
   const svgProps = {
@@ -19803,7 +19806,12 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
                 "div",
                 { className: "vt-main" },
                 h("span", { className: "vt-text" }, view.main),
-                view.sub ? h("p", { className: "vt-sub" }, view.sub) : null
+                view.sub ? h(
+                  "p",
+                  { className: "vt-sub" },
+                  view.sub,
+                  view.subExtra ? h("span", { className: "vt-sub-more" }, view.subExtra) : null
+                ) : null
               )
             )
           )

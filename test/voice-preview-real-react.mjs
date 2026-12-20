@@ -3,10 +3,11 @@
  * v0.10.3 voice preview, in the real built client on real React 19.
  *
  * The reusable offline harness (voice-preview-harness.mjs) mounts the built
- * client.js with in-page fake speech/credential/call services. Audio playback
- * is Chromium's real Web Audio AudioContext, driven by the deterministic PCM16
- * fixture. Nothing here reads a real credential, session, microphone or audio
- * device, and nothing sends a network request.
+ * client.js with in-page fake speech/credential/call services and a
+ * deterministic AudioContext clock, driven by the fixed PCM16 fixture. This is
+ * simulated output, not output capture or evidence of physical audibility.
+ * Nothing here reads a real credential, session, microphone or audio device,
+ * and nothing sends a network request.
  */
 import { browserTooling, launchVoicePreviewBrowser, openVoicePreviewPage } from './voice-preview-harness.mjs'
 
@@ -108,8 +109,8 @@ const finishStream = async () => {
 
   const finished = await finishStream()
   check(finished.immediate.kind === 'playing',
-    'stream done alone is not S4 while the last real source has not ended', finished.immediate)
-  check(finished.done, 'the last real source ended and the page reached S4')
+    'stream done alone is not S4 while the last audio source has not ended', finished.immediate)
+  check(finished.done, 'the last audio source ended and the page reached S4')
   check(finished.dom.kind === 'done'
     && finished.dom.statusText === '已播放完成 · 服务商：DeepSeek'
     && finished.dom.statusSub === '没听到？检查系统音量和输出设备',
@@ -130,7 +131,7 @@ const finishStream = async () => {
   await pushBlocks()
   const replayDone = await finishStream()
   check(replayDone.done && replayDone.dom.statusText === '已播放完成 · 服务商：DeepSeek',
-    'the replay also completes through the real audio path', replayDone.dom)
+    'the replay also completes through the deterministic audio clock', replayDone.dom)
 }
 
 // ------------------------------------------------ keyboard/ARIA entry point
@@ -388,6 +389,23 @@ const finishStream = async () => {
   check((await calls()).synthesize === 1 && (await audio()).starts.length === 1,
     'the tab round-trip did not issue another request or schedule another source',
     { calls: await calls(), audio: await audio() })
+}
+
+// --------------------------- narrow (<=400px) long rejection reason
+{
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.evaluate(() => window.__vgPreviewHarness.mountCard({
+    width: 360, responsive: true, synthMode: 'rejected',
+  }))
+  await clickPreview(60)
+  await waitKind('fail', 1000)
+  const narrow = await dom()
+  check(narrow.kind === 'fail'
+    && narrow.statusSub === '服务商拒绝了这次合成：凭据被拒，或额度不可用。检查下方合成凭据后再试。',
+  'the narrow card shows the complete guidance sentence from the narrow design', narrow)
+  check(narrow.cardWidth === 360 && narrow.buttonText === '重试' && narrow.buttonDisabled === false,
+    'the narrow card keeps its width and retry action', narrow)
+  await page.setViewportSize({ width: 760, height: 980 })
 }
 
 check(errors.length === 0, 'the real page ran with no browser script errors', errors)

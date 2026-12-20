@@ -91,7 +91,10 @@ function previewView(snapshot, { dirty = false, saving = false, busy = false } =
         `Unsaved changes: this preview still uses the saved configuration (${saved}); save to use the new settings.`)
   }
   if (saving || busy) disabled = true
-  return { kind, icon, button, disabled, main, sub, notice }
+  const subExtra = kind === 'fail' && snapshot.reason === 'rejected'
+    ? t('检查下方合成凭据后再试。', 'Check the synthesis credentials below and try again.')
+    : ''
+  return { kind, icon, button, disabled, main, sub, notice, subExtra }
 }
 
 export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
@@ -394,7 +397,12 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                   h('span', { className: 'vt-ic', 'aria-hidden': 'true' }, statusGlyph(view.icon)),
                   h('div', { className: 'vt-main' },
                     h('span', { className: 'vt-text' }, view.main),
-                    view.sub ? h('p', { className: 'vt-sub' }, view.sub) : null))
+                    view.sub
+                      ? h('p', { className: 'vt-sub' }, view.sub,
+                        view.subExtra
+                          ? h('span', { className: 'vt-sub-more' }, view.subExtra)
+                          : null)
+                      : null))
               ))),
           // Card 2: providers and credentials (unchanged).
           h('section', { className: 'sp-card' },

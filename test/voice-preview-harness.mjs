@@ -2,8 +2,9 @@
  * Node-side setup for the reusable v0.10.3 voice-preview browser harness.
  *
  * The harness loads the built client.js, real React 19 and the fixed PCM16
- * fixture. It has no network or profile access: speech, credentials and the
- * call observer are in-page fakes; the browser's AudioContext is real.
+ * fixture. It has no network or profile access: speech, credentials, the call
+ * observer and the AudioContext clock are in-page fakes; React and the built
+ * client are real. Output is simulated, not captured or physically heard.
  */
 import { createRequire } from 'node:module'
 import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
