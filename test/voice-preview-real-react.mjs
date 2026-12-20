@@ -197,9 +197,12 @@ const finishStream = async () => {
     'saving the provider refreshes the card to S1 with the new saved provider', saved)
   check(saved.notice === '' && saved.headerState === 'saved' && saved.headerText === '已保存',
     'saving clears N1 and returns the header to 已保存', saved)
-  check(saved.buttonDisabled === false && c.update === 1
-    && c.updateValues[0]?.ttsProvider === 'doubao' && c.formValue.ttsProvider === 'doubao',
-  'the provider update went through the settings form', c)
+  check(saved.buttonDisabled === false && c.mutate === 1
+    && c.mutateArgCounts[0] === 1
+    && JSON.stringify(c.mutateBatches[0])
+      === JSON.stringify([{ op: 'set', path: ['ttsProvider'], value: 'doubao' }])
+    && c.formValue.ttsProvider === 'doubao',
+  'the provider update went through the shared form mutate API with one path-only op', c)
   check(c.credentialSet === 0, 'saving a provider did not write a credential')
   check(c.synthesize === 1, 'saving invalidated the old S4 result without a new request')
 
@@ -408,10 +411,11 @@ const finishStream = async () => {
   'G976 P1: provider success + credential failure shows S1 with the accepted 豆包 provider',
   partial)
   check(partial.headerState === 'dirty' && partial.headerText === '未保存的改动 1 项'
+    && partial.saveFailure === '保存失败：豆包 API Key未生效'
     && c.credentialSet === 0 && c.credentialSetAttempts === 1,
-  'G976 P1: the remaining dirty count is the one failed credential, not the saved provider',
+  'G976 P1: the remaining dirty count and persistent failure both name only the failed credential',
   { dom: partial, calls: c })
-  check(c.update === 1 && c.formValue.ttsProvider === 'doubao' && c.synthesize === 1,
+  check(c.mutate === 1 && c.formValue.ttsProvider === 'doubao' && c.synthesize === 1,
     'G976 P1: the provider update was accepted once and the old in-flight run was cancelled',
     c)
   check(await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === 'bad-key-not-real',
@@ -422,11 +426,12 @@ const finishStream = async () => {
   c = await calls()
   check(cleared.headerState === 'partial'
     && cleared.headerText === '已保存 1/2：豆包 API Key未生效'
+    && cleared.saveFailure === '保存失败：豆包 API Key未生效'
     && cleared.notice === ''
     && cleared.statusText === '尚未试听 · 当前生效服务商：豆包',
-  'G976 P1: clearing the failed input leaves zero pending fields and an honest partial header',
+  'G976 P1: clearing the failed input leaves the persistent failure and an honest partial header',
   cleared)
-  check(c.update === 1 && cleared.buttonDisabled === false,
+  check(c.mutate === 1 && cleared.buttonDisabled === false,
     'G976 P1: clearing the failed draft does not resubmit the saved provider', c)
 
   await page.evaluate(() => {
@@ -437,14 +442,15 @@ const finishStream = async () => {
   const recovered = await dom()
   c = await calls()
   check(recovered.headerState === 'saved' && recovered.headerText === '已保存'
+    && recovered.saveFailure === ''
     && recovered.notice === ''
     && recovered.statusText === '尚未试听 · 当前生效服务商：豆包',
   'G976 P1: retrying only the failed credential returns to a clean saved state', recovered)
-  check(c.update === 1 && c.credentialSet === 1 && c.credentialSetAttempts === 2,
+  check(c.mutate === 1 && c.credentialSet === 1 && c.credentialSetAttempts === 2,
     'G976 P1: the retry writes the credential without updating the already saved provider', c)
 
   // Opposite path: the credential write succeeds but the provider update rejects.
-  await mount({ width: 610, updateMode: 'reject' })
+  await mount({ width: 610, mutateMode: 'reject' })
   await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
   await page.evaluate(() => window.__vgPreviewHarness.setCredential('good-key-not-real'))
   await page.evaluate(() => window.__vgPreviewHarness.clickSave())
@@ -456,22 +462,26 @@ const finishStream = async () => {
     && providerRejected.headerText === '未保存的改动 1 项',
   'G976 P1 opposite: a rejected provider update keeps the saved DeepSeek baseline and one dirty draft',
   providerRejected)
-  check(c.update === 1 && c.formValue.ttsProvider === 'deepseek'
+  check(c.mutate === 1 && c.formValue.ttsProvider === 'deepseek'
     && c.credentialSet === 1 && c.credentialSetAttempts === 1,
   'G976 P1 opposite: the successful credential is cleared but the rejected provider is not adopted',
   c)
+  check(providerRejected.saveFailure === '保存失败：厂商未生效',
+    'G976 P1 opposite: a rejected mutate shows a persistent provider failure beside the dirty count',
+    providerRejected)
   check(await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === '',
     'G976 P1 opposite: a successful credential draft is cleared even when the provider update fails')
 
-  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.updateMode = 'ok' })
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'ok' })
   await page.evaluate(() => window.__vgPreviewHarness.clickSave())
   const retriedProvider = await dom()
   c = await calls()
   check(retriedProvider.headerState === 'saved' && retriedProvider.headerText === '已保存'
+    && retriedProvider.saveFailure === ''
     && retriedProvider.notice === ''
     && retriedProvider.statusText === '尚未试听 · 当前生效服务商：豆包',
   'G976 P1 opposite: retrying the rejected provider update saves it once', retriedProvider)
-  check(c.update === 2 && c.credentialSet === 1,
+  check(c.mutate === 2 && c.credentialSet === 1,
     'G976 P1 opposite: only the provider was retried; the credential was not written again', c)
 }
 
@@ -574,7 +584,7 @@ const finishStream = async () => {
     && draft.headerState === 'dirty' && draft.headerText === '未保存的改动 1 项',
   'G976 P1: a DeepSeek draft made while saving is preserved against the accepted 豆包 baseline',
   draft)
-  check(chosen === 'DeepSeek' && c.update === 1 && c.formValue.ttsProvider === 'doubao'
+  check(chosen === 'DeepSeek' && c.mutate === 1 && c.formValue.ttsProvider === 'doubao'
     && await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === '',
   'G976 P1: the in-flight save commits only what it sent; the later DeepSeek draft stays unsaved',
   { chosen, calls: c })
@@ -637,6 +647,196 @@ const finishStream = async () => {
   check(narrow.cardWidth === 360 && narrow.buttonText === '重试' && narrow.buttonDisabled === false,
     'the narrow card keeps its width and retry action', narrow)
   await page.setViewportSize({ width: 760, height: 980 })
+}
+
+// ---------------------- QA-F1: rc.4 ConfigFormController.mutate save path
+{
+  const extras = {
+    speaker: 'fixture-speaker',
+    speechRate: 5,
+    pitch: 2,
+    style: 'warm',
+    sampleRate: 24000,
+  }
+  await mount({ width: 610, formExtras: extras, formRevision: 11 })
+  const api = await page.evaluate(() => {
+    const form = window.__vgPreviewHarness.rt.forms.get('dsh-voice-speech-doubao')
+    return {
+      keys: Object.keys(form).sort(),
+      update: typeof form.update,
+      mutate: typeof form.mutate,
+      set: typeof form.set,
+      unset: typeof form.unset,
+    }
+  })
+  check(api.update === 'undefined' && api.mutate === 'function'
+    && api.keys.includes('getSnapshot') && api.keys.includes('subscribe')
+    && api.keys.includes('set') && api.keys.includes('unset'),
+  'QA-F1: the test form is rc.4-shaped and has no update() escape hatch', api)
+
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  let c = await calls()
+  let state = await dom()
+  check(state.headerState === 'saved' && state.headerText === '已保存'
+    && state.saveFailure === '' && state.statusText === '尚未试听 · 当前生效服务商：豆包',
+  'QA-F1: saving the synthesis provider succeeds through the built page', state)
+  check(c.mutate === 1 && c.mutateArgCounts[0] === 1
+    && c.mutateBatches[0].length === 1
+    && JSON.stringify(c.mutateBatches[0][0])
+      === JSON.stringify({ op: 'set', path: ['ttsProvider'], value: 'doubao' })
+    && c.formRevision === 12 && c.formValue.ttsProvider === 'doubao',
+  'QA-F1: one omitted-revision mutate carries only the top-level ttsProvider set op', c)
+  check(c.credentialSet === 0
+    && c.formValue.speaker === extras.speaker && c.formValue.speechRate === extras.speechRate
+    && c.formValue.pitch === extras.pitch && c.formValue.style === extras.style
+    && c.formValue.sampleRate === extras.sampleRate,
+  'QA-F1: a provider save leaves unrelated saved fields untouched', c.formValue)
+
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('DeepSeek'))
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  c = await calls()
+  state = await dom()
+  check(state.headerState === 'saved' && state.statusText === '尚未试听 · 当前生效服务商：DeepSeek'
+    && c.mutate === 2 && c.mutateArgCounts[1] === 1
+    && JSON.stringify(c.mutateBatches[1][0])
+      === JSON.stringify({ op: 'set', path: ['ttsProvider'], value: 'deepseek' })
+    && c.formRevision === 13 && c.formValue.ttsProvider === 'deepseek',
+  'QA-F1: switching back to DeepSeek is the second single-field mutate', c)
+  check(c.formValue.speaker === extras.speaker && c.formValue.speechRate === extras.speechRate
+    && c.formValue.pitch === extras.pitch && c.formValue.style === extras.style
+    && c.formValue.sampleRate === extras.sampleRate,
+  'QA-F1: the second provider save still leaves every unrelated field intact', c.formValue)
+}
+
+{
+  await mount({ width: 610, formExtras: { speaker: 'fixture-speaker', speechRate: 5 } })
+  await page.evaluate(() => window.__vgPreviewHarness.setProvider('asrProvider', '豆包'))
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  const dirty = await dom()
+  check(dirty.headerState === 'dirty' && dirty.headerText === '未保存的改动 2 项'
+    && dirty.saveFailure === '', 'QA-F1: both provider drafts count as two unsaved changes', dirty)
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const c = await calls()
+  const state = await dom()
+  const batch = c.mutateBatches[0] ?? []
+  check(state.headerState === 'saved' && c.mutate === 1 && c.mutateArgCounts[0] === 1
+    && batch.length === 2
+    && batch.every(op => op.op === 'set' && op.path.length === 1)
+    && batch[0].path[0] === 'asrProvider' && batch[0].value === 'doubao'
+    && batch[1].path[0] === 'ttsProvider' && batch[1].value === 'doubao'
+    && c.formValue.asrProvider === 'doubao' && c.formValue.ttsProvider === 'doubao'
+    && c.formValue.speaker === 'fixture-speaker' && c.formValue.speechRate === 5
+    && c.formRevision === 8,
+  'QA-F1: two changed providers share one atomic mutate with only those two path ops', c)
+}
+
+{
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'reject' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  let c = await calls()
+  let state = await dom()
+  check(state.headerState === 'dirty' && state.headerText === '未保存的改动 1 项'
+    && state.saveFailure === '保存失败：厂商未生效'
+    && state.statusText === '尚未试听 · 当前生效服务商：DeepSeek',
+  'QA-F1 reject: a false mutate keeps the draft, shows dirty and a persistent safe failure', state)
+  check(c.mutate === 1 && c.mutateArgCounts[0] === 1 && c.formValue.ttsProvider === 'deepseek'
+    && c.formRevision === 7,
+  'QA-F1 reject: a refused mutate changes neither the saved value nor its revision', c)
+  const pressed = await page.evaluate(() => {
+    const group = [...document.querySelectorAll('.sp-seg')].find(node => node.getAttribute('aria-label') === '合成')
+    return group?.querySelector('button[aria-pressed="true"]')?.innerText ?? ''
+  })
+  check(pressed === '豆包', 'QA-F1 reject: the rejected draft stays selected for a retry', pressed)
+
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential('draft-only-not-real'))
+  state = await dom()
+  check(state.saveFailure === '保存失败：厂商未生效'
+    && state.headerState === 'dirty' && state.headerText === '未保存的改动 2 项',
+  'QA-F1 reject: another draft edit does not silently erase the save failure', state)
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential(''))
+
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'ok' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  c = await calls()
+  state = await dom()
+  check(state.headerState === 'saved' && state.headerText === '已保存'
+    && state.saveFailure === '' && state.statusText === '尚未试听 · 当前生效服务商：豆包'
+    && c.mutate === 2
+    && JSON.stringify(c.mutateBatches[1])
+      === JSON.stringify([{ op: 'set', path: ['ttsProvider'], value: 'doubao' }])
+    && c.formValue.ttsProvider === 'doubao' && c.formRevision === 8,
+  'QA-F1 reject: retrying the same draft succeeds and clears the failure summary', c)
+}
+
+{
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'reject' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  await page.evaluate(() => window.__vgPreviewHarness.clickTab('通用'))
+  let general = await dom()
+  check(general.headerState === 'dirty' && /未保存的改动 1 项/.test(general.headerText)
+    && general.saveFailure === '保存失败：厂商未生效',
+  'QA-F1 reject: the persistent failure is page-level and visible on the 通用 tab', general)
+  await page.evaluate(() => window.__vgPreviewHarness.clickTab('语音服务'))
+  const back = await dom()
+  check(back.saveFailure === '保存失败：厂商未生效'
+    && back.headerState === 'partial'
+    && back.headerText === '已保存 0/1：厂商未生效',
+  'QA-F1 reject: returning to 语音服务 keeps the failure and the honest partial status', back)
+}
+
+{
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'throw' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const state = await dom()
+  const c = await calls()
+  const bodyText = await page.evaluate(() => document.body.innerText)
+  check(state.headerState === 'dirty' && state.saveFailure === '保存失败：厂商未生效'
+    && state.statusText === '尚未试听 · 当前生效服务商：DeepSeek'
+    && c.mutate === 1 && c.formValue.ttsProvider === 'deepseek',
+  'QA-F1 throw: a rejected transport keeps the draft and publishes the fixed local failure', {
+    state, calls: c,
+  })
+  check(!bodyText.includes('mutate-secret-token') && !bodyText.includes('synthetic.invalid')
+    && !bodyText.includes('synthetic form mutate failure'),
+  'QA-F1 throw: no raw exception text or URL is rendered')
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.mutateMode = 'ok' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const retried = await dom()
+  check(retried.headerState === 'saved' && retried.saveFailure === ''
+    && retried.statusText === '尚未试听 · 当前生效服务商：豆包',
+  'QA-F1 throw: the user can retry and clear the failure after transport recovers', retried)
+}
+
+{
+  const scenarios = [
+    ['missing form', { formMissing: true }],
+    ['unavailable form', { formStatus: 'unavailable' }],
+    ['read-only form', { formWritable: false }],
+    ['revision-less form', { formRevisionMissing: true }],
+  ]
+  for (const [label, options] of scenarios) {
+    await mount({ width: 610, ...options })
+    await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+    const draft = await dom()
+    check(draft.headerState === 'dirty' && draft.headerText === '未保存的改动 1 项',
+      `QA-F1 ${label}: the provider draft is counted before saving`, draft)
+    await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+    const state = await dom()
+    const c = await calls()
+    check(state.headerState === 'dirty' && state.saveFailure === '保存失败：厂商未生效'
+      && state.statusText === '尚未试听 · 当前生效服务商：DeepSeek'
+      && c.mutate === 0 && c.formValue.ttsProvider === 'deepseek',
+    `QA-F1 ${label}: no mutate is sent, the draft stays and the failure is visible`, {
+      state, calls: c,
+    })
+  }
 }
 
 check(errors.length === 0, 'the real page ran with no browser script errors', errors)

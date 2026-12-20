@@ -668,8 +668,14 @@ async function checkSelfCheckIsolation() {
   const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
   const configForms = {
     get: () => ({
-      getSnapshot: () => ({ status: 'ready', value: { ...formValue } }),
-      update: async () => true,
+      getSnapshot: () => ({ status: 'ready', value: { ...formValue }, revision: 1, writable: true }),
+      subscribe: () => () => {},
+      async mutate(ops) {
+        for (const op of ops) if (op.op === 'set' && op.path.length === 1) formValue[op.path[0]] = op.value
+        return true
+      },
+      set(field, value) { return this.mutate([{ op: 'set', path: [field], value }]) },
+      unset(field) { return this.mutate([{ op: 'unset', path: [field] }]) },
     }),
   }
   const context = {

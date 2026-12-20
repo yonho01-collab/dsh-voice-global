@@ -182,11 +182,11 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           let saved = null
           let snapshotValue = null
           if (forms && catalog?.settingsNamespace) {
-            const form = forms.get(catalog.settingsNamespace)
+            const form = forms.get?.(catalog.settingsNamespace) ?? null
             formRef.current = form
-            snapshotValue = form.getSnapshot()
+            try { snapshotValue = form?.getSnapshot?.() ?? null } catch { snapshotValue = null }
             setFormState(snapshotValue)
-            if (snapshotValue.status === 'ready' && snapshotValue.value) {
+            if (snapshotValue?.status === 'ready' && snapshotValue.value) {
               saved = {
                 asrProvider: snapshotValue.value.asrProvider ?? defaults.asrProvider,
                 ttsProvider: snapshotValue.value.ttsProvider ?? defaults.ttsProvider,
@@ -241,7 +241,9 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           && catalog.credentialRefs.deepseekApiKey.trim() !== ''
           ? catalog.credentialRefs.deepseekApiKey
           : ''
-        const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? ''
+        const savedFormValue = formState?.status === 'ready' ? formState.value : null
+        const savedAsrProvider = savedFormValue?.asrProvider ?? catalog?.asrProvider ?? ''
+        const savedTtsProvider = savedFormValue?.ttsProvider ?? snapshot.provider ?? ''
         const synthesisDirty = (savedTtsProvider !== '' && providers.ttsProvider !== savedTtsProvider)
           || Boolean(draft.apiKey || draft.appId || draft.accessToken)
         synthesisDirtyRef.current = synthesisDirty
@@ -259,6 +261,8 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           let total = 0
           const failedKeys = []
           let providerSaved = false
+          let providerOutcome = 'none'
+          const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider }
           try {
             const remote = ctx.remote
             const refs = catalog?.credentialRefs
@@ -287,24 +291,45 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
               }
             }
             // Providers are only submitted when the saved form actually loaded
-            // and the choice differs from it; a form that never loaded is not a
-            // provider failure.
-            const formValue = formState?.value
-            const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider }
-            const changed = Boolean(formValue)
-              && (chosen.asrProvider !== (formValue.asrProvider ?? '')
-                || chosen.ttsProvider !== (formValue.ttsProvider ?? ''))
+            // and the choice differs from it; a form that never loaded is not
+            // a provider failure.
+            const changed = chosen.asrProvider !== savedAsrProvider
+              || chosen.ttsProvider !== savedTtsProvider
             if (changed) {
               total += 1
-              if (!formRef.current?.update) {
+              const form = formRef.current
+              let formSnapshot = null
+              try { formSnapshot = form?.getSnapshot?.() ?? null } catch { /* an unreadable form is not writable */ }
+              const writable = Boolean(form && typeof form.mutate === 'function')
+                && formSnapshot?.status === 'ready'
+                && typeof formSnapshot?.revision === 'number'
+                && formSnapshot.writable !== false
+              if (!writable) {
                 failures.push(t('厂商', 'provider'))
+                providerOutcome = 'blocked'
               } else {
                 try {
-                  const accepted = await formRef.current.update({ ...formValue, ...chosen })
-                  if (!accepted) failures.push(t('厂商', 'provider'))
-                  else providerSaved = true
+                  const ops = []
+                  if (chosen.asrProvider !== savedAsrProvider) {
+                    ops.push({ op: 'set', path: ['asrProvider'], value: chosen.asrProvider })
+                  }
+                  if (chosen.ttsProvider !== savedTtsProvider) {
+                    ops.push({ op: 'set', path: ['ttsProvider'], value: chosen.ttsProvider })
+                  }
+                  // Use the shared ConfigFormController: it fills in the latest
+                  // revision and only accepts this path-level patch after the
+                  // Host accepts it. Never pass a revision or write the form.
+                  const accepted = await form.mutate(ops)
+                  if (accepted === true) {
+                    providerSaved = true
+                    providerOutcome = 'accepted'
+                  } else {
+                    failures.push(t('厂商', 'provider'))
+                    providerOutcome = 'rejected'
+                  }
                 } catch {
                   failures.push(t('厂商', 'provider'))
+                  providerOutcome = 'error'
                 }
               }
             }
@@ -328,12 +353,18 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             if (providerSaved || failures.length === 0) {
               if (refreshed?.catalog) adoptSavedForm(refreshed, false)
               else if (providerSaved) adoptSavedFormBaseline()
+            } else if (providerOutcome === 'rejected') {
+              // The controller re-reads the authoritative form after a stale
+              // revision/rejection. Use that recovered snapshot as the dirty
+              // baseline without adopting the rejected draft as saved.
+              adoptSavedFormBaseline()
             }
             const result = { ok: failures.length === 0, total, failures }
             props.onSaved?.(result)
             return result
-          } catch (error) {
-            setFailure(String(error?.message ?? error))
+          } catch {
+            setFailure(t('保存失败：无法写入语音服务设置，请重试。',
+              'Save failed: the speech service settings could not be written. Try again.'))
             if (invalidatingPreview) preview.clearResult()
             try { await preview.refresh() } catch { /* the read state reports it */ }
             const result = { ok: false, total: Math.max(1, total), failures: [t('语音服务', 'Speech service')] }
@@ -371,10 +402,8 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
         })
 
         React.useEffect(() => {
-          const providerChanges = formState?.value
-            ? (providers.asrProvider !== formState.value.asrProvider ? 1 : 0)
-              + (providers.ttsProvider !== formState.value.ttsProvider ? 1 : 0)
-            : 0
+          const providerChanges = (providers.asrProvider !== savedAsrProvider ? 1 : 0)
+            + (providers.ttsProvider !== savedTtsProvider ? 1 : 0)
           const credentialChanges = [draft.apiKey, draft.appId, draft.accessToken].filter(Boolean).length
           const count = providerChanges + credentialChanges
           setDirtyCount(count)

@@ -345,6 +345,13 @@ export const PANEL = `/* 设置页面板 · 结构层
   font-variant-numeric: tabular-nums;
 }
 .sp-hint { margin: 0; font-size: var(--fs-meta); color: var(--ink-2); line-height: 1.55; }
+.sp-save-failure {
+  margin: 0;
+  padding: 8px var(--pad-card);
+  border-bottom: 1px solid var(--line);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
 .sp-result-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* 用一句提示替换整块结果（空态 / 加载） */

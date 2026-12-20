@@ -171,18 +171,12 @@ const measured = await page.evaluate(async () => {
   })
   const { makeSettingsPage } = plugin.__test__
   const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
-  const configForms = {
-    get: () => ({
-      getSnapshot: () => ({ status: 'ready', value: { ...formValue } }),
-      update: async next => { Object.assign(formValue, next); return true },
-    }),
-  }
   // A fake voiceSpeech that answers the way the real remote does: catalog()
   // describes the providers, and the Host's credential store is probed through
   // remote.credentials. `describeCalls`/`setCalls` prove the page really talks
   // to it (the card otherwise sits on its "service not mounted" fallback).
   const credentialStore = new Map()
-  const calls = { catalog: 0, describe: 0, set: [], update: [], savedCount: 0, failNext: 0 }
+  const calls = { catalog: 0, describe: 0, set: [], mutate: 0, savedCount: 0, failNext: 0 }
   const speech = {
     catalog: async () => {
       calls.catalog += 1
@@ -215,19 +209,27 @@ const measured = await page.evaluate(async () => {
       },
     },
   }
-  const formsWithLog = {
-    get: () => ({
-      getSnapshot: () => ({ status: 'ready', value: { ...formValue } }),
-      update: async next => { calls.update.push({ ...next }); Object.assign(formValue, next); return true },
-    }),
-  }
-  // Count whole saves: the page's single save action asks the card first.
+  // Faithful rc.4 ConfigForm shape: no update(), only the shared snapshot and
+  // mutate/set/unset APIs. A mutate applies only the path ops it was handed.
+  let formRevision = 3
   const countedForms = {
-    get: () => {
-      const form = formsWithLog.get()
-      const update = form.update
-      return { ...form, update: async next => { calls.savedCount += 1; return update(next) } }
-    },
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', value: { ...formValue }, revision: formRevision, writable: true }),
+      subscribe: () => () => {},
+      async mutate(...args) {
+        const [ops] = args
+        calls.mutate += 1
+        calls.savedCount += 1
+        for (const op of ops) {
+          if (op.op !== 'set' || op.path.length !== 1) throw new Error('test form only accepts path-level set ops')
+          formValue[op.path[0]] = op.value
+        }
+        formRevision += 1
+        return true
+      },
+      set(field, value) { return this.mutate([{ op: 'set', path: [field], value }]) },
+      unset(field) { return this.mutate([{ op: 'unset', path: [field] }]) },
+    }),
   }
   const Page = makeSettingsPage({ remote, get: name => (name === 'configForms' ? countedForms : undefined) })
   const host = document.getElementById('root')
@@ -317,7 +319,7 @@ const measured = await page.evaluate(async () => {
   await settle()
   out.credentialStored = credentialStore.has('SPEECH_API_KEY')
   out.credentialCleared = host.querySelector('input[type="password"]')?.value === ''
-  out.providerSaved = calls.update.some(next => next.asrProvider === 'doubao' || next.ttsProvider === 'doubao')
+  out.providerSaved = formValue.ttsProvider === 'doubao' || formValue.asrProvider === 'doubao'
   out.secondSaveIgnored = calls.savedCount === 1
 
   // Failure path: a refused write is reported per field and the key stays for
@@ -389,7 +391,8 @@ check(measured.statusAfterSaveState !== 'dirty', 'after a save the header is no 
 check(measured.apiKeyPlaceholder === '未填写', 'an unconfigured key asks to be filled', measured.apiKeyPlaceholder)
 check(measured.credentialStored === true, '保存 writes a typed key to the Host store', measured.calls.set)
 check(measured.credentialCleared === true, 'a stored key is not echoed back')
-check(measured.providerSaved === true, '保存 applies the provider change through the settings form', measured.calls.update)
+check(measured.providerSaved === true && measured.calls.mutate === 1,
+  '保存 applies the provider change through the shared form mutate API', measured.calls)
 // Failure path: a refused write is named per field, the key stays for a retry,
 // nothing is reported as stored, and the retry after the store recovers clears
 // the field and stores the key.
@@ -423,7 +426,18 @@ const pacing = await page.evaluate(async () => {
   const out = {}
   const mocks = () => {
     const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
-    const forms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { ...formValue } }), update: async () => true }) }
+    const forms = {
+      get: () => ({
+        getSnapshot: () => ({ status: 'ready', value: { ...formValue }, revision: 1, writable: true }),
+        subscribe: () => () => {},
+        async mutate(ops) {
+          for (const op of ops) if (op.op === 'set' && op.path.length === 1) formValue[op.path[0]] = op.value
+          return true
+        },
+        set(field, value) { return this.mutate([{ op: 'set', path: [field], value }]) },
+        unset(field) { return this.mutate([{ op: 'unset', path: [field] }]) },
+      }),
+    }
     const speech = {
       catalog: async () => ({
         asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },
@@ -580,7 +594,18 @@ const pacingRace = await page.evaluate(async () => {
     document.body.appendChild(host)
     const gate = slow ? new Promise(resolve => { releaseGate = resolve }) : null
     const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
-    const forms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { ...formValue } }), update: async () => true }) }
+    const forms = {
+      get: () => ({
+        getSnapshot: () => ({ status: 'ready', value: { ...formValue }, revision: 1, writable: true }),
+        subscribe: () => () => {},
+        async mutate(ops) {
+          for (const op of ops) if (op.op === 'set' && op.path.length === 1) formValue[op.path[0]] = op.value
+          return true
+        },
+        set(field, value) { return this.mutate([{ op: 'set', path: [field], value }]) },
+        unset(field) { return this.mutate([{ op: 'unset', path: [field] }]) },
+      }),
+    }
     const speech = {
       catalog: async () => ({
         asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },

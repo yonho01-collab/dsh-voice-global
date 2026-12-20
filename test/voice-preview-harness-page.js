@@ -335,9 +335,14 @@
       host: null,
       root: null,
       formValue: {
+        ...(options.formExtras ?? {}),
         asrProvider: options.asrProvider ?? 'deepseek',
         ttsProvider: options.provider ?? 'deepseek',
       },
+      formRevision: options.formRevision ?? 7,
+      formStatus: options.formStatus ?? 'ready',
+      formWritable: options.formWritable !== false,
+      formListeners: new Set(),
       catalogMode: options.catalogMode ?? 'ok',
       describeMode: options.describeMode ?? 'ok',
       synthMode: options.synthMode ?? 'stream',
@@ -349,7 +354,9 @@
       calls: {
         catalog: 0,
         describe: 0,
-        update: 0,
+        mutate: 0,
+        mutateBatches: [],
+        mutateArgCounts: [],
         synthesize: 0,
         requests: [],
         aborts: 0,
@@ -358,7 +365,6 @@
         credentialSetAttempts: 0,
         credentialFailures: [],
         setRefs: [],
-        updateValues: [],
       },
     }
     rt.callObserver = {
@@ -461,15 +467,54 @@
     }
     const forms = {
       get() {
+        if (rt.options.formMissing) return null
         return {
-          getSnapshot: () => ({ status: 'ready', value: { ...rt.formValue } }),
-          update: async next => {
-            rt.calls.update += 1
-            rt.calls.updateValues.push({ ...next })
-            if (rt.options.updateMode === 'reject') return false
-            if (rt.options.updateMode === 'throw') throw new Error('synthetic form update failure')
-            Object.assign(rt.formValue, next)
+          getSnapshot() {
+            if (rt.formStatus !== 'ready') {
+              return { status: rt.formStatus, revision: undefined, writable: rt.formWritable }
+            }
+            const snapshot = {
+              status: 'ready',
+              value: { ...rt.formValue },
+              revision: rt.formRevision,
+              writable: rt.formWritable,
+            }
+            if (rt.options.formRevisionMissing) delete snapshot.revision
+            return snapshot
+          },
+          subscribe(listener) {
+            rt.formListeners.add(listener)
+            return () => rt.formListeners.delete(listener)
+          },
+          async mutate(...args) {
+            const [ops] = args
+            rt.calls.mutate += 1
+            rt.calls.mutateArgCounts.push(args.length)
+            rt.calls.mutateBatches.push(ops.map(op => ({
+              ...op,
+              ...(Array.isArray(op.path) ? { path: [...op.path] } : {}),
+            })))
+            if (rt.options.mutateMode === 'reject') return false
+            if (rt.options.mutateMode === 'throw') {
+              throw new Error('synthetic form mutate failure mutate-secret-token https://synthetic.invalid/error')
+            }
+            const next = { ...rt.formValue }
+            for (const op of ops) {
+              if (op.op !== 'set' || !Array.isArray(op.path) || op.path.length !== 1) {
+                throw new Error('synthetic form only accepts top-level set ops in this harness')
+              }
+              next[op.path[0]] = op.value
+            }
+            rt.formValue = next
+            rt.formRevision += 1
+            for (const listener of [...rt.formListeners]) listener()
             return true
+          },
+          set(field, value) {
+            return this.mutate([{ op: 'set', path: [field], value }])
+          },
+          unset(field) {
+            return this.mutate([{ op: 'unset', path: [field] }])
           },
         }
       },
@@ -485,6 +530,7 @@
     H.rt = rt
     const { forms, remote } = makeMocks(rt)
     rt.remote = remote
+    rt.forms = forms
     const host = document.createElement('div')
     host.id = 'vg-preview-host'
     host.style.width = `${options.width ?? 610}px`
@@ -549,6 +595,7 @@
       notice: (note?.querySelector('p') ? text(note.querySelector('p')) : ''),
       headerText: text(header),
       headerState: header?.getAttribute('data-state') ?? '',
+      saveFailure: text(host?.querySelector('.sp-save-failure')) || '',
       cardWidth: rect ? Math.round(rect.width * 100) / 100 : 0,
       cardHeight: rect ? Math.round(rect.height * 100) / 100 : 0,
       focused: document.activeElement === button,
@@ -563,7 +610,12 @@
     return {
       catalog: rt.calls.catalog,
       describe: rt.calls.describe,
-      update: rt.calls.update,
+      mutate: rt.calls.mutate,
+      mutateBatches: rt.calls.mutateBatches.map(ops => ops.map(op => ({
+        ...op,
+        ...(Array.isArray(op.path) ? { path: [...op.path] } : {}),
+      }))),
+      mutateArgCounts: [...rt.calls.mutateArgCounts],
       synthesize: rt.calls.synthesize,
       requests: rt.calls.requests.map(request => ({ ...request })),
       aborts: rt.calls.aborts,
@@ -572,8 +624,8 @@
       credentialSetAttempts: rt.calls.credentialSetAttempts,
       credentialFailures: [...rt.calls.credentialFailures],
       setRefs: [...rt.calls.setRefs],
-      updateValues: rt.calls.updateValues.map(value => ({ ...value })),
       formValue: { ...rt.formValue },
+      formRevision: rt.formRevision,
     }
   }
 
@@ -594,14 +646,18 @@
     if (options.provider !== undefined) H.rt.options.forceChunkProvider = options.provider
   }
 
-  H.setTtsProvider = async function setTtsProvider(label) {
+  H.setProvider = async function setProvider(kind, label) {
+    const labels = kind === 'asrProvider' ? ['识别', 'Recognition'] : ['合成', 'Synthesis']
     const group = [...H.rt.host.querySelectorAll('.sp-seg')]
-      .find(node => ['合成', 'Synthesis'].includes(node.getAttribute('aria-label')))
+      .find(node => labels.includes(node.getAttribute('aria-label')))
     const button = group && [...group.querySelectorAll('button')].find(node => text(node) === label)
-    if (!button) throw new Error(`no TTS provider button ${label}`)
+    if (!button) throw new Error(`no ${kind} provider button ${label}`)
     button.click()
     await wait(50)
   }
+
+  H.setTtsProvider = label => H.setProvider('ttsProvider', label)
+  H.setAsrProvider = label => H.setProvider('asrProvider', label)
 
   H.setCredential = async function setCredential(value) {
     const input = H.rt.host.querySelector('input[type="password"]')
@@ -681,6 +737,7 @@
     H.rt = rt
     const { forms, remote } = makeMocks(rt)
     rt.remote = remote
+    rt.forms = forms
     const host = document.createElement('div')
     host.id = 'vg-preview-host'
     host.className = 'vg-set'

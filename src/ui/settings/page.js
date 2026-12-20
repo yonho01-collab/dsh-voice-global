@@ -128,6 +128,9 @@ export function createSettingsPage({ h, React, cards, speechOf, callObserver }) 
           savingRef.current = true
           setSaving(true)
           setNote('')
+          // A new save replaces the previous persistent failure summary. If it
+          // fails again the new failure list is published when the attempt ends.
+          setSaveResult(null)
           let result = { ok: true, total: 0, failures: [] }
           let localWrite = false
           try {
@@ -172,7 +175,7 @@ export function createSettingsPage({ h, React, cards, speechOf, callObserver }) 
               // A throwing service save is a failure, never a silent success.
               result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t('语音服务', 'Speech service')] }
               setSaveResult(result)
-              setHint(String(error?.message ?? error))
+              setHint('')
             }
           } finally {
             savingRef.current = false
@@ -187,6 +190,11 @@ export function createSettingsPage({ h, React, cards, speechOf, callObserver }) 
           saveResult,
           readError,
         })
+        const failureList = Array.isArray(saveResult?.failures) ? saveResult.failures : []
+        const saveFailure = failureList.length === 0
+          ? ''
+          : t(`保存失败：${failureList.join('、')}未生效`,
+            `Save failed: ${failureList.join(', ')} did not take effect`)
 
         const controls = createControls({ h, draft, set })
 
@@ -232,6 +240,13 @@ export function createSettingsPage({ h, React, cards, speechOf, callObserver }) 
               h('button', { type: 'button', className: 'sp-btn primary', disabled: saving, onClick: () => void save() }, saving ? t('保存中…', 'Saving…') : t('保存', 'Save')),
             ),
           ),
+          saveFailure
+            ? h('p', {
+              className: 'sp-hint sp-save-failure',
+              role: 'status',
+              'aria-live': 'polite',
+            }, saveFailure)
+            : null,
           hint ? h('p', { className: 'sp-hint', role: 'status' }, hint) : null,
           h('nav', { className: 'sp-tabs', role: 'tablist', 'aria-label': t('设置分组', 'Settings groups') },
             ...tabs.map(tabButton),

@@ -1172,6 +1172,13 @@ var PANEL = `/* 设置页面板 · 结构层
   font-variant-numeric: tabular-nums;
 }
 .sp-hint { margin: 0; font-size: var(--fs-meta); color: var(--ink-2); line-height: 1.55; }
+.sp-save-failure {
+  margin: 0;
+  padding: 8px var(--pad-card);
+  border-bottom: 1px solid var(--line);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
 .sp-result-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* 用一句提示替换整块结果（空态 / 加载） */
@@ -18559,6 +18566,7 @@ function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
       savingRef.current = true;
       setSaving(true);
       setNote("");
+      setSaveResult(null);
       let result = { ok: true, total: 0, failures: [] };
       let localWrite = false;
       try {
@@ -18590,7 +18598,7 @@ function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
         } else {
           result = { ok: false, total: Math.max(1, result.total ?? 0), failures: [t("语音服务", "Speech service")] };
           setSaveResult(result);
-          setHint(String(error51?.message ?? error51));
+          setHint("");
         }
       } finally {
         savingRef.current = false;
@@ -18602,6 +18610,11 @@ function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
       saveResult,
       readError
     });
+    const failureList = Array.isArray(saveResult?.failures) ? saveResult.failures : [];
+    const saveFailure = failureList.length === 0 ? "" : t(
+      `保存失败：${failureList.join("、")}未生效`,
+      `Save failed: ${failureList.join(", ")} did not take effect`
+    );
     const controls = createControls({ h, draft, set: set2 });
     const hostTheme = () => typeof document !== "undefined" && (document.documentElement?.dataset?.theme === "dark" || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? ""))) ? "dark" : "light";
     const [theme, setTheme] = React.useState(hostTheme);
@@ -18650,6 +18663,11 @@ function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
           h("button", { type: "button", className: "sp-btn primary", disabled: saving, onClick: () => void save() }, saving ? t("保存中…", "Saving…") : t("保存", "Save"))
         )
       ),
+      saveFailure ? h("p", {
+        className: "sp-hint sp-save-failure",
+        role: "status",
+        "aria-live": "polite"
+      }, saveFailure) : null,
       hint ? h("p", { className: "sp-hint", role: "status" }, hint) : null,
       h(
         "nav",
@@ -19612,11 +19630,15 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       let saved = null;
       let snapshotValue = null;
       if (forms && catalog2?.settingsNamespace) {
-        const form = forms.get(catalog2.settingsNamespace);
+        const form = forms.get?.(catalog2.settingsNamespace) ?? null;
         formRef.current = form;
-        snapshotValue = form.getSnapshot();
+        try {
+          snapshotValue = form?.getSnapshot?.() ?? null;
+        } catch {
+          snapshotValue = null;
+        }
         setFormState(snapshotValue);
-        if (snapshotValue.status === "ready" && snapshotValue.value) {
+        if (snapshotValue?.status === "ready" && snapshotValue.value) {
           saved = {
             asrProvider: snapshotValue.value.asrProvider ?? defaults.asrProvider,
             ttsProvider: snapshotValue.value.ttsProvider ?? defaults.ttsProvider,
@@ -19659,7 +19681,9 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     const deepseek = credentials === null ? null : credentials.deepseekApiKey?.configured === true;
     const apiKeyConfigured = credentials?.apiKey?.configured === true;
     const deepseekCredentialRef = typeof catalog?.credentialRefs?.deepseekApiKey === "string" && catalog.credentialRefs.deepseekApiKey.trim() !== "" ? catalog.credentialRefs.deepseekApiKey : "";
-    const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? "";
+    const savedFormValue = formState?.status === "ready" ? formState.value : null;
+    const savedAsrProvider = savedFormValue?.asrProvider ?? catalog?.asrProvider ?? "";
+    const savedTtsProvider = savedFormValue?.ttsProvider ?? snapshot.provider ?? "";
     const synthesisDirty = savedTtsProvider !== "" && providers.ttsProvider !== savedTtsProvider || Boolean(draft.apiKey || draft.appId || draft.accessToken);
     synthesisDirtyRef.current = synthesisDirty;
     const save = async () => {
@@ -19675,6 +19699,8 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       let total = 0;
       const failedKeys = [];
       let providerSaved = false;
+      let providerOutcome = "none";
+      const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider };
       try {
         const remote = ctx.remote;
         const refs = catalog?.credentialRefs;
@@ -19702,20 +19728,39 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             failedKeys.push(key);
           }
         }
-        const formValue = formState?.value;
-        const chosen = { asrProvider: providers.asrProvider, ttsProvider: providers.ttsProvider };
-        const changed = Boolean(formValue) && (chosen.asrProvider !== (formValue.asrProvider ?? "") || chosen.ttsProvider !== (formValue.ttsProvider ?? ""));
+        const changed = chosen.asrProvider !== savedAsrProvider || chosen.ttsProvider !== savedTtsProvider;
         if (changed) {
           total += 1;
-          if (!formRef.current?.update) {
+          const form = formRef.current;
+          let formSnapshot = null;
+          try {
+            formSnapshot = form?.getSnapshot?.() ?? null;
+          } catch {
+          }
+          const writable = Boolean(form && typeof form.mutate === "function") && formSnapshot?.status === "ready" && typeof formSnapshot?.revision === "number" && formSnapshot.writable !== false;
+          if (!writable) {
             failures.push(t("厂商", "provider"));
+            providerOutcome = "blocked";
           } else {
             try {
-              const accepted = await formRef.current.update({ ...formValue, ...chosen });
-              if (!accepted) failures.push(t("厂商", "provider"));
-              else providerSaved = true;
+              const ops = [];
+              if (chosen.asrProvider !== savedAsrProvider) {
+                ops.push({ op: "set", path: ["asrProvider"], value: chosen.asrProvider });
+              }
+              if (chosen.ttsProvider !== savedTtsProvider) {
+                ops.push({ op: "set", path: ["ttsProvider"], value: chosen.ttsProvider });
+              }
+              const accepted = await form.mutate(ops);
+              if (accepted === true) {
+                providerSaved = true;
+                providerOutcome = "accepted";
+              } else {
+                failures.push(t("厂商", "provider"));
+                providerOutcome = "rejected";
+              }
             } catch {
               failures.push(t("厂商", "provider"));
+              providerOutcome = "error";
             }
           }
         }
@@ -19734,12 +19779,17 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         if (providerSaved || failures.length === 0) {
           if (refreshed?.catalog) adoptSavedForm(refreshed, false);
           else if (providerSaved) adoptSavedFormBaseline();
+        } else if (providerOutcome === "rejected") {
+          adoptSavedFormBaseline();
         }
         const result = { ok: failures.length === 0, total, failures };
         props.onSaved?.(result);
         return result;
-      } catch (error51) {
-        setFailure(String(error51?.message ?? error51));
+      } catch {
+        setFailure(t(
+          "保存失败：无法写入语音服务设置，请重试。",
+          "Save failed: the speech service settings could not be written. Try again."
+        ));
         if (invalidatingPreview) preview.clearResult();
         try {
           await preview.refresh();
@@ -19777,7 +19827,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       onChange: (event) => setDraft({ ...draft, [key]: event.target.value })
     });
     React.useEffect(() => {
-      const providerChanges = formState?.value ? (providers.asrProvider !== formState.value.asrProvider ? 1 : 0) + (providers.ttsProvider !== formState.value.ttsProvider ? 1 : 0) : 0;
+      const providerChanges = (providers.asrProvider !== savedAsrProvider ? 1 : 0) + (providers.ttsProvider !== savedTtsProvider ? 1 : 0);
       const credentialChanges = [draft.apiKey, draft.appId, draft.accessToken].filter(Boolean).length;
       const count = providerChanges + credentialChanges;
       setDirtyCount(count);
