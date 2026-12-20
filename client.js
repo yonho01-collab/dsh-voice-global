@@ -17742,6 +17742,9 @@ async function unmount(state) {
   }
 }
 
+// src/shared/version.js
+var vgRelease = "v0.10.2";
+
 // src/ui/sidebar.js
 function createSidebarEntry({ h, React }) {
   return function makeSidebarEntry(channel, gate = {}) {
@@ -17778,7 +17781,7 @@ function createSidebarEntry({ h, React }) {
           {
             type: "button",
             className: classes,
-            title,
+            title: `${title} · ${vgRelease}`,
             "aria-label": title,
             "data-testid": "voice-global-sidebar-entry",
             onClick: () => {
@@ -17790,6 +17793,18 @@ function createSidebarEntry({ h, React }) {
           },
           h(SidebarPhoneIcon),
           wide ? h("span", { className: "vg-side-label" }, t("语音通话", "Voice call")) : null,
+          wide ? h("span", {
+            className: "vg-release",
+            style: {
+              flexShrink: 0,
+              fontSize: 12,
+              fontWeight: 600,
+              lineHeight: "18px",
+              padding: "0 6px",
+              borderRadius: 6,
+              background: "color-mix(in srgb, currentColor 9%, transparent)"
+            }
+          }, vgRelease) : null,
           wide && active ? h("span", { className: "vg-side-time" }, clockText(seconds)) : null,
           active ? h("span", { className: "vg-side-dot" }) : null
         )
@@ -17882,7 +17897,7 @@ function createComposerEntry({ h, React }) {
           title: t("拖动可移到别处，空出输入框；双击回到原位", "Drag to move it aside and free the composer; double-click to restore")
         },
         h("span", { className: `vg-panel-dot vg-panel-dot-${state.phase === "error" ? "error" : state.recording ? "live" : state.phase}` }),
-        h("span", { className: "vg-panel-title" }, t("语音通话", "Voice call")),
+        h("span", { className: "vg-panel-title" }, `${t("语音通话", "Voice call")} ${vgRelease}`),
         h("span", { className: "vg-panel-status", role: "status" }, status),
         h("span", { className: "vg-panel-time" }, clockText(state.duration)),
         spot === null ? null : h("button", {
@@ -18052,7 +18067,7 @@ function createComposerEntry({ h, React }) {
         h("button", {
           type: "button",
           className: "vg-entry-btn",
-          title: label,
+          title: `${label} · ${vgRelease}`,
           "aria-label": label,
           "data-testid": "voice-global-composer-entry",
           disabled: locked,
@@ -19170,7 +19185,7 @@ function createParamsCard({ h }) {
       h(
         "div",
         { className: "vg-set-card-head" },
-        t("通话参数", "Call preferences"),
+        `${t("通话参数", "Call preferences")} · ${vgRelease}`,
         h("span", { className: "sub" }, t("存在本机浏览器", "Stored in this browser"))
       ),
       row(

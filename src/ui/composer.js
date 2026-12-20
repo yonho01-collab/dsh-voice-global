@@ -4,6 +4,7 @@
 import { appBus as bus, BUS } from '../bus.js'
 import { IDLE_SNAPSHOT } from '../shared/channel-state.js'
 import { t } from '../shared/i18n.js'
+import { vgRelease } from '../shared/version.js'
 
 /**
  * User-visible text of the snapshot error.
@@ -131,7 +132,7 @@ export function createComposerEntry({ h, React }) {
           title: t('拖动可移到别处，空出输入框；双击回到原位', 'Drag to move it aside and free the composer; double-click to restore'),
         },
           h('span', { className: `vg-panel-dot vg-panel-dot-${state.phase === 'error' ? 'error' : state.recording ? 'live' : state.phase}` }),
-          h('span', { className: 'vg-panel-title' }, t('语音通话', 'Voice call')),
+          h('span', { className: 'vg-panel-title' }, `${t('语音通话', 'Voice call')} ${vgRelease}`),
           h('span', { className: 'vg-panel-status', role: 'status' }, status),
           h('span', { className: 'vg-panel-time' }, clockText(state.duration)),
           spot === null
@@ -348,7 +349,7 @@ export function createComposerEntry({ h, React }) {
           h('button', {
             type: 'button',
             className: 'vg-entry-btn',
-            title: label,
+            title: `${label} · ${vgRelease}`,
             'aria-label': label,
             'data-testid': 'voice-global-composer-entry',
             disabled: locked,

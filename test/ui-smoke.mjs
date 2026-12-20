@@ -21,6 +21,7 @@ import { homedir, tmpdir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
+const RELEASE = `v${JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).version}`
 
 /** 这个 smoke 覆盖的检查项；跳过时逐条列出来，避免「没跑」被当成「通过」。 */
 const COVERAGE = [
@@ -607,6 +608,8 @@ const sidebarResult = await page.evaluate(() => {
   return {
     hasButtons: expandedButton !== null && railButton !== null,
     label: expanded.querySelector('.vg-side-label')?.textContent ?? '',
+    release: expanded.querySelector('.vg-release')?.textContent ?? '',
+    buttonTitle: expandedButton?.getAttribute('title') ?? '',
     time: expanded.querySelector('.vg-side-time')?.textContent ?? '',
     railClass: railButton?.className ?? '',
     dot: expanded.querySelector('.vg-side-dot') !== null,
@@ -615,6 +618,9 @@ const sidebarResult = await page.evaluate(() => {
 
 check(sidebarResult.hasButtons, 'the sidebar entry renders with the host content')
 check(sidebarResult.label === '语音通话', 'the sidebar entry shows its label', sidebarResult.label)
+check(sidebarResult.release === RELEASE, 'the sidebar entry shows the release badge from package.json', sidebarResult.release)
+check(sidebarResult.buttonTitle === `打开语音通话窗口 · ${RELEASE}`,
+  'the sidebar tooltip carries the release label', sidebarResult.buttonTitle)
 check(sidebarResult.time === '03:21', 'the sidebar entry shows the live call time', sidebarResult.time)
 check(sidebarResult.dot, 'the sidebar entry marks an active call')
 check(sidebarResult.railClass.includes('rail'), 'the collapsed rail renders the icon-only variant', sidebarResult.railClass)
@@ -727,6 +733,7 @@ const composerResult = await page.evaluate(async () => {
       button: button !== null,
       panel: panelEl !== null,
       label: button?.getAttribute('aria-label') ?? '',
+      buttonTitle: button?.getAttribute('title') ?? '',
       claimed: reported.some(value => value === true),
       title: panelEl?.querySelector('.vg-panel-title')?.textContent ?? '',
       status: panelEl?.querySelector('.vg-panel-status')?.textContent ?? '',
@@ -790,11 +797,14 @@ const composerStates = composerResult.states
 check(composerStates.idle?.button === true && composerStates.idle?.panel === false,
   'an idle composer shows only the phone button')
 check(composerStates.idle?.label.includes('开始'), 'the idle button starts the call', composerStates.idle?.label)
+check(composerStates.idle?.buttonTitle === `开始语音通话 · ${RELEASE}`,
+  'the idle phone button tooltip carries the release label', composerStates.idle?.buttonTitle)
 check(composerStates.idle?.claimed === false, 'an idle call leaves the composer row alone')
 check(composerStates.live?.panel === true && composerStates.live?.button === false,
   'a live call replaces the row with the call panel')
 check(composerStates.live?.claimed === true, 'a live call asks the host to expand the composer')
-check(composerStates.live?.title === '语音通话', 'the panel keeps the call window title', composerStates.live?.title)
+check(composerStates.live?.title === `语音通话 ${RELEASE}`,
+  'the panel keeps the call window title with the package release', composerStates.live?.title)
 check(composerStates.live?.time === '01:23', 'the panel shows the running clock', composerStates.live?.time)
 // Replies belong to the conversation transcript the host renders; showing them
 // here too made every answer appear twice.

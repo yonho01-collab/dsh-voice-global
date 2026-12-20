@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8')
+const packageInfo = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'))
+const lockInfo = JSON.parse(readFileSync(join(here, '..', 'package-lock.json'), 'utf8'))
 
 /** Collected module registration. */
 const captured = {}
@@ -36,6 +38,11 @@ function assert(condition, label) {
 }
 
 assert(captured.spec?.id === 'dsh-voice-global', 'registers factory under the package name')
+assert(packageInfo.version === '0.10.2', 'package.json carries the 0.10.2 release version')
+assert(lockInfo.version === packageInfo.version && lockInfo.packages?.['']?.version === packageInfo.version,
+  'package-lock root versions match package.json')
+assert(new RegExp(`vgRelease\\s*=\\s*"v${packageInfo.version.replace(/\./g, '\\.')}"`).test(source),
+  'client.js carries the release label generated from package.json')
 
 /** Minimal React stand-in: components only create elements here. */
 const React = {

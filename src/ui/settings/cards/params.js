@@ -2,6 +2,7 @@
  * One settings card.
  */
 import { t } from '../../../shared/i18n.js'
+import { vgRelease } from '../../../shared/version.js'
 
 export function createParamsCard({ h }) {
   return function ParamsCard({ controls, draft, set, status, microphones }) {
@@ -9,7 +10,7 @@ export function createParamsCard({ h }) {
     return (
           h('section', { className: 'vg-set-card' },
             h('div', { className: 'vg-set-card-head' },
-              t('通话参数', 'Call preferences'),
+              `${t('通话参数', 'Call preferences')} · ${vgRelease}`,
               h('span', { className: 'sub' }, t('存在本机浏览器', 'Stored in this browser')),
             ),
             row('skin', t('外观皮肤', 'Skin'), null,

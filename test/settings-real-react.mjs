@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const require = createRequire(import.meta.url)
+const RELEASE = `v${JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version}`
 
 /**
  * Find the Playwright install.
@@ -261,6 +262,8 @@ const measured = await page.evaluate(async () => {
   tabs().find(node => text(node) === '通用')?.click()
   await settle()
   out.generalVisible = host.querySelector('.sp-body').textContent.includes('通话参数')
+  out.generalHeading = text([...host.querySelectorAll('.vg-set-card-head')]
+    .find(node => text(node).includes('通话参数')))
   out.generalCards = host.querySelectorAll('.vg-set-card').length
   out.generalRows = host.querySelectorAll('.vg-set-row').length
   const hotkey = [...host.querySelectorAll('input.vg-set-input')].find(input => input.getAttribute('placeholder') === 'Alt+V')
@@ -364,6 +367,8 @@ check(measured.serviceCards === 2, 'the 语音服务 tab renders both cards', me
 check(measured.serviceRows >= 5, 'the 语音服务 card lists its rows', measured.serviceRows)
 check(measured.generalVisible && measured.generalCards === 3 && measured.generalRows >= 10,
   'the 通用 tab renders its three cards through a real tab click', { cards: measured.generalCards, rows: measured.generalRows })
+check(measured.generalHeading.startsWith(`通话参数 · ${RELEASE}`),
+  'the call preferences heading carries the package release', measured.generalHeading)
 check(measured.hotkeyFound === true, 'the 通用 tab shows the saved shortcut')
 check(/未保存的改动 1 项/.test(measured.dirtyAfterEdit) && measured.dirtyState === 'dirty',
   'editing a field marks one unsaved change', measured.dirtyAfterEdit)

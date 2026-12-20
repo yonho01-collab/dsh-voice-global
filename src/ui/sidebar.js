@@ -3,6 +3,7 @@
  */
 import { appBus as bus, BUS } from '../bus.js'
 import { t } from '../shared/i18n.js'
+import { vgRelease } from '../shared/version.js'
 import { clockText } from './format.js'
 
     /**
@@ -49,7 +50,7 @@ export function createSidebarEntry({ h, React }) {
           h('button', {
             type: 'button',
             className: classes,
-            title,
+            title: `${title} · ${vgRelease}`,
             'aria-label': title,
             'data-testid': 'voice-global-sidebar-entry',
             onClick: () => {
@@ -62,6 +63,14 @@ export function createSidebarEntry({ h, React }) {
           },
           h(SidebarPhoneIcon),
           wide ? h('span', { className: 'vg-side-label' }, t('语音通话', 'Voice call')) : null,
+          wide ? h('span', {
+            className: 'vg-release',
+            style: {
+              flexShrink: 0, fontSize: 12, fontWeight: 600, lineHeight: '18px',
+              padding: '0 6px', borderRadius: 6,
+              background: 'color-mix(in srgb, currentColor 9%, transparent)',
+            },
+          }, vgRelease) : null,
           wide && active ? h('span', { className: 'vg-side-time' }, clockText(seconds)) : null,
           active ? h('span', { className: 'vg-side-dot' }) : null,
           ),

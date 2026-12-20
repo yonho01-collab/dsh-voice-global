@@ -19,6 +19,12 @@ import { build } from 'esbuild'
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url))
 const packageRoot = join(scriptsDirectory, '..')
 const output = join(packageRoot, 'client.js')
+const packageJson = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
+const packageVersion = String(packageJson.version ?? '')
+if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(packageVersion)) {
+  throw new Error(`package.json has no release version: ${JSON.stringify(packageVersion)}`)
+}
+const releaseLabel = `v${packageVersion}`
 
 const result = await build({
   absWorkingDir: packageRoot,
@@ -31,6 +37,7 @@ const result = await build({
   platform: 'browser',
   target: 'esnext',
   charset: 'utf8',
+  define: { __VG_RELEASE__: JSON.stringify(releaseLabel) },
   // Keep the source text out of the artifact; the source map is the source tree.
   sourcemap: false,
   legalComments: 'none',
@@ -44,6 +51,8 @@ const [artifact] = result.outputFiles
 if (artifact === undefined) throw new Error('esbuild produced no output')
 
 let code = artifact.text.trimEnd() + '\n'
+if (code.includes('__VG_RELEASE__')) throw new Error('unresolved release placeholder in client.js')
+if (!code.includes(releaseLabel)) throw new Error(`client.js does not carry the package release ${releaseLabel}`)
 
 // The factory's `require` parameter is renamed by esbuild when it collides with
 // its own module interop identifier. The loader passes the module table
