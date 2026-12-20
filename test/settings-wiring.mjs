@@ -41,11 +41,12 @@ const page = readFileSync(join(root, 'src', 'ui', 'settings', 'page.js'), 'utf8'
 const call = /cards\.speech,\s*\{([\s\S]*?)\}\s*\)/.exec(page)
 check(call !== null, 'the page renders the speech card')
 const passed = call ? call[1] : ''
-for (const name of ['api', 'onCheck', 'onSaved', 'onDirtyChange', 'onCredentialState', 'onHint']) {
+for (const name of ['api', 'onSaved', 'onDirtyChange', 'onCredentialState', 'onLoadState', 'onHint', 'callObserver', 'saving', 'isSaving']) {
   check(new RegExp(`\\b${name}\\s*:`).test(passed), `the page passes ${name} to the speech card`, passed.trim().slice(0, 120))
 }
+check(!/\bonCheck\s*:/.test(passed), 'the page no longer passes the removed onCheck callback')
 check(/data-pane': 'service'/.test(page) && /display: 'none'/.test(page),
-  'the service pane stays mounted (draft survives a tab switch)')
+  'the service pane wrapper stays in place while the speech card itself unmounts on tab change')
 check(/data-pane/.test(client), 'the built client carries the kept-alive pane')
 
 // 2. The load path in the speech card reports credentials to the page.

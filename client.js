@@ -28,6 +28,8 @@ var PREROLL_MS = 320;
 var CALIBRATION_MS = 250;
 var FILLER_MIN_INTERVAL_MS = 25e3;
 var DEFAULT_MAX_TEXT = 600;
+var VOICE_TEST_TEXT = "你好，这是一段语音测试。";
+var VOICE_TEST_TIMEOUT_MS = 15e3;
 var CREDENTIAL_REFS = {
   deepseekApiKey: "DEEPSEEK_API_KEY",
   speechApiKey: "SPEECH_API_KEY",
@@ -1734,6 +1736,63 @@ var SETTINGS_CSS = `
 .vg-set-row.pacing-row .vg-set-unit { flex: none; font-size: 12px; color: #6b7178; font-variant-numeric: tabular-nums; }
 .vg-set-row.pacing-row .vg-set-val { margin-left: auto; flex: 0 0 auto; text-align: right; font-size: 12px; color: #5b6068; }
 `;
+var VOICE_PREVIEW_CSS = `
+.vt-shell { container-type: inline-size; }
+.vt-card .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vt-card .sp-card-note { white-space: nowrap; }
+.vt-body { gap: 10px; }
+.vt-head { align-items: flex-start; gap: 12px; }
+.vt-head .sp-check-copy p { margin-top: 0; }
+.vt-btn { flex: none; min-width: 88px; height: 30px; padding: 0 14px; font-size: var(--fs-body); }
+.vt-status {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--surface);
+  font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2);
+}
+.vt-ic { flex: none; width: 18px; height: 18px; display: grid; place-items: center; margin-top: 1px; color: var(--ink-3); }
+.vt-ic .icon { width: 16px; height: 16px; }
+.vt-main { min-width: 0; }
+.vt-text { display: block; }
+.vt-sub { margin: 2px 0 0; font-size: var(--fs-meta); line-height: 1.55; color: var(--ink-2); }
+.vt-status[data-kind="idle"] .vt-text { color: var(--ink-2); }
+.vt-status[data-kind="preparing"] .vt-text,
+.vt-status[data-kind="playing"] .vt-text,
+.vt-status[data-kind="done"] .vt-text,
+.vt-status[data-kind="fail"] .vt-text,
+.vt-status[data-kind="unconfigured"] .vt-text,
+.vt-status[data-kind="call"] .vt-text { color: var(--ink); }
+.vt-status[data-kind="done"] { border-color: color-mix(in srgb, var(--ok) 30%, var(--line)); background: color-mix(in srgb, var(--ok) 6%, var(--surface)); }
+.vt-status[data-kind="done"] .vt-ic { color: var(--ok); }
+.vt-status[data-kind="fail"] { border-color: color-mix(in srgb, var(--bad) 34%, var(--line)); background: var(--bad-soft); }
+.vt-status[data-kind="fail"] .vt-ic { color: var(--bad); }
+.vt-status[data-kind="preparing"] .vt-ic,
+.vt-status[data-kind="playing"] .vt-ic { color: var(--accent); }
+.vt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); display: block; }
+.vt-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: vt-rot .9s linear infinite; }
+@keyframes vt-rot { to { transform: rotate(360deg); } }
+.vt-bars { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.vt-bars i { width: 2px; height: 6px; border-radius: 1px; background: var(--accent); animation: vt-bar .9s ease-in-out infinite; }
+.vt-bars i:nth-child(2) { animation-delay: .15s; }
+.vt-bars i:nth-child(3) { animation-delay: .3s; }
+@keyframes vt-bar { 0%, 100% { transform: scaleY(.55); } 50% { transform: scaleY(1.6); } }
+@media (prefers-reduced-motion: reduce) { .vt-spin, .vt-bars i { animation: none; } }
+.vt-notice {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--line)); border-radius: var(--radius-ctl);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  font-size: var(--fs-meta); line-height: 1.55; color: var(--ink);
+}
+.vt-notice .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--warn); }
+.vt-notice p { margin: 0; }
+@container (max-width: 400px) {
+  .vt-card .sp-card-head { height: auto; min-height: 44px; padding: 8px var(--pad-card); flex-wrap: wrap; row-gap: 2px; }
+  .vt-card .sp-card-note { white-space: normal; text-align: right; }
+  .vt-card .sp-check { padding: 14px; }
+  .vt-card .vt-head { flex-wrap: wrap; gap: 10px; }
+  .vt-card .vt-btn { width: 100%; height: 34px; }
+  .vt-card .vt-status { padding: 8px 10px; }
+}
+`;
 var SIDEBAR_CSS = `
   .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
   .vg-side-row { display: flex; width: 100%; min-width: 0; }
@@ -2150,7 +2209,8 @@ ${PANEL}
 ${SIDEBAR_CSS}
 ${CALL_CSS}
 ${COMPOSER_CSS}
-${SETTINGS_CSS}`;
+${SETTINGS_CSS}
+${VOICE_PREVIEW_CSS}`;
   document.head.appendChild(style);
   return () => style.remove();
 }
@@ -17456,7 +17516,8 @@ var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema = () 
   "credentialRefs": external_exports.object({
     "apiKey": external_exports.string(),
     "appId": external_exports.string(),
-    "accessToken": external_exports.string()
+    "accessToken": external_exports.string(),
+    "deepseekApiKey": external_exports.string().optional().describe("DeepSeek API key reference name; absent on old Hosts.")
   }).optional().describe("Reference names only; secret values never leave the Host."),
   "asrProvider": external_exports.union([external_exports.literal("deepseek"), external_exports.literal("doubao")]).optional(),
   "ttsProvider": external_exports.union([external_exports.literal("deepseek"), external_exports.literal("doubao")]).optional(),
@@ -17494,7 +17555,8 @@ var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_parameter_0$sche
 var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$value;
 var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema = () => _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$value ??= external_exports.object({
   "sampleRate": external_exports.number().optional().describe("Actual rate for this request, including after provider changes."),
-  "audio": external_exports.string().describe("Canonical base64 audio, using the catalog's sample rate.")
+  "audio": external_exports.string().describe("Canonical base64 audio, using the catalog's sample rate."),
+  "provider": external_exports.union([external_exports.literal("deepseek"), external_exports.literal("doubao")]).optional().describe("Saved provider that performed this synthesis; absent on old Hosts.")
 });
 var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value;
 var _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema = () => _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value ??= external_exports.object({
@@ -17533,7 +17595,7 @@ var TYPERT_REMOTE = createTypertRemoteInfo({
         typeSymbol: "@deepseek-ai/dsh-voice-speech-doubao/types#VoiceSpeechCatalog",
         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema,
         description: "safe browser settings; credential values are never included.",
-        jsonSchema: { "type": "object", "properties": { "credentialRefs": { "type": "object", "properties": { "apiKey": { "type": "string" }, "appId": { "type": "string" }, "accessToken": { "type": "string" } }, "required": ["apiKey", "appId", "accessToken"], "additionalProperties": true, "description": "Reference names only; secret values never leave the Host." }, "asrProvider": { "type": "string", "enum": ["deepseek", "doubao"] }, "ttsProvider": { "type": "string", "enum": ["deepseek", "doubao"] }, "deepseekSpeaker": { "type": "string", "enum": ["stella", "tide"] }, "voice": { "type": "object", "properties": { "speaker": { "type": "string", "description": "Doubao speaker identifier." }, "speechRate": { "type": "number", "description": "Integer provider rate from -50 through 100; zero keeps the original rate." }, "pitch": { "type": "number", "description": "Integer provider pitch adjustment from -12 through 12." }, "style": { "type": "string", "enum": ["natural", "gentle", "lively"], "description": "Instruction preset; natural sends no style instruction." } }, "required": ["speaker", "speechRate", "pitch", "style"], "additionalProperties": true, "description": "Current saved selection; a request preview never changes it." }, "voices": { "type": "array", "items": { "type": "object", "properties": { "speaker": { "type": "string", "description": "Doubao speaker identifier." }, "name": { "type": "string", "description": "Official speaker name; a custom speaker uses its configured identifier." }, "styles": { "type": "array", "items": { "type": "string", "enum": ["natural", "gentle", "lively"] }, "description": "Styles verified for this speaker; unknown custom speakers allow natural only." } }, "required": ["speaker", "name", "styles"], "additionalProperties": true }, "description": "Compatible speaker presets, including the configured custom speaker when needed." }, "settingsNamespace": { "type": "string", "description": "Loader entry id used by ConfigForm; absent outside a profile composition." }, "sampleRate": { "type": "number", "description": "Mono PCM16 synthesis sample rate in Hz." }, "silenceMs": { "type": "number", "description": "Silence duration ending one recorded utterance." }, "maxUtteranceMs": { "type": "number", "description": "Maximum duration of one utterance." }, "threshold": { "type": "number", "description": "Minimum microphone RMS treated as speech." }, "minSpeechMs": { "type": "number", "description": "Minimum sustained microphone speech before interrupting playback." }, "maxTextLength": { "type": "number", "description": "Maximum Unicode code points accepted by one synthesis request." } }, "required": ["voice", "voices", "sampleRate", "silenceMs", "maxUtteranceMs", "threshold", "minSpeechMs", "maxTextLength"], "additionalProperties": true }
+        jsonSchema: { "type": "object", "properties": { "credentialRefs": { "type": "object", "properties": { "apiKey": { "type": "string" }, "appId": { "type": "string" }, "accessToken": { "type": "string" }, "deepseekApiKey": { "type": "string", "description": "DeepSeek API key reference name; absent on old Hosts." } }, "required": ["apiKey", "appId", "accessToken"], "additionalProperties": true, "description": "Reference names only; secret values never leave the Host." }, "asrProvider": { "type": "string", "enum": ["deepseek", "doubao"] }, "ttsProvider": { "type": "string", "enum": ["deepseek", "doubao"] }, "deepseekSpeaker": { "type": "string", "enum": ["stella", "tide"] }, "voice": { "type": "object", "properties": { "speaker": { "type": "string", "description": "Doubao speaker identifier." }, "speechRate": { "type": "number", "description": "Integer provider rate from -50 through 100; zero keeps the original rate." }, "pitch": { "type": "number", "description": "Integer provider pitch adjustment from -12 through 12." }, "style": { "type": "string", "enum": ["natural", "gentle", "lively"], "description": "Instruction preset; natural sends no style instruction." } }, "required": ["speaker", "speechRate", "pitch", "style"], "additionalProperties": true, "description": "Current saved selection; a request preview never changes it." }, "voices": { "type": "array", "items": { "type": "object", "properties": { "speaker": { "type": "string", "description": "Doubao speaker identifier." }, "name": { "type": "string", "description": "Official speaker name; a custom speaker uses its configured identifier." }, "styles": { "type": "array", "items": { "type": "string", "enum": ["natural", "gentle", "lively"] }, "description": "Styles verified for this speaker; unknown custom speakers allow natural only." } }, "required": ["speaker", "name", "styles"], "additionalProperties": true }, "description": "Compatible speaker presets, including the configured custom speaker when needed." }, "settingsNamespace": { "type": "string", "description": "Loader entry id used by ConfigForm; absent outside a profile composition." }, "sampleRate": { "type": "number", "description": "Mono PCM16 synthesis sample rate in Hz." }, "silenceMs": { "type": "number", "description": "Silence duration ending one recorded utterance." }, "maxUtteranceMs": { "type": "number", "description": "Maximum duration of one utterance." }, "threshold": { "type": "number", "description": "Minimum microphone RMS treated as speech." }, "minSpeechMs": { "type": "number", "description": "Minimum sustained microphone speech before interrupting playback." }, "maxTextLength": { "type": "number", "description": "Maximum Unicode code points accepted by one synthesis request." } }, "required": ["voice", "voices", "sampleRate", "silenceMs", "maxUtteranceMs", "threshold", "minSpeechMs", "maxTextLength"], "additionalProperties": true }
       },
       sourceLocation: { "file": "packages/experimental/voice-speech-doubao/src/index.ts", "line": 151, "column": 3 }
     },
@@ -17567,7 +17629,7 @@ var TYPERT_REMOTE = createTypertRemoteInfo({
         typeSymbol: "@deepseek-ai/dsh-voice-speech-doubao/types#VoiceAudioChunk",
         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema,
         description: "base64 audio chunks; a failure after output leaves partial audio.",
-        jsonSchema: { "type": "object", "properties": { "sampleRate": { "type": "number", "description": "Actual rate for this request, including after provider changes." }, "audio": { "type": "string", "description": "Canonical base64 audio, using the catalog's sample rate." } }, "required": ["audio"], "additionalProperties": true }
+        jsonSchema: { "type": "object", "properties": { "sampleRate": { "type": "number", "description": "Actual rate for this request, including after provider changes." }, "audio": { "type": "string", "description": "Canonical base64 audio, using the catalog's sample rate." }, "provider": { "type": "string", "enum": ["deepseek", "doubao"], "description": "Saved provider that performed this synthesis; absent on old Hosts." } }, "required": ["audio"], "additionalProperties": true }
       },
       sourceLocation: { "file": "packages/experimental/voice-speech-doubao/src/index.ts", "line": 196, "column": 10 }
     },
@@ -17743,7 +17805,7 @@ async function unmount(state) {
 }
 
 // src/shared/version.js
-var vgRelease = "v0.10.2";
+var vgRelease = "v0.10.3";
 
 // src/ui/sidebar.js
 function createSidebarEntry({ h, React }) {
@@ -18384,7 +18446,7 @@ function createControls({ h, draft, set: set2 }) {
 }
 
 // src/ui/settings/status.js
-function computeStatus({ dirty = 0, saveResult = null, check: check2 = null, credentials = "unknown" } = {}) {
+function computeStatus({ dirty = 0, saveResult = null, readError = false } = {}) {
   if (dirty > 0) {
     return { text: `未保存的改动 ${dirty} 项`, state: "dirty", expandable: false, detail: [] };
   }
@@ -18399,33 +18461,24 @@ function computeStatus({ dirty = 0, saveResult = null, check: check2 = null, cre
       detail: failures
     };
   }
-  if (check2?.state === "ok") {
-    return { text: `合成可用 · ${check2.provider}`, state: "verified", expandable: false, detail: [] };
+  if (readError) {
+    return { text: "语音服务配置读取失败", state: "read-error", expandable: false, detail: [] };
   }
-  if (check2?.state === "fail") {
-    return {
-      text: `合成失败 · ${check2.provider}${check2.reason ? ` · ${check2.reason}` : ""}`,
-      state: "failed",
-      expandable: false,
-      detail: []
-    };
-  }
-  if (credentials === "missing") return { text: "未配置", state: "unset", expandable: false, detail: [] };
-  return { text: "已保存 · 未验证", state: "unverified", expandable: false, detail: [] };
+  return { text: "已保存", state: "saved", expandable: false, detail: [] };
 }
 
 // src/ui/settings/page.js
-function createSettingsPage({ h, React, cards, speechOf }) {
+function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
   return function VoiceGlobalSettings() {
     const [draft, setDraft] = React.useState(() => loadSettings());
     const [status, setStatus] = React.useState(null);
     const [note, setNote] = React.useState("");
     const [microphones, setMicrophones] = React.useState([]);
-    const [serviceCheck, setServiceCheck] = React.useState(null);
+    const [readError, setReadError] = React.useState(false);
     const [savedDraft, setSavedDraft] = React.useState(() => loadSettings());
     const [serviceDirty, setServiceDirty] = React.useState(0);
     const [saveResult, setSaveResult] = React.useState(null);
-    const [credentialState, setCredentialState] = React.useState("unknown");
+    const [, setCredentialState] = React.useState("unknown");
     const [hint, setHint] = React.useState("");
     const [saving, setSaving] = React.useState(false);
     const savingRef = React.useRef(false);
@@ -18503,10 +18556,6 @@ function createSettingsPage({ h, React, cards, speechOf }) {
         pacingWriteFailed();
       }
     };
-    const noteCheck = (result) => {
-      setNote("");
-      setServiceCheck(result);
-    };
     const prefDirty = Object.keys({ ...draft, ...savedDraft }).filter((key) => !Object.is(draft[key], savedDraft[key])).length;
     const dirtyCount = prefDirty + serviceDirty;
     const save = async () => {
@@ -18531,7 +18580,6 @@ function createSettingsPage({ h, React, cards, speechOf }) {
         appBus.emit(BUS.settingsChanged);
         if (result.total > 0 || result.ok) {
           setSaveResult(result);
-          if (result.ok && result.total > 0) setServiceCheck(null);
         }
         if (result.failures.length === 0) {
           setHint("");
@@ -18556,8 +18604,7 @@ function createSettingsPage({ h, React, cards, speechOf }) {
     const statusLine = computeStatus({
       dirty: dirtyCount,
       saveResult,
-      check: serviceCheck,
-      credentials: credentialState
+      readError
     });
     const controls = createControls({ h, draft, set: set2 });
     const hostTheme = () => typeof document !== "undefined" && (document.documentElement?.dataset?.theme === "dark" || /(^|\s)dark(\s|$)/.test(String(document.documentElement?.className ?? ""))) ? "dark" : "light";
@@ -18656,11 +18703,14 @@ function createSettingsPage({ h, React, cards, speechOf }) {
           tab === "service" ? h(cards.speech, {
             key: "service",
             api: serviceApi.current,
-            onCheck: noteCheck,
             onSaved: setSaveResult,
             onDirtyChange: setServiceDirty,
             onCredentialState: setCredentialState,
-            onHint: setHint
+            onLoadState: (state) => setReadError(state?.status === "unknown"),
+            onHint: setHint,
+            callObserver,
+            saving,
+            isSaving: () => savingRef.current
           }) : null
         ),
         tab === "general" ? h(
@@ -18692,158 +18742,897 @@ function createSettingsPage({ h, React, cards, speechOf }) {
   };
 }
 
-// src/speech/selfcheck.js
-var SELF_CHECK_TIMEOUT_MS = 15e3;
-async function runSynthesisCheck({ speech, text = "测试", timeoutMs = SELF_CHECK_TIMEOUT_MS } = {}) {
-  if (!speech || typeof speech.synthesize !== "function") {
-    return { ok: false, reason: "语音服务还没挂载", code: "not-mounted" };
+// src/speech/preview.js
+function isProvider(value) {
+  return value === "deepseek" || value === "doubao";
+}
+function providerName(value) {
+  if (value === "deepseek") return "DeepSeek";
+  if (value === "doubao") return t("豆包", "Doubao");
+  return "";
+}
+function failureReasonText(reason) {
+  switch (reason) {
+    case "rejected":
+      return t(
+        "服务商拒绝了这次合成：凭据被拒，或额度不可用。",
+        "The provider rejected this synthesis: the credentials were rejected or the quota is unavailable."
+      );
+    case "first-timeout":
+      return t("合成超时：15 秒内没有返回音频。", "Synthesis timed out: no audio returned within 15 seconds.");
+    case "next-timeout":
+      return t("合成超时：后续音频未在 15 秒内返回。", "Synthesis timed out: more audio did not arrive within 15 seconds.");
+    case "decode":
+      return t(
+        "音频无法播放：解码失败，或系统输出设备不可用。",
+        "The audio could not be played: decoding failed or no output device is available."
+      );
+    case "blocked":
+      return t("音频无法播放：系统阻止了播放。", "The audio could not be played: the system blocked playback.");
+    case "interrupted":
+      return t("音频无法播放：系统中断了播放。", "The audio could not be played: the system interrupted playback.");
+    case "output-timeout":
+      return t(
+        "音频无法播放：输出未在预期时间内结束。",
+        "The audio could not be played: playback did not finish within the expected time."
+      );
+    case "network":
+      return t(
+        "网络失败：无法连接语音服务，请检查网络后再试。",
+        "Network failure: could not reach the speech service. Check your connection and try again."
+      );
+    case "provider-timeout":
+      return t("合成超时：语音服务没有及时返回。", "Synthesis timed out: the speech service did not respond in time.");
+    case "protocol":
+      return t("服务返回异常。", "The service returned an unexpected response.");
+    case "invalid-request":
+      return t(
+        "请求被拒绝：当前测试短句或语音设置不受支持。",
+        "The request was rejected: the test sentence or saved voice settings are not supported."
+      );
+    case "missing-credentials":
+      return t(
+        "未配置语音凭据，请先在下方配置后再试听。",
+        "Speech credentials are not configured; add them below before trying again."
+      );
+    case "not-ready":
+      return t(
+        "语音服务还没就绪，重启应用或检查插件。",
+        "The speech service is not ready. Restart the app or check the plugin."
+      );
+    case "no-audio":
+      return t("语音服务没有返回音频，请再试一次。", "The speech service returned no audio. Try again.");
+    default:
+      return t("服务返回异常。", "The service returned an unexpected response.");
   }
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
+}
+var REAL_CLOCK = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id)
+};
+function createVoicePreview(options = {}) {
+  const getSpeech = options.getSpeech ?? (() => null);
+  const getCredentials = options.getCredentials ?? (() => null);
+  const callObserver = options.callObserver ?? null;
+  const clock = options.clock ?? REAL_CLOCK;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : VOICE_TEST_TIMEOUT_MS;
+  const createAudioContext = options.createAudioContext ?? (() => new globalThis.AudioContext());
+  const canStart = options.canStart ?? (() => true);
+  let state = {
+    load: "loading",
+    provider: "",
+    catalog: null,
+    credentials: null,
+    readError: false,
+    phase: "idle",
+    runProvider: "",
+    reason: "",
+    callActive: false
+  };
+  const listeners = /* @__PURE__ */ new Set();
+  let disposed = false;
+  let activeRun = null;
+  let runSeq = 0;
+  let refreshSeq = 0;
+  let callUnsubscribe = null;
+  function emit(patch) {
+    if (disposed) return;
+    state = { ...state, ...patch };
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  }
+  function clearTimer(timer) {
+    if (timer === null || timer === void 0) return;
     try {
-      controller.abort();
+      clock.clearTimeout(timer);
     } catch {
     }
-  }, timeoutMs);
-  const consume2 = async () => {
-    const response = await speech.synthesize({ text }, controller.signal);
-    let stream = response;
-    if (response && typeof response === "object" && "ok" in response) {
-      if (!response.ok) {
-        const failure = response.error ?? {};
-        const error51 = new Error(String(failure.code ?? "speech failure"));
+  }
+  function applyReadOutcome(outcome) {
+    if (outcome.status === "unknown") {
+      emit({
+        load: "unknown",
+        readError: true,
+        provider: "",
+        catalog: null,
+        credentials: null
+      });
+      return;
+    }
+    emit({
+      load: outcome.status,
+      readError: false,
+      provider: outcome.provider,
+      catalog: outcome.catalog,
+      credentials: outcome.credentials
+    });
+  }
+  async function readReadiness({ signal = null, deadline = clock.now() + timeoutMs } = {}) {
+    if (disposed) return { status: "unknown" };
+    const controller = new AbortController();
+    if (signal?.aborted) return { status: "unknown" };
+    let gateReject = () => {
+    };
+    const gate = new Promise((_resolve, reject) => {
+      gateReject = reject;
+    });
+    const abort = () => {
+      try {
+        controller.abort();
+      } catch {
+      }
+      gateReject(new Error("preflight stopped"));
+    };
+    signal?.addEventListener?.("abort", abort, { once: true });
+    const timer = clock.setTimeout(abort, Math.max(0, deadline - clock.now()));
+    try {
+      const speech = getSpeech();
+      if (!speech || typeof speech.catalog !== "function") return { status: "unknown" };
+      const raw = await Promise.race([speech.catalog(controller.signal), gate]);
+      if (controller.signal.aborted) return { status: "unknown" };
+      const catalog = raw && typeof raw === "object" && "ok" in raw ? raw.ok === true ? raw.value : null : raw;
+      if (!catalog || typeof catalog !== "object") return { status: "unknown" };
+      const provider = catalog.ttsProvider;
+      if (!isProvider(provider)) return { status: "unknown" };
+      const refs = catalog.credentialRefs;
+      if (!refs || typeof refs !== "object") return { status: "unknown" };
+      const names = ["apiKey", "appId", "accessToken", "deepseekApiKey"];
+      for (const name of names) {
+        if (typeof refs[name] !== "string" || refs[name].trim() === "") return { status: "unknown" };
+      }
+      const credentialsApi = getCredentials();
+      if (!credentialsApi || typeof credentialsApi.describe !== "function") return { status: "unknown" };
+      const uniqueRefs = [...new Set(names.map((name) => refs[name]))];
+      const response = await Promise.race([credentialsApi.describe(uniqueRefs), gate]);
+      if (controller.signal.aborted) return { status: "unknown" };
+      if (!response || response.ok !== true || !response.value || typeof response.value !== "object") {
+        return { status: "unknown" };
+      }
+      for (const ref of uniqueRefs) {
+        const info = response.value[ref];
+        if (!info || typeof info.configured !== "boolean") return { status: "unknown" };
+      }
+      const configured = (ref) => response.value[ref].configured === true;
+      const credentials = Object.fromEntries(names.map((name) => [
+        name,
+        { ref: refs[name], configured: configured(refs[name]) }
+      ]));
+      const usable = provider === "deepseek" ? configured(refs.deepseekApiKey) : configured(refs.apiKey) || configured(refs.appId) && configured(refs.accessToken);
+      return {
+        status: usable ? "ready" : "unconfigured",
+        provider,
+        catalog,
+        credentials,
+        speech
+      };
+    } catch {
+      return { status: "unknown" };
+    } finally {
+      clearTimer(timer);
+      signal?.removeEventListener?.("abort", abort);
+    }
+  }
+  async function refresh() {
+    if (disposed) return state;
+    const seq = ++refreshSeq;
+    if (state.load !== "loading") emit({ load: "loading" });
+    const outcome = await readReadiness({ deadline: clock.now() + timeoutMs });
+    if (disposed || seq !== refreshSeq) return state;
+    applyReadOutcome(outcome);
+    return state;
+  }
+  function cleanupRun(run, { stopSources = true, abort = true } = {}) {
+    run.stopping = true;
+    clearTimer(run.firstTimer);
+    clearTimer(run.gapTimer);
+    clearTimer(run.endTimer);
+    run.firstTimer = null;
+    run.gapTimer = null;
+    run.endTimer = null;
+    if (run.context) {
+      try {
+        run.context.removeEventListener?.("statechange", run.onStateChange);
+      } catch {
+      }
+    }
+    for (const source of run.sources) {
+      try {
+        source.onended = null;
+      } catch {
+      }
+      if (stopSources) {
+        try {
+          source.stop();
+        } catch {
+        }
+      }
+    }
+    try {
+      run.gain?.disconnect?.();
+    } catch {
+    }
+    if (run.context) {
+      try {
+        const closing = run.context.close?.();
+        if (closing && typeof closing.catch === "function") closing.catch(() => {
+        });
+      } catch {
+      }
+    }
+    if (abort) {
+      try {
+        run.ac.abort();
+      } catch {
+      }
+    }
+    if (run.iterator) {
+      try {
+        const closing = run.iterator.return?.();
+        if (closing && typeof closing.catch === "function") closing.catch(() => {
+        });
+      } catch {
+      }
+    }
+  }
+  function failRun(run, reason) {
+    if (activeRun !== run || run.finished) return;
+    run.finished = true;
+    const provider = run.provider;
+    cleanupRun(run, { stopSources: true });
+    activeRun = null;
+    emit({ phase: "failed", runProvider: provider, reason });
+  }
+  function failFromError(run, error51) {
+    const { code, details } = failureParts(error51);
+    const detailProvider = details?.provider;
+    if (isProvider(detailProvider)) {
+      if (run.provider === "") run.provider = detailProvider;
+      else if (run.provider !== detailProvider) {
+        failRun(run, "protocol");
+        return;
+      }
+    }
+    const value = String(code ?? "");
+    let reason = "unknown";
+    if (value.includes("missing-credentials")) reason = "missing-credentials";
+    else if (value.includes("invalid-request")) reason = "invalid-request";
+    else if (value.includes("not-mounted") || value.includes("not-ready")) reason = "not-ready";
+    else if (value.includes("provider-failed")) {
+      const why = details?.reason;
+      if (why === "rejected") reason = "rejected";
+      else if (why === "network") reason = "network";
+      else if (why === "timeout") reason = "provider-timeout";
+      else if (why === "protocol") reason = "protocol";
+      else reason = "unknown";
+    }
+    failRun(run, reason);
+  }
+  function armGapTimer(run) {
+    clearTimer(run.gapTimer);
+    run.gapTimer = clock.setTimeout(() => {
+      run.gapTimer = null;
+      if (activeRun !== run || run.finished || run.streamDone) return;
+      if (run.started) failRun(run, "next-timeout");
+      else if (run.receivedAnyAudio) failRun(run, "blocked");
+      else failRun(run, "first-timeout");
+    }, timeoutMs);
+  }
+  function armEndTimer(run) {
+    clearTimer(run.endTimer);
+    const now = Number(run.context?.currentTime);
+    const remaining = Number.isFinite(now) ? Math.max(0, run.cursor - now) : 0;
+    run.endTimer = clock.setTimeout(() => {
+      run.endTimer = null;
+      if (activeRun === run && !run.finished) failRun(run, "output-timeout");
+    }, Math.max(0, remaining * 1e3) + timeoutMs);
+  }
+  function onSourceEnded(run, source) {
+    if (activeRun !== run || run.finished) return;
+    if (run.lastSource !== source) return;
+    run.lastEnded = true;
+    if (run.streamDone) {
+      clearTimer(run.endTimer);
+      run.endTimer = null;
+      settleCompleted(run);
+    }
+  }
+  function settleCompleted(run) {
+    if (activeRun !== run || run.finished) return;
+    if (!run.streamDone || !run.scheduledAny || !run.lastEnded) return;
+    if (!run.context || run.context.state !== "running") {
+      failRun(run, "interrupted");
+      return;
+    }
+    run.finished = true;
+    const provider = run.provider;
+    cleanupRun(run, { stopSources: false, abort: false });
+    activeRun = null;
+    emit({ phase: "done", runProvider: provider, reason: "" });
+  }
+  async function handleChunk(run, chunk) {
+    if (activeRun !== run || run.finished) return;
+    if (chunk === null || typeof chunk !== "object") {
+      failRun(run, "decode");
+      return;
+    }
+    const audio = chunk.audio;
+    if (audio === "" || audio === void 0 || audio === null) return;
+    if (typeof audio !== "string") {
+      failRun(run, "decode");
+      return;
+    }
+    if (chunk.provider !== void 0) {
+      if (!isProvider(chunk.provider)) {
+        failRun(run, "protocol");
+        return;
+      }
+      if (run.provider === "") {
+        run.provider = chunk.provider;
+        emit({ runProvider: run.provider });
+      } else if (run.provider !== chunk.provider) {
+        failRun(run, "protocol");
+        return;
+      }
+    }
+    const rate = chunk.sampleRate;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+      failRun(run, "decode");
+      return;
+    }
+    let bytes;
+    try {
+      bytes = bytesOf(audio);
+    } catch {
+      failRun(run, "decode");
+      return;
+    }
+    if (bytes.length === 0 || bytes.length % 2 !== 0) {
+      failRun(run, "decode");
+      return;
+    }
+    let samples;
+    try {
+      samples = floatOfPcm16(bytes);
+    } catch {
+      failRun(run, "decode");
+      return;
+    }
+    if (samples.length === 0) {
+      failRun(run, "decode");
+      return;
+    }
+    run.receivedAnyAudio = true;
+    if (!run.context || run.contextError) {
+      failRun(run, "blocked");
+      return;
+    }
+    if (run.resumeFailed) {
+      failRun(run, "blocked");
+      return;
+    }
+    if (run.resume) {
+      try {
+        await run.resume;
+      } catch {
+        failRun(run, "blocked");
+        return;
+      }
+    }
+    if (activeRun !== run || run.finished) return;
+    const context = run.context;
+    if (context.state !== "running") {
+      failRun(run, "blocked");
+      return;
+    }
+    let source = null;
+    try {
+      const buffer = context.createBuffer(1, samples.length, rate);
+      if (typeof buffer.copyToChannel === "function") buffer.copyToChannel(samples, 0);
+      else if (typeof buffer.getChannelData === "function") buffer.getChannelData(0).set(samples);
+      else throw new Error("no buffer write");
+      const duration3 = Number(buffer.duration);
+      if (!Number.isFinite(duration3) || duration3 < 0) throw new Error("bad duration");
+      source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(run.gain);
+      const currentTime = Number(context.currentTime);
+      if (!Number.isFinite(currentTime)) throw new Error("bad clock");
+      const startAt = Math.max(currentTime + 0.02, run.cursor);
+      run.lastEnded = false;
+      run.lastSource = source;
+      run.sources.add(source);
+      source.onended = () => onSourceEnded(run, source);
+      source.start(startAt);
+      run.cursor = startAt + duration3;
+    } catch {
+      if (source) {
+        try {
+          source.onended = null;
+        } catch {
+        }
+        try {
+          run.sources.delete(source);
+        } catch {
+        }
+      }
+      failRun(run, "decode");
+      return;
+    }
+    run.scheduledAny = true;
+    if (!run.started) {
+      run.started = true;
+      clearTimer(run.firstTimer);
+      run.firstTimer = null;
+      emit({ phase: "playing" });
+    }
+    armGapTimer(run);
+  }
+  async function consumeRun(run, response) {
+    let stream;
+    try {
+      const value = await response;
+      stream = value && typeof value === "object" && "ok" in value ? value.ok === true ? value.value : (() => {
+        const failure = value.error ?? {};
+        const error51 = new Error(String(failure.code ?? "remote failure"));
         error51.code = failure.code;
         error51.details = failure.details ?? failure.data ?? {};
         throw error51;
+      })() : value;
+    } catch (error51) {
+      if (activeRun === run) failFromError(run, error51);
+      return;
+    }
+    if (activeRun !== run) return;
+    if (stream === null || stream === void 0 || typeof stream[Symbol.asyncIterator] !== "function") {
+      failRun(run, "protocol");
+      return;
+    }
+    run.iterator = stream[Symbol.asyncIterator]();
+    for (; ; ) {
+      let step;
+      try {
+        step = await run.iterator.next();
+      } catch (error51) {
+        if (activeRun === run) failFromError(run, error51);
+        return;
       }
-      stream = response.value;
+      if (activeRun !== run) return;
+      if (step.done) break;
+      await handleChunk(run, step.value);
+      if (activeRun !== run) return;
     }
-    for await (const chunk of stream) {
-      if (typeof chunk?.audio === "string" && chunk.audio !== "") return true;
-      if (timedOut) break;
+    if (activeRun !== run || run.finished) return;
+    run.streamDone = true;
+    clearTimer(run.gapTimer);
+    run.gapTimer = null;
+    if (!run.scheduledAny) {
+      failRun(run, "no-audio");
+      return;
     }
-    return false;
-  };
-  let timeoutTimer = null;
-  try {
-    const timeout = new Promise((_resolve, reject) => {
-      timeoutTimer = setTimeout(() => {
-        timedOut = true;
-        try {
-          controller.abort();
-        } catch {
-        }
-        reject(Object.assign(new Error("timeout"), { code: "timeout" }));
-      }, timeoutMs);
-    });
-    const gotAudio = await Promise.race([consume2(), timeout]);
-    if (!gotAudio) return { ok: false, reason: "语音服务没有返回音频", code: "no-audio" };
-    return { ok: true };
-  } catch (error51) {
-    if (timedOut || error51?.code === "timeout") return { ok: false, reason: "请求超时", code: "timeout" };
-    const { code, details } = failureParts(error51);
-    const reason = failureReason(code, details) ?? (error51?.message || "合成失败");
-    return { ok: false, reason, code };
-  } finally {
-    clearTimeout(timeoutTimer);
-    clearTimeout(timer);
+    if (!run.context || run.context.state !== "running") {
+      failRun(run, "interrupted");
+      return;
+    }
+    if (run.lastEnded) settleCompleted(run);
+    else armEndTimer(run);
+  }
+  async function start2() {
+    if (disposed || state.callActive || activeRun !== null) return false;
+    if (state.phase === "idle" && state.load !== "ready") return false;
     try {
-      controller.abort();
+      if (canStart() === false) return false;
     } catch {
+      return false;
+    }
+    const run = {
+      id: ++runSeq,
+      ac: new AbortController(),
+      context: null,
+      gain: null,
+      resume: null,
+      resumeFailed: false,
+      contextError: false,
+      firstTimer: null,
+      gapTimer: null,
+      endTimer: null,
+      cursor: 0,
+      sources: /* @__PURE__ */ new Set(),
+      lastSource: null,
+      lastEnded: false,
+      scheduledAny: false,
+      started: false,
+      receivedAnyAudio: false,
+      streamDone: false,
+      requested: false,
+      finished: false,
+      stopping: false,
+      provider: "",
+      iterator: null,
+      onStateChange: null
+    };
+    activeRun = run;
+    emit({ phase: "preparing", runProvider: "", reason: "" });
+    const clickedAt = clock.now();
+    const deadline = clickedAt + timeoutMs;
+    try {
+      const context = createAudioContext();
+      if (!context || typeof context.createBuffer !== "function" || typeof context.createBufferSource !== "function") throw new Error("no AudioContext");
+      run.context = context;
+      run.gain = context.createGain();
+      if (run.gain?.gain) run.gain.gain.value = 1;
+      run.gain.connect(context.destination);
+      run.onStateChange = () => {
+        if (activeRun !== run || run.finished) return;
+        if (run.started && context.state !== "running") failRun(run, "interrupted");
+      };
+      context.addEventListener?.("statechange", run.onStateChange);
+      if (typeof context.resume === "function") {
+        try {
+          run.resume = Promise.resolve(context.resume());
+          run.resume.catch(() => {
+            run.resumeFailed = true;
+            if (activeRun === run && run.requested) failRun(run, "blocked");
+          });
+        } catch {
+          run.resumeFailed = true;
+        }
+      }
+    } catch {
+      run.contextError = true;
+    }
+    const seq = ++refreshSeq;
+    const outcome = await readReadiness({ signal: run.ac.signal, deadline });
+    if (activeRun !== run) return false;
+    if (outcome.status !== "ready") {
+      if (seq === refreshSeq) applyReadOutcome(outcome);
+      run.finished = true;
+      cleanupRun(run, { stopSources: true });
+      activeRun = null;
+      emit({ phase: "idle", runProvider: "", reason: "" });
+      return false;
+    }
+    if (seq === refreshSeq) applyReadOutcome(outcome);
+    if (clock.now() >= deadline) {
+      if (seq === refreshSeq) applyReadOutcome({ status: "unknown" });
+      run.finished = true;
+      cleanupRun(run, { stopSources: true });
+      activeRun = null;
+      emit({ phase: "idle", runProvider: "", reason: "" });
+      return false;
+    }
+    const speech = outcome.speech ?? getSpeech();
+    run.requested = true;
+    let response;
+    try {
+      if (!speech || typeof speech.synthesize !== "function") {
+        failRun(run, "not-ready");
+        return true;
+      }
+      response = speech.synthesize({ text: VOICE_TEST_TEXT }, run.ac.signal);
+    } catch (error51) {
+      failFromError(run, error51);
+      return true;
+    }
+    if (run.contextError || run.resumeFailed) {
+      failRun(run, "blocked");
+      return true;
+    }
+    run.firstTimer = clock.setTimeout(() => {
+      run.firstTimer = null;
+      if (activeRun !== run || run.finished) return;
+      if (run.receivedAnyAudio) failRun(run, "blocked");
+      else failRun(run, "first-timeout");
+    }, Math.max(0, deadline - clock.now()));
+    void consumeRun(run, response);
+    return true;
+  }
+  function cancelRun() {
+    if (!activeRun) return false;
+    const run = activeRun;
+    run.finished = true;
+    cleanupRun(run, { stopSources: true });
+    activeRun = null;
+    if (state.phase === "preparing" || state.phase === "playing") {
+      emit({ phase: "idle", runProvider: "", reason: "" });
+    }
+    return true;
+  }
+  function clearResult() {
+    if (activeRun) cancelRun();
+    if (state.phase === "idle" && state.runProvider === "" && state.reason === "") return;
+    emit({ phase: "idle", runProvider: "", reason: "" });
+  }
+  function applyCallActive(active) {
+    const next = Boolean(active);
+    if (next === state.callActive) return;
+    if (next) {
+      if (activeRun) cancelRun();
+      emit({ callActive: true, phase: "idle", runProvider: "", reason: "" });
+    } else {
+      emit({ callActive: false });
+      void refresh();
     }
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    try {
+      callUnsubscribe?.();
+    } catch {
+    }
+    callUnsubscribe = null;
+    if (activeRun) {
+      const run = activeRun;
+      run.finished = true;
+      cleanupRun(run, { stopSources: true });
+      activeRun = null;
+    }
+    listeners.clear();
+  }
+  try {
+    state = { ...state, callActive: callObserver?.isActive?.() === true };
+  } catch {
+  }
+  try {
+    callUnsubscribe = callObserver?.subscribe?.(applyCallActive) ?? null;
+  } catch {
+  }
+  return {
+    getSnapshot: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    refresh,
+    start: start2,
+    cancelRun,
+    clearResult,
+    setCallActive: applyCallActive,
+    dispose
+  };
 }
 
 // src/ui/settings/cards/speech.js
+function previewView(snapshot, { dirty = false, saving = false, busy = false } = {}) {
+  const saved = providerName(snapshot.provider);
+  const actual = providerName(snapshot.runProvider);
+  let kind = "idle";
+  let icon2 = "dot";
+  let button = t("试听声音", "Play a test voice");
+  let main = "";
+  let sub = "";
+  let disabled = false;
+  if (snapshot.callActive) {
+    kind = "call";
+    icon2 = "phone";
+    disabled = true;
+    main = t("通话中不可试听，挂断后再试", "Preview is unavailable during a call. Hang up and try again.");
+    if (saved !== "") sub = t("当前生效服务商：", "Current provider: ") + saved;
+  } else if (snapshot.phase === "preparing") {
+    kind = "preparing";
+    icon2 = "spin";
+    button = t("正在准备…", "Preparing…");
+    disabled = true;
+    main = t("正在准备声音…", "Preparing the voice…");
+    if (actual !== "") main += ` · ${t("服务商：", "Provider: ")}${actual}`;
+  } else if (snapshot.phase === "playing") {
+    kind = "playing";
+    icon2 = "bars";
+    button = t("正在播放…", "Playing…");
+    disabled = true;
+    main = t("正在播放…", "Playing…");
+    if (actual !== "") main += ` · ${t("服务商：", "Provider: ")}${actual}`;
+  } else if (snapshot.phase === "done") {
+    kind = "done";
+    icon2 = "check";
+    main = t("已播放完成", "Playback complete");
+    if (actual !== "") main += ` · ${t("服务商：", "Provider: ")}${actual}`;
+    sub = t("没听到？检查系统音量和输出设备", "Didn't hear it? Check your system volume and output device.");
+  } else if (snapshot.phase === "failed") {
+    kind = "fail";
+    icon2 = "alert";
+    button = t("重试", "Retry");
+    main = t("播放失败", "Playback failed");
+    if (actual !== "") main += ` · ${t("服务商：", "Provider: ")}${actual}`;
+    sub = failureReasonText(snapshot.reason);
+  } else if (snapshot.load === "unconfigured") {
+    kind = "unconfigured";
+    icon2 = "info";
+    disabled = true;
+    main = t(
+      "未配置可用于合成的凭据，先在下方配置后再试听",
+      "No usable speech synthesis credentials. Configure them below and try again."
+    );
+    if (saved !== "") sub = `${t("当前生效服务商：", "Current provider: ")}${saved} · ${t("不会发起请求", "no request will be made")}`;
+  } else if (snapshot.load === "unknown") {
+    kind = "unconfigured";
+    icon2 = "info";
+    disabled = true;
+    main = t(
+      "无法确认可用的语音合成配置，请检查语音服务后再试听",
+      "Could not confirm a usable speech synthesis configuration. Check the speech service and try again."
+    );
+  } else if (snapshot.load === "loading") {
+    kind = "idle";
+    icon2 = "dot";
+    disabled = true;
+    main = t("尚未试听", "Not tried yet");
+  } else {
+    kind = "idle";
+    icon2 = "dot";
+    main = saved === "" ? t("尚未试听", "Not tried yet") : `${t("尚未试听", "Not tried yet")} · ${t("当前生效服务商：", "Current provider: ")}${saved}`;
+  }
+  let notice = "";
+  if (dirty && (kind === "idle" || kind === "done" || kind === "fail")) {
+    notice = saved === "" ? t(
+      "有未保存的修改：本次试听仍按已保存的配置进行，保存后才会使用新配置。",
+      "Unsaved changes: this preview still uses the saved configuration; save to use the new settings."
+    ) : t(
+      `有未保存的修改：本次试听仍按已保存的配置（${saved}）进行，保存后才会使用新配置。`,
+      `Unsaved changes: this preview still uses the saved configuration (${saved}); save to use the new settings.`
+    );
+  }
+  if (saving || busy) disabled = true;
+  return { kind, icon: icon2, button, disabled, main, sub, notice };
+}
 function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speechOf }) {
+  const svgProps = {
+    className: "icon",
+    viewBox: "0 0 24 24",
+    "aria-hidden": "true",
+    focusable: "false",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round",
+    strokeLinejoin: "round"
+  };
+  const checkGlyph = () => h(
+    "svg",
+    svgProps,
+    h("path", { d: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" }),
+    h("path", { d: "M9 12l2 2l4 -4" })
+  );
+  const alertGlyph = () => h(
+    "svg",
+    svgProps,
+    h("path", { d: "M12 9v4" }),
+    h("path", { d: "M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0" }),
+    h("path", { d: "M12 16h.01" })
+  );
+  const infoGlyph = () => h(
+    "svg",
+    svgProps,
+    h("path", { d: "M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" }),
+    h("path", { d: "M12 9h.01" }),
+    h("path", { d: "M11 12h1v4h1" })
+  );
+  const phoneGlyph = () => h(
+    "svg",
+    svgProps,
+    h("path", { d: "M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2" })
+  );
+  const statusGlyph = (icon2) => {
+    if (icon2 === "spin") return h("span", { className: "vt-spin" });
+    if (icon2 === "bars") return h("span", { className: "vt-bars" }, h("i"), h("i"), h("i"));
+    if (icon2 === "check") return checkGlyph();
+    if (icon2 === "alert") return alertGlyph();
+    if (icon2 === "info") return infoGlyph();
+    if (icon2 === "phone") return phoneGlyph();
+    return h("span", { className: "vt-dot" });
+  };
   return function VoiceServiceSettings(props = {}) {
-    const [catalog, setCatalog] = React.useState(null);
-    const [credentials, setCredentials] = React.useState(null);
-    const [deepseek, setDeepseek] = React.useState(null);
+    const previewRef = React.useRef(null);
+    const busyRef = React.useRef(false);
+    const synthesisDirtyRef = React.useRef(false);
+    if (previewRef.current === null) {
+      previewRef.current = createVoicePreview({
+        getSpeech: () => speechOf() ?? remoteService2(ctx, "voiceSpeech"),
+        getCredentials: () => ctx.remote?.credentials,
+        callObserver: props.callObserver,
+        canStart: () => busyRef.current === false && props.isSaving?.() !== true,
+        createAudioContext: props.createAudioContext,
+        timeoutMs: props.timeoutMs
+      });
+    }
+    const preview = previewRef.current;
+    const [snapshot, setSnapshot] = React.useState(() => preview.getSnapshot());
     const [formState, setFormState] = React.useState(null);
     const [providers, setProviders] = React.useState({ asrProvider: "", ttsProvider: "" });
     const [draft, setDraft] = React.useState({ apiKey: "", appId: "", accessToken: "" });
     const [failure, setFailure] = React.useState("");
     const [note, setNote] = React.useState("");
     const [busy, setBusy] = React.useState(false);
-    const [check2, setCheck] = React.useState(null);
-    const [checking, setChecking] = React.useState(false);
     const [dirtyCount, setDirtyCount] = React.useState(0);
     const formRef = React.useRef(null);
-    const load = React.useCallback(async () => {
-      setFailure("");
-      const speech = speechOf() ?? remoteService2(ctx, "voiceSpeech");
-      if (!speech) {
-        setFailure(t(
-          "语音服务还没挂载：重启一次应用，或检查插件是否启用。",
-          "The speech service is not mounted: restart the app or check the plugin."
-        ));
-        return;
-      }
-      try {
-        const next = unwrap(await speech.catalog(new AbortController().signal));
-        setCatalog(next);
-        const defaults = {
-          asrProvider: next.asrProvider ?? "deepseek",
-          ttsProvider: next.ttsProvider ?? "deepseek"
-        };
-        const forms = ctx.get?.("configForms");
-        let saved2 = null;
-        let snapshot = null;
-        if (forms && next.settingsNamespace) {
-          const form = forms.get(next.settingsNamespace);
-          formRef.current = form;
-          snapshot = form.getSnapshot();
-          setFormState(snapshot);
-          if (snapshot.status === "ready" && snapshot.value) {
-            saved2 = {
-              asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
-              ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
-              speaker: snapshot.value.speaker ?? next.voice?.speaker ?? ""
-            };
-          }
+    const adoptSavedForm = (currentSnapshot = preview.getSnapshot(), resetProviders = true) => {
+      const catalog2 = currentSnapshot.catalog;
+      const defaults = {
+        asrProvider: catalog2?.asrProvider ?? "deepseek",
+        ttsProvider: catalog2?.ttsProvider ?? "deepseek"
+      };
+      const forms = ctx.get?.("configForms");
+      let saved = null;
+      let snapshotValue = null;
+      if (forms && catalog2?.settingsNamespace) {
+        const form = forms.get(catalog2.settingsNamespace);
+        formRef.current = form;
+        snapshotValue = form.getSnapshot();
+        setFormState(snapshotValue);
+        if (snapshotValue.status === "ready" && snapshotValue.value) {
+          saved = {
+            asrProvider: snapshotValue.value.asrProvider ?? defaults.asrProvider,
+            ttsProvider: snapshotValue.value.ttsProvider ?? defaults.ttsProvider,
+            speaker: snapshotValue.value.speaker ?? catalog2.voice?.speaker ?? ""
+          };
         }
-        setProviders(saved2 ?? defaults);
-        const remote = ctx.remote;
-        if (next.credentialRefs && remote?.credentials) {
-          try {
-            const refs = [...Object.values(next.credentialRefs), CREDENTIAL_REFS.deepseekApiKey];
-            const response = await remote.credentials.describe(refs);
-            if (response?.ok) {
-              const infos = response.value;
-              const known = infos[CREDENTIAL_REFS.deepseekApiKey];
-              setDeepseek(known && typeof known.configured === "boolean" ? known.configured : null);
-              const doubaoReady = infos[next.credentialRefs.apiKey]?.configured === true || infos[next.credentialRefs.appId]?.configured === true || infos[next.credentialRefs.accessToken]?.configured === true;
-              const deepseekReady = known?.configured === true;
-              props.onCredentialState?.(doubaoReady || deepseekReady ? "configured" : "missing");
-              setCredentials({
-                apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
-                appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
-                accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] }
-              });
-            } else {
-              setCredentials(null);
-            }
-          } catch {
-            setCredentials(null);
-          }
-        }
-      } catch (error51) {
-        setCatalog(null);
-        setFailure(String(error51?.message ?? error51));
+      } else {
+        setFormState(null);
       }
+      if (resetProviders) setProviders(saved ?? defaults);
+    };
+    React.useEffect(() => {
+      let alive = true;
+      const unsubscribe = preview.subscribe(() => {
+        if (alive) setSnapshot(preview.getSnapshot());
+      });
+      void preview.refresh().then((current) => {
+        if (alive && current?.catalog) adoptSavedForm(current, true);
+      });
+      return () => {
+        alive = false;
+        unsubscribe();
+        preview.dispose();
+      };
     }, []);
     React.useEffect(() => {
-      void load();
-    }, [load]);
-    const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken);
+      props.onLoadState?.({ status: snapshot.load });
+      if (snapshot.load === "ready") props.onCredentialState?.("configured");
+      else if (snapshot.load === "unconfigured") props.onCredentialState?.("missing");
+      else if (snapshot.load === "unknown") props.onCredentialState?.("unknown");
+    }, [snapshot.load]);
+    const catalog = snapshot.catalog;
+    const credentials = snapshot.credentials;
+    const deepseek = credentials === null ? null : credentials.deepseekApiKey?.configured === true;
+    const apiKeyConfigured = credentials?.apiKey?.configured === true;
+    const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? "";
+    const synthesisDirty = savedTtsProvider !== "" && providers.ttsProvider !== savedTtsProvider || Boolean(draft.apiKey || draft.appId || draft.accessToken);
+    synthesisDirtyRef.current = synthesisDirty;
     const save = async () => {
-      if (busy) return { ok: true, total: 0, failures: [] };
+      if (busyRef.current) return { ok: true, total: 0, failures: [] };
+      const invalidatingPreview = synthesisDirtyRef.current;
+      busyRef.current = true;
+      setBusy(true);
       setNote("");
       setFailure("");
-      setBusy(true);
+      if (invalidatingPreview) preview.cancelRun();
       const failures = [];
       const savedDraft = { apiKey: "", appId: "", accessToken: "" };
       let total = 0;
@@ -18899,33 +19688,26 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         if (failures.length === 0) {
           setNote(t("已应用", "Applied"));
           setTimeout(() => setNote(""), 1600);
-          await load();
         }
+        if (invalidatingPreview) preview.clearResult();
+        await preview.refresh();
+        if (failures.length === 0) adoptSavedForm(preview.getSnapshot(), true);
         const result = { ok: failures.length === 0, total, failures };
         props.onSaved?.(result);
         return result;
       } catch (error51) {
         setFailure(String(error51?.message ?? error51));
+        if (invalidatingPreview) preview.clearResult();
+        try {
+          await preview.refresh();
+        } catch {
+        }
         const result = { ok: false, total: Math.max(1, total), failures: [t("语音服务", "Speech service")] };
         props.onSaved?.(result);
         return result;
       } finally {
+        busyRef.current = false;
         setBusy(false);
-      }
-    };
-    const runCheck = async () => {
-      if (checking || busy) return;
-      const speech = speechOf() ?? remoteService2(ctx, "voiceSpeech");
-      const label = providers.ttsProvider === "doubao" ? t("豆包", "Doubao") : "DeepSeek";
-      setChecking(true);
-      setCheck(null);
-      try {
-        const result = await runSynthesisCheck({ speech });
-        const next = result.ok ? { state: "ok", provider: label } : { state: "fail", provider: label, reason: result.reason || t("未知原因", "unknown reason") };
-        setCheck(next);
-        props.onCheck?.(next);
-      } finally {
-        setChecking(false);
       }
     };
     const provider = (key, label) => h(
@@ -18940,7 +19722,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         type: "button",
         "aria-pressed": String(providers[key] === "deepseek"),
         onClick: () => setProviders({ ...providers, [key]: "deepseek" })
-      }, t("DeepSeek", "DeepSeek"))
+      }, "DeepSeek")
     );
     const credential = (key, label, nowConfigured) => h("input", {
       key,
@@ -18961,95 +19743,73 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     React.useEffect(() => {
       if (props.api) props.api.save = save;
     });
-    const apiKeyConfigured = credentials?.apiKey?.configured === true;
-    const providerLabel = providers.ttsProvider === "doubao" ? t("豆包", "Doubao") : "DeepSeek";
-    const resultState = check2?.state ?? "idle";
-    const resultStatus = checking ? t("测试中…", "Testing…") : check2 === null ? t("未验证", "Not verified") : check2.state === "ok" ? t("可用", "Works") : t("失败", "Failed");
+    const view = previewView(snapshot, { dirty: synthesisDirty, saving: Boolean(props.saving), busy });
     return h(
       "div",
       { style: { display: "grid", gap: 12 } },
-      // Card 1: service status + self-check.
+      // Card 1: voice preview (the old self-check card, reworked in place).
       h(
-        "section",
-        { className: "sp-card" },
+        "div",
+        { className: "vt-shell" },
         h(
-          "div",
-          { className: "sp-card-head" },
-          h("h3", null, t("服务状态", "Service status")),
-          h(
-            "span",
-            { className: "sp-card-note" },
-            t("豆包 · 控制台 API Key", "Doubao · console API key"),
-            " · ",
-            h(
-              "span",
-              { className: "sp-tag", "data-ok": String(apiKeyConfigured) },
-              apiKeyConfigured ? t("已配置", "Configured") : t("未配置", "Not configured")
-            )
-          )
-        ),
-        h(
-          "div",
-          { className: "sp-check" },
+          "section",
+          { className: "sp-card vt-card" },
           h(
             "div",
-            { className: "sp-check-head" },
-            h(
-              "div",
-              { className: "sp-check-copy" },
-              h("b", null, t("自检", "Self-check")),
-              h("p", null, t(
-                "会说一句 1 秒的测试语音。会消耗一次合成额度。",
-                "Speaks a one-second test sentence. Uses one synthesis request."
-              ))
-            ),
-            h("button", {
-              type: "button",
-              className: "sp-btn primary sm",
-              disabled: checking || busy,
-              onClick: () => void runCheck()
-            }, checking ? t("测试中…", "Testing…") : t("试一句", "Try it"))
+            { className: "sp-card-head" },
+            h("h3", null, t("语音测试", "Voice test")),
+            h("span", { className: "sp-card-note" }, t("固定短句 · 不读会话", "Fixed sentence · no conversation"))
           ),
           h(
-            "ul",
-            { className: "sp-results" },
+            "div",
+            { className: "sp-check vt-body" },
             h(
-              "li",
-              { className: "sp-result", "data-state": resultState },
-              h("span", { className: "sp-ic" }, check2?.state === "ok" ? "✓" : check2?.state === "fail" ? "✕" : "–"),
+              "div",
+              { className: "sp-check-head vt-head" },
               h(
                 "div",
-                { className: "sp-result-main" },
+                { className: "sp-check-copy" },
                 h(
-                  "div",
-                  { className: "sp-result-line" },
-                  h("b", null, t("合成", "Synthesis")),
-                  h("span", null, resultStatus),
-                  h("em", null, providerLabel),
-                  check2?.state === "fail" && check2.reason ? h("i", null, check2.reason) : null
+                  "p",
+                  null,
+                  t("播放一句测试语音，不用开麦。", "Play a test sentence without opening the microphone."),
+                  h("br"),
+                  t(
+                    "每次试听会发起一次语音合成请求，费用按服务商规则计算。",
+                    "Each preview makes one speech synthesis request; provider billing rules apply."
+                  )
                 )
-              )
+              ),
+              h("button", {
+                type: "button",
+                className: "sp-btn primary vt-btn",
+                disabled: view.disabled,
+                onClick: () => {
+                  void preview.start();
+                }
+              }, view.button)
             ),
+            view.notice ? h("div", { className: "vt-notice", role: "note" }, infoGlyph(), h("p", null, view.notice)) : null,
             h(
-              "li",
-              { className: "sp-result", "data-state": "idle" },
-              h("span", { className: "sp-ic" }, "–"),
+              "div",
+              {
+                className: "vt-status",
+                "data-kind": view.kind,
+                role: "status",
+                "aria-live": "polite"
+              },
+              h("span", { className: "vt-ic", "aria-hidden": "true" }, statusGlyph(view.icon)),
               h(
                 "div",
-                { className: "sp-result-main" },
-                h(
-                  "div",
-                  { className: "sp-result-line" },
-                  h("b", null, t("识别", "Recognition")),
-                  h("span", null, t("0.11.0 提供", "Coming in 0.11.0")),
-                  h("em", null, t("需要 Key 与一段录音", "Needs a key and a recording"))
-                )
+                { className: "vt-main" },
+                h("span", { className: "vt-text" }, view.main),
+                view.sub ? h("p", { className: "vt-sub" }, view.sub) : null
               )
             )
           )
         )
       ),
-      // Card 2: providers and credentials.
+      // Card 2: providers and credentials (unchanged).
       h(
         "section",
         { className: "sp-card" },
@@ -20695,10 +21455,11 @@ window.__ModuleLoader__.load({
     }
     const makeSidebarEntry = createSidebarEntry({ h, React });
     const makeComposerEntry = createComposerEntry({ h, React });
-    const makeSettingsPage = (ctx) => createSettingsPage({
+    const makeSettingsPage = (ctx, callObserver) => createSettingsPage({
       h,
       React,
       speechOf: () => speechHolder.service,
+      callObserver,
       cards: {
         speech: createSpeechCard({ h, React, ctx, remoteService, speechOf: () => speechHolder.service }),
         params: createParamsCard({ h }),
@@ -21242,6 +22003,20 @@ window.__ModuleLoader__.load({
         trace("apply:start");
         const channels = /* @__PURE__ */ new Map();
         const globalChannel = new VoiceChannel(ctx);
+        const callSubscribers = /* @__PURE__ */ new Set();
+        let callActiveSeen = false;
+        const publishCallChange = () => {
+          const active = liveChannel() !== null;
+          if (active === callActiveSeen) return;
+          callActiveSeen = active;
+          for (const listener of [...callSubscribers]) {
+            try {
+              listener(active);
+            } catch {
+            }
+          }
+        };
+        const watchCallChannel = (channel) => channel.subscribe(publishCallChange);
         if (globalThis.localStorage?.getItem(STORAGE.debug) === "1") {
           globalThis.__vgChannel = globalChannel;
         }
@@ -21251,6 +22026,7 @@ window.__ModuleLoader__.load({
           if (own === void 0) {
             own = new VoiceChannel(ctx);
             channels.set(sessionId, own);
+            watchCallChannel(own);
           }
           return own;
         };
@@ -21260,6 +22036,18 @@ window.__ModuleLoader__.load({
             if (own.getSnapshot().phase !== "idle") return own;
           }
           return null;
+        };
+        watchCallChannel(globalChannel);
+        callActiveSeen = liveChannel() !== null;
+        const callObserver = {
+          isActive: () => liveChannel() !== null,
+          subscribe(listener) {
+            callSubscribers.add(listener);
+            if (callSubscribers.size === 1) callActiveSeen = liveChannel() !== null;
+            return () => {
+              callSubscribers.delete(listener);
+            };
+          }
         };
         const dial = async (target, options = {}) => {
           const running = liveChannel();
@@ -21387,7 +22175,7 @@ window.__ModuleLoader__.load({
             trace(`${label}:pending ${String(error51?.message ?? error51).slice(0, 60)}`);
           }
         }
-        const SettingsPage = makeSettingsPage(ctx);
+        const SettingsPage = makeSettingsPage(ctx, callObserver);
         ctx.slots.inject(SLOTS.settings, () => ctx.slots.register({
           name: SLOTS.settings,
           id: "voice-global",

@@ -1,0 +1,237 @@
+diff --git a/vendor/dsh-voice-speech-doubao/lib/index.js b/vendor/dsh-voice-speech-doubao/lib/index.js
+index 939279f..996504b 100644
+--- a/vendor/dsh-voice-speech-doubao/lib/index.js
++++ b/vendor/dsh-voice-speech-doubao/lib/index.js
+@@ -631,7 +631,8 @@ let VoiceSpeechDoubao = (() => {
+ 				credentialRefs: {
+ 					apiKey: this.config.apiKeyEnv,
+ 					appId: this.config.appIdEnv,
+-					accessToken: this.config.accessTokenEnv
++					accessToken: this.config.accessTokenEnv,
++					deepseekApiKey: this.config.deepseekApiKeyEnv
+ 				},
+ 				asrProvider: this.config.asrProvider.get(),
+ 				ttsProvider: this.config.ttsProvider.get(),
+@@ -688,6 +689,11 @@ let VoiceSpeechDoubao = (() => {
+ 		* @returns base64 audio chunks; a failure after output leaves partial audio.
+ 		*/
+ 		async *synthesize(request, signal) {
++			const provider = this.config.ttsProvider.get();
++			if (provider !== "deepseek" && provider !== "doubao") throw new RemoteError("voice-speech/provider-failed", "Speech service provider is not supported.", {
++				operation: "tts",
++				reason: "protocol"
++			});
+ 			const operation = this.begin(signal);
+ 			const chunks = [];
+ 			let notify = () => {};
+@@ -705,11 +711,12 @@ let VoiceSpeechDoubao = (() => {
+ 					const emit = (audio) => {
+ 						chunks.push({
+ 							audio: audio.toString("base64"),
+-							sampleRate: 24e3
++							sampleRate: 24e3,
++							provider
+ 						});
+ 						notify();
+ 					};
+-					if (this.config.ttsProvider.get() === "deepseek") {
++					if (provider === "deepseek") {
+ 						const speaker = request.deepseekSpeaker ?? this.config.deepseekSpeaker.get();
+ 						if (speaker !== "stella" && speaker !== "tide") throw new RemoteError("voice-speech/invalid-request", "Choose a supported voice.", { reason: "voice" });
+ 						await deepseekSynthesize(text, speaker, this.config.deepseekTtsUrl, await this.deepseekAuth("tts"), this.config.maxSynthesisBytes, operation.signal, emit);
+@@ -728,12 +735,13 @@ let VoiceSpeechDoubao = (() => {
+ 					}, operation.signal, (audio) => {
+ 						chunks.push({
+ 							audio: audio.toString("base64"),
+-							sampleRate: this.config.sampleRate
++							sampleRate: this.config.sampleRate,
++							provider
+ 						});
+ 						notify();
+ 					});
+ 				} catch (error) {
+-					state.failure = this.failure(error, "tts", operation.signal, signal);
++					state.failure = this.failure(error, "tts", operation.signal, signal, provider);
+ 				} finally {
+ 					state.done = true;
+ 					notify();
+@@ -742,7 +750,7 @@ let VoiceSpeechDoubao = (() => {
+ 			})();
+ 			try {
+ 				while (true) {
+-					if (operation.signal.aborted) throw this.failure(operation.signal.reason, "tts", operation.signal, signal);
++					if (operation.signal.aborted) throw this.failure(operation.signal.reason, "tts", operation.signal, signal, provider);
+ 					const chunk = chunks.shift();
+ 					if (chunk) {
+ 						yield chunk;
+@@ -809,19 +817,27 @@ let VoiceSpeechDoubao = (() => {
+ 				"X-Api-Access-Key": token.value
+ 			};
+ 		}
+-		failure(error, operation, signal, caller) {
++		failure(error, operation, signal, caller, provider) {
+ 			if (caller.aborted) return caller.reason instanceof Error ? caller.reason : /* @__PURE__ */ new Error("Speech request cancelled");
+ 			if (this.lifetime.signal.aborted) return /* @__PURE__ */ new Error("Doubao voice service unloaded");
+-			if (signal.aborted) return new RemoteError("voice-speech/provider-failed", "Speech service timed out. Try a shorter utterance or sentence.", {
++			let failed;
++			if (signal.aborted) failed = new RemoteError("voice-speech/provider-failed", "Speech service timed out. Try a shorter utterance or sentence.", {
+ 				operation,
+ 				reason: "timeout"
+ 			});
+-			if (error instanceof RemoteError) return error;
+-			const reason = error instanceof SpeechProviderFailure ? error.reason : "network";
+-			return new RemoteError("voice-speech/provider-failed", "Speech service failed. Check the configured credentials, resource access, and network before retrying.", {
+-				operation,
+-				reason
++			else if (error instanceof RemoteError) failed = error;
++			else {
++				const reason = error instanceof SpeechProviderFailure ? error.reason : "network";
++				failed = new RemoteError("voice-speech/provider-failed", "Speech service failed. Check the configured credentials, resource access, and network before retrying.", {
++					operation,
++					reason
++				});
++			}
++			if (provider !== void 0 && failed instanceof RemoteError) return new RemoteError(failed.code, failed.message, {
++				...failed.details,
++				provider
+ 			});
++			return failed;
+ 		}
+ 		validateUrl(value, secure, local) {
+ 			const url = new URL(value);
+diff --git a/vendor/dsh-voice-speech-doubao/lib/typert.host.js b/vendor/dsh-voice-speech-doubao/lib/typert.host.js
+index dcb006c..0d451c5 100644
+--- a/vendor/dsh-voice-speech-doubao/lib/typert.host.js
++++ b/vendor/dsh-voice-speech-doubao/lib/typert.host.js
+@@ -9,6 +9,7 @@ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema = (
+   'apiKey': z.string(),
+   'appId': z.string(),
+   'accessToken': z.string(),
++  'deepseekApiKey': z.string().optional().describe('DeepSeek API key reference name; absent on old Hosts.'),
+ }).optional().describe('Reference names only; secret values never leave the Host.'),
+   'asrProvider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional(),
+   'ttsProvider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional(),
+@@ -47,6 +48,7 @@ let _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$va
+ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema = () => (_deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$value ??= z.object({
+   'sampleRate': z.number().optional().describe('Actual rate for this request, including after provider changes.'),
+   'audio': z.string().describe('Canonical base64 audio, using the catalog\'s sample rate.'),
++  'provider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional().describe('Saved provider that performed this synthesis; absent on old Hosts.'),
+ }))
+ let _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value
+ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema = () => (_deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value ??= z.object({
+@@ -87,7 +89,7 @@ const $remote = createTypertRemoteInfo({
+         typeSymbol: '@deepseek-ai/dsh-voice-speech-doubao/types#VoiceSpeechCatalog',
+         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema,
+         description: 'safe browser settings; credential values are never included.',
+-        jsonSchema: {"type":"object","properties":{"credentialRefs":{"type":"object","properties":{"apiKey":{"type":"string"},"appId":{"type":"string"},"accessToken":{"type":"string"}},"required":["apiKey","appId","accessToken"],"additionalProperties":true,"description":"Reference names only; secret values never leave the Host."},"asrProvider":{"type":"string","enum":["deepseek","doubao"]},"ttsProvider":{"type":"string","enum":["deepseek","doubao"]},"deepseekSpeaker":{"type":"string","enum":["stella","tide"]},"voice":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"speechRate":{"type":"number","description":"Integer provider rate from -50 through 100; zero keeps the original rate."},"pitch":{"type":"number","description":"Integer provider pitch adjustment from -12 through 12."},"style":{"type":"string","enum":["natural","gentle","lively"],"description":"Instruction preset; natural sends no style instruction."}},"required":["speaker","speechRate","pitch","style"],"additionalProperties":true,"description":"Current saved selection; a request preview never changes it."},"voices":{"type":"array","items":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"name":{"type":"string","description":"Official speaker name; a custom speaker uses its configured identifier."},"styles":{"type":"array","items":{"type":"string","enum":["natural","gentle","lively"]},"description":"Styles verified for this speaker; unknown custom speakers allow natural only."}},"required":["speaker","name","styles"],"additionalProperties":true},"description":"Compatible speaker presets, including the configured custom speaker when needed."},"settingsNamespace":{"type":"string","description":"Loader entry id used by ConfigForm; absent outside a profile composition."},"sampleRate":{"type":"number","description":"Mono PCM16 synthesis sample rate in Hz."},"silenceMs":{"type":"number","description":"Silence duration ending one recorded utterance."},"maxUtteranceMs":{"type":"number","description":"Maximum duration of one utterance."},"threshold":{"type":"number","description":"Minimum microphone RMS treated as speech."},"minSpeechMs":{"type":"number","description":"Minimum sustained microphone speech before interrupting playback."},"maxTextLength":{"type":"number","description":"Maximum Unicode code points accepted by one synthesis request."}},"required":["voice","voices","sampleRate","silenceMs","maxUtteranceMs","threshold","minSpeechMs","maxTextLength"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"credentialRefs":{"type":"object","properties":{"apiKey":{"type":"string"},"appId":{"type":"string"},"accessToken":{"type":"string"},"deepseekApiKey":{"type":"string","description":"DeepSeek API key reference name; absent on old Hosts."}},"required":["apiKey","appId","accessToken"],"additionalProperties":true,"description":"Reference names only; secret values never leave the Host."},"asrProvider":{"type":"string","enum":["deepseek","doubao"]},"ttsProvider":{"type":"string","enum":["deepseek","doubao"]},"deepseekSpeaker":{"type":"string","enum":["stella","tide"]},"voice":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"speechRate":{"type":"number","description":"Integer provider rate from -50 through 100; zero keeps the original rate."},"pitch":{"type":"number","description":"Integer provider pitch adjustment from -12 through 12."},"style":{"type":"string","enum":["natural","gentle","lively"],"description":"Instruction preset; natural sends no style instruction."}},"required":["speaker","speechRate","pitch","style"],"additionalProperties":true,"description":"Current saved selection; a request preview never changes it."},"voices":{"type":"array","items":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"name":{"type":"string","description":"Official speaker name; a custom speaker uses its configured identifier."},"styles":{"type":"array","items":{"type":"string","enum":["natural","gentle","lively"]},"description":"Styles verified for this speaker; unknown custom speakers allow natural only."}},"required":["speaker","name","styles"],"additionalProperties":true},"description":"Compatible speaker presets, including the configured custom speaker when needed."},"settingsNamespace":{"type":"string","description":"Loader entry id used by ConfigForm; absent outside a profile composition."},"sampleRate":{"type":"number","description":"Mono PCM16 synthesis sample rate in Hz."},"silenceMs":{"type":"number","description":"Silence duration ending one recorded utterance."},"maxUtteranceMs":{"type":"number","description":"Maximum duration of one utterance."},"threshold":{"type":"number","description":"Minimum microphone RMS treated as speech."},"minSpeechMs":{"type":"number","description":"Minimum sustained microphone speech before interrupting playback."},"maxTextLength":{"type":"number","description":"Maximum Unicode code points accepted by one synthesis request."}},"required":["voice","voices","sampleRate","silenceMs","maxUtteranceMs","threshold","minSpeechMs","maxTextLength"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/experimental/voice-speech-doubao/src/index.ts","line":151,"column":3},
+     },
+@@ -121,7 +123,7 @@ const $remote = createTypertRemoteInfo({
+         typeSymbol: '@deepseek-ai/dsh-voice-speech-doubao/types#VoiceAudioChunk',
+         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema,
+         description: 'base64 audio chunks; a failure after output leaves partial audio.',
+-        jsonSchema: {"type":"object","properties":{"sampleRate":{"type":"number","description":"Actual rate for this request, including after provider changes."},"audio":{"type":"string","description":"Canonical base64 audio, using the catalog's sample rate."}},"required":["audio"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"sampleRate":{"type":"number","description":"Actual rate for this request, including after provider changes."},"audio":{"type":"string","description":"Canonical base64 audio, using the catalog's sample rate."},"provider":{"type":"string","enum":["deepseek","doubao"],"description":"Saved provider that performed this synthesis; absent on old Hosts."}},"required":["audio"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/experimental/voice-speech-doubao/src/index.ts","line":196,"column":10},
+     },
+@@ -214,7 +216,7 @@ export const TYPERT = {
+           },
+           {
+             "name": "VoiceAudioChunk",
+-            "declaration": "export interface VoiceAudioChunk {\n    sampleRate?: number;\n    audio: string;\n}"
++            "declaration": "export interface VoiceAudioChunk {\n    sampleRate?: number;\n    audio: string;\n    provider?: 'deepseek' | 'doubao';\n}"
+           },
+           {
+             "name": "VoicePreferences",
+@@ -226,7 +228,7 @@ export const TYPERT = {
+           },
+           {
+             "name": "VoiceSpeechCatalog",
+-            "declaration": "export interface VoiceSpeechCatalog {\n    credentialRefs?: { apiKey: string; appId: string; accessToken: string; };\n    asrProvider?: 'deepseek' | 'doubao';\n    ttsProvider?: 'deepseek' | 'doubao';\n    deepseekSpeaker?: 'stella' | 'tide';\n    voice: VoicePreferences;\n    voices: VoiceSpeaker[];\n    settingsNamespace?: SettingsNamespace;\n    sampleRate: number;\n    silenceMs: number;\n    maxUtteranceMs: number;\n    threshold: number;\n    minSpeechMs: number;\n    maxTextLength: number;\n}"
++            "declaration": "export interface VoiceSpeechCatalog {\n    credentialRefs?: { apiKey: string; appId: string; accessToken: string; deepseekApiKey?: string; };\n    asrProvider?: 'deepseek' | 'doubao';\n    ttsProvider?: 'deepseek' | 'doubao';\n    deepseekSpeaker?: 'stella' | 'tide';\n    voice: VoicePreferences;\n    voices: VoiceSpeaker[];\n    settingsNamespace?: SettingsNamespace;\n    sampleRate: number;\n    silenceMs: number;\n    maxUtteranceMs: number;\n    threshold: number;\n    minSpeechMs: number;\n    maxTextLength: number;\n}"
+           },
+           {
+             "name": "VoiceStyle",
+diff --git a/vendor/dsh-voice-speech-doubao/lib/typert.remote-client.js b/vendor/dsh-voice-speech-doubao/lib/typert.remote-client.js
+index f81df4e..88d79f8 100644
+--- a/vendor/dsh-voice-speech-doubao/lib/typert.remote-client.js
++++ b/vendor/dsh-voice-speech-doubao/lib/typert.remote-client.js
+@@ -9,6 +9,7 @@ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema = (
+   'apiKey': z.string(),
+   'appId': z.string(),
+   'accessToken': z.string(),
++  'deepseekApiKey': z.string().optional().describe('DeepSeek API key reference name; absent on old Hosts.'),
+ }).optional().describe('Reference names only; secret values never leave the Host.'),
+   'asrProvider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional(),
+   'ttsProvider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional(),
+@@ -47,6 +48,7 @@ let _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$va
+ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema = () => (_deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema$value ??= z.object({
+   'sampleRate': z.number().optional().describe('Actual rate for this request, including after provider changes.'),
+   'audio': z.string().describe('Canonical base64 audio, using the catalog\'s sample rate.'),
++  'provider': z.union([z.literal("deepseek"), z.literal("doubao")]).optional().describe('Saved provider that performed this synthesis; absent on old Hosts.'),
+ }))
+ let _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value
+ const _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema = () => (_deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_transcribe_parameter_0$schema$value ??= z.object({
+@@ -87,7 +89,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
+         typeSymbol: '@deepseek-ai/dsh-voice-speech-doubao/types#VoiceSpeechCatalog',
+         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_catalog_result$schema,
+         description: 'safe browser settings; credential values are never included.',
+-        jsonSchema: {"type":"object","properties":{"credentialRefs":{"type":"object","properties":{"apiKey":{"type":"string"},"appId":{"type":"string"},"accessToken":{"type":"string"}},"required":["apiKey","appId","accessToken"],"additionalProperties":true,"description":"Reference names only; secret values never leave the Host."},"asrProvider":{"type":"string","enum":["deepseek","doubao"]},"ttsProvider":{"type":"string","enum":["deepseek","doubao"]},"deepseekSpeaker":{"type":"string","enum":["stella","tide"]},"voice":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"speechRate":{"type":"number","description":"Integer provider rate from -50 through 100; zero keeps the original rate."},"pitch":{"type":"number","description":"Integer provider pitch adjustment from -12 through 12."},"style":{"type":"string","enum":["natural","gentle","lively"],"description":"Instruction preset; natural sends no style instruction."}},"required":["speaker","speechRate","pitch","style"],"additionalProperties":true,"description":"Current saved selection; a request preview never changes it."},"voices":{"type":"array","items":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"name":{"type":"string","description":"Official speaker name; a custom speaker uses its configured identifier."},"styles":{"type":"array","items":{"type":"string","enum":["natural","gentle","lively"]},"description":"Styles verified for this speaker; unknown custom speakers allow natural only."}},"required":["speaker","name","styles"],"additionalProperties":true},"description":"Compatible speaker presets, including the configured custom speaker when needed."},"settingsNamespace":{"type":"string","description":"Loader entry id used by ConfigForm; absent outside a profile composition."},"sampleRate":{"type":"number","description":"Mono PCM16 synthesis sample rate in Hz."},"silenceMs":{"type":"number","description":"Silence duration ending one recorded utterance."},"maxUtteranceMs":{"type":"number","description":"Maximum duration of one utterance."},"threshold":{"type":"number","description":"Minimum microphone RMS treated as speech."},"minSpeechMs":{"type":"number","description":"Minimum sustained microphone speech before interrupting playback."},"maxTextLength":{"type":"number","description":"Maximum Unicode code points accepted by one synthesis request."}},"required":["voice","voices","sampleRate","silenceMs","maxUtteranceMs","threshold","minSpeechMs","maxTextLength"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"credentialRefs":{"type":"object","properties":{"apiKey":{"type":"string"},"appId":{"type":"string"},"accessToken":{"type":"string"},"deepseekApiKey":{"type":"string","description":"DeepSeek API key reference name; absent on old Hosts."}},"required":["apiKey","appId","accessToken"],"additionalProperties":true,"description":"Reference names only; secret values never leave the Host."},"asrProvider":{"type":"string","enum":["deepseek","doubao"]},"ttsProvider":{"type":"string","enum":["deepseek","doubao"]},"deepseekSpeaker":{"type":"string","enum":["stella","tide"]},"voice":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"speechRate":{"type":"number","description":"Integer provider rate from -50 through 100; zero keeps the original rate."},"pitch":{"type":"number","description":"Integer provider pitch adjustment from -12 through 12."},"style":{"type":"string","enum":["natural","gentle","lively"],"description":"Instruction preset; natural sends no style instruction."}},"required":["speaker","speechRate","pitch","style"],"additionalProperties":true,"description":"Current saved selection; a request preview never changes it."},"voices":{"type":"array","items":{"type":"object","properties":{"speaker":{"type":"string","description":"Doubao speaker identifier."},"name":{"type":"string","description":"Official speaker name; a custom speaker uses its configured identifier."},"styles":{"type":"array","items":{"type":"string","enum":["natural","gentle","lively"]},"description":"Styles verified for this speaker; unknown custom speakers allow natural only."}},"required":["speaker","name","styles"],"additionalProperties":true},"description":"Compatible speaker presets, including the configured custom speaker when needed."},"settingsNamespace":{"type":"string","description":"Loader entry id used by ConfigForm; absent outside a profile composition."},"sampleRate":{"type":"number","description":"Mono PCM16 synthesis sample rate in Hz."},"silenceMs":{"type":"number","description":"Silence duration ending one recorded utterance."},"maxUtteranceMs":{"type":"number","description":"Maximum duration of one utterance."},"threshold":{"type":"number","description":"Minimum microphone RMS treated as speech."},"minSpeechMs":{"type":"number","description":"Minimum sustained microphone speech before interrupting playback."},"maxTextLength":{"type":"number","description":"Maximum Unicode code points accepted by one synthesis request."}},"required":["voice","voices","sampleRate","silenceMs","maxUtteranceMs","threshold","minSpeechMs","maxTextLength"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/experimental/voice-speech-doubao/src/index.ts","line":151,"column":3},
+     },
+@@ -121,7 +123,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
+         typeSymbol: '@deepseek-ai/dsh-voice-speech-doubao/types#VoiceAudioChunk',
+         create: _deepseek_ai_dsh_voice_speech_doubao_voiceSpeech_synthesize_result$schema,
+         description: 'base64 audio chunks; a failure after output leaves partial audio.',
+-        jsonSchema: {"type":"object","properties":{"sampleRate":{"type":"number","description":"Actual rate for this request, including after provider changes."},"audio":{"type":"string","description":"Canonical base64 audio, using the catalog's sample rate."}},"required":["audio"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"sampleRate":{"type":"number","description":"Actual rate for this request, including after provider changes."},"audio":{"type":"string","description":"Canonical base64 audio, using the catalog's sample rate."},"provider":{"type":"string","enum":["deepseek","doubao"],"description":"Saved provider that performed this synthesis; absent on old Hosts."}},"required":["audio"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/experimental/voice-speech-doubao/src/index.ts","line":196,"column":10},
+     },
+diff --git a/vendor/dsh-voice-speech-doubao/lib/types/types.d.ts b/vendor/dsh-voice-speech-doubao/lib/types/types.d.ts
+index 32f7bdc..f0ad7d8 100644
+--- a/vendor/dsh-voice-speech-doubao/lib/types/types.d.ts
++++ b/vendor/dsh-voice-speech-doubao/lib/types/types.d.ts
+@@ -29,6 +29,7 @@ export interface VoiceSpeechCatalog {
+         apiKey: string;
+         appId: string;
+         accessToken: string;
++        deepseekApiKey?: string;
+     };
+     asrProvider?: 'deepseek' | 'doubao';
+     ttsProvider?: 'deepseek' | 'doubao';
+@@ -76,21 +77,29 @@ export interface VoiceAudioChunk {
+     sampleRate?: number;
+     /** Canonical base64 audio, using the catalog's sample rate. */
+     audio: string;
++    /** The saved provider that actually performed this synthesis; absent on old Hosts. */
++    provider?: 'deepseek' | 'doubao';
+ }
+ declare module '@deepseek-ai/dsh-typert-protocol' {
+     interface RemoteErrorDetailsMap {
+         /** Invalid recording, synthesis text, or configured limit. */
+         'voice-speech/invalid-request': {
+             reason: 'audio' | 'text' | 'voice' | 'limit';
++            /** Present on TTS failures once the provider is known. */
++            provider?: 'deepseek' | 'doubao';
+         };
+         /** Neither supported credential combination resolved. */
+         'voice-speech/missing-credentials': {
+             operation: 'asr' | 'tts';
++            /** Present on TTS failures once the provider is known. */
++            provider?: 'deepseek' | 'doubao';
+         };
+         /** Speech provider failure; partial synthesis may already have been emitted. */
+         'voice-speech/provider-failed': {
+             operation: 'asr' | 'tts';
+             reason: 'network' | 'protocol' | 'rejected' | 'timeout';
++            /** Present on TTS failures once the provider is known. */
++            provider?: 'deepseek' | 'doubao';
+         };
+     }
+ }

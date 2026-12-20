@@ -47,6 +47,11 @@ export const FILLER_MIN_INTERVAL_MS = 25000
 /** Hard cap for one synthesis request, lowered by the provider catalog. */
 export const DEFAULT_MAX_TEXT = 600
 
+/** Fixed sentence for the settings-page voice preview (0.10.3). */
+export const VOICE_TEST_TEXT = '你好，这是一段语音测试。'
+/** Wall-clock limit for one preview step, in ms. */
+export const VOICE_TEST_TIMEOUT_MS = 15000
+
 /** Credential refs the settings page probes (C11). */
 export const CREDENTIAL_REFS = {
   deepseekApiKey: 'DEEPSEEK_API_KEY',

@@ -38,7 +38,7 @@ function assert(condition, label) {
 }
 
 assert(captured.spec?.id === 'dsh-voice-global', 'registers factory under the package name')
-assert(packageInfo.version === '0.10.2', 'package.json carries the 0.10.2 release version')
+assert(packageInfo.version === '0.10.3', 'package.json carries the 0.10.3 release version')
 assert(lockInfo.version === packageInfo.version && lockInfo.packages?.['']?.version === packageInfo.version,
   'package-lock root versions match package.json')
 assert(new RegExp(`vgRelease\\s*=\\s*"v${packageInfo.version.replace(/\./g, '\\.')}"`).test(source),

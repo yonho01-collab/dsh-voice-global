@@ -528,7 +528,7 @@ async function checkCredentialReads() {
   const fakeSpeech = {
     async catalog() {
       return { ok: true, value: {
-        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN', deepseekApiKey: 'DEEPSEEK_API_KEY' },
         sampleRate: 24000,
         maxTextLength: 600,
         silenceMs: 300,
@@ -641,13 +641,17 @@ async function checkSelfCheckIsolation() {
     })
     return
   }
-  // 合成按真实契约走：begin() 拿帧流，stream() 吐第一块音频。
+  // The fixed preview sentence is synthesized once; no call or microphone is touched.
   const calls = { catalog: 0, synthesize: 0 }
   const speechPlan = {
     calls,
     catalog: async () => {
       calls.catalog += 1
-      return { asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' }, voices: [] }
+      return {
+        asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim', speechRate: 0, pitch: 0, style: 'natural' }, voices: [],
+        settingsNamespace: 'ns',
+        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN', deepseekApiKey: 'DEEPSEEK_API_KEY' },
+      }
     },
     // The real service is an async generator: `for await` over synthesize().
     async *synthesize() {
@@ -655,7 +659,12 @@ async function checkSelfCheckIsolation() {
       yield { audio: Buffer.from('tag#0', 'utf8').toString('base64'), sampleRate: 24000 }
     },
   }
-  const credentials = { async describe() { return { ok: true, value: {} } }, async set() {} }
+  const credentials = {
+    async describe(refs) {
+      return { ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: true }])) }
+    },
+    async set() {},
+  }
   const formValue = { asrProvider: 'deepseek', ttsProvider: 'deepseek' }
   const configForms = {
     get: () => ({
@@ -680,11 +689,11 @@ async function checkSelfCheckIsolation() {
   const transcript = []
   try {
     const tree = speechCard({
-      onCheck: item => transcript.push(item),
       api: {},
       onSaved: () => {},
       onDirtyChange: () => {},
       onCredentialState: () => {},
+      onLoadState: () => {},
       onHint: () => {},
     })
     collectClickables(tree, clickables, 0)
@@ -694,8 +703,8 @@ async function checkSelfCheckIsolation() {
     check(false, 'C12 · 语音服务卡能渲染', String(error).slice(0, 120))
     return
   }
-  const selfCheck = clickables.find(item => /试一句|自检/.test(item.text))
-  check(selfCheck !== undefined, 'C12 · 语音服务卡上找得到「试一句」', {
+  const selfCheck = clickables.find(item => /试听声音/.test(item.text))
+  check(selfCheck !== undefined, 'C12 · 语音测试卡上找得到「试听声音」', {
     found: clickables.map(item => item.text).slice(0, 8),
   })
   if (selfCheck === undefined) return
@@ -709,14 +718,14 @@ async function checkSelfCheckIsolation() {
   await delay(600)
 
   const after = channel.getSnapshot()
-  check(clickThrew === null, 'C12 · 点「试一句」不会把异常抛出来', { clickThrew, button: selfCheck.text })
-  check(calls.synthesize > 0, 'C12 · 「试一句」真的发起了合成（不是空按钮）', calls)
-  check(after.phase === before.phase, 'C12 · 自检时通话 phase 保持不变', { before: before.phase, after: after.phase })
-  check(String(after.error ?? '') === String(before.error ?? ''), 'C12 · 自检不往通话 error 里写东西', {
+  check(clickThrew === null, 'C12 · 点「试听声音」不会把异常抛出来', { clickThrew, button: selfCheck.text })
+  check(calls.synthesize > 0, 'C12 · 试听真的发起了合成（不是空按钮）', calls)
+  check(after.phase === before.phase, 'C12 · 试听时通话 phase 保持不变', { before: before.phase, after: after.phase })
+  check(String(after.error ?? '') === String(before.error ?? ''), 'C12 · 试听不往通话 error 里写东西', {
     before: before.error ?? null,
     after: after.error ?? null,
   })
-  check(after.sessionId === before.sessionId, 'C12 · 自检不新建/切换通话会话', {
+  check(after.sessionId === before.sessionId, 'C12 · 试听不新建/切换通话会话', {
     before: before.sessionId ?? null,
     after: after.sessionId ?? null,
   })

@@ -15,19 +15,19 @@ import { computeStatus } from './status.js'
      * @param {any} ctx - client plugin context.
      * @returns {Function} React component.
      */
-export function createSettingsPage({ h, React, cards, speechOf }) {
+export function createSettingsPage({ h, React, cards, speechOf, callObserver }) {
   return function VoiceGlobalSettings() {
         const [draft, setDraft] = React.useState(() => loadSettings())
         const [status, setStatus] = React.useState(null)
         const [note, setNote] = React.useState('')
         const [microphones, setMicrophones] = React.useState([])
-        /** Latest in-memory self-check result from the speech card. */
-        const [serviceCheck, setServiceCheck] = React.useState(null)
+        /** Catalog/describe could not be read: header is neutral, never "saved". */
+        const [readError, setReadError] = React.useState(false)
         const [savedDraft, setSavedDraft] = React.useState(() => loadSettings())
         const [serviceDirty, setServiceDirty] = React.useState(0)
         const [saveResult, setSaveResult] = React.useState(null)
-        /** 'configured' / 'missing' / 'unknown', reported by the speech card. */
-        const [credentialState, setCredentialState] = React.useState('unknown')
+        /** Kept for the speech card's existing credential-state callback. */
+        const [, setCredentialState] = React.useState('unknown')
         const [hint, setHint] = React.useState('')
         const [saving, setSaving] = React.useState(false)
         /** Synchronous latch: `saving` only disables buttons after a re-render. */
@@ -114,11 +114,6 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             pacingWriteFailed()
           }
         }
-        /** A self-check result takes the header back from a stale note. */
-        const noteCheck = result => {
-          setNote('')
-          setServiceCheck(result)
-        }
         /** Fields the local draft changed since the last save (one per key). */
         const prefDirty = Object.keys({ ...draft, ...savedDraft })
           .filter(key => !Object.is(draft[key], savedDraft[key])).length
@@ -155,8 +150,6 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             bus.emit(BUS.settingsChanged)
             if (result.total > 0 || result.ok) {
               setSaveResult(result)
-              // A fully successful save invalidates the old self-check result.
-              if (result.ok && result.total > 0) setServiceCheck(null)
             }
             // Only a complete save says "saved"; a partial one keeps the
             // failure in the header instead of flashing success over it.
@@ -187,12 +180,12 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
           }
         }
 
-        // D19 single status function: dirty → partial → self-check → fallback.
+        // The header reports save/read state only; preview results stay in
+        // their card and never become "合成可用/合成失败".
         const statusLine = computeStatus({
           dirty: dirtyCount,
           saveResult,
-          check: serviceCheck,
-          credentials: credentialState,
+          readError,
         })
 
         const controls = createControls({ h, draft, set })
@@ -270,11 +263,14 @@ export function createSettingsPage({ h, React, cards, speechOf }) {
             tab === 'service' ? h(cards.speech, {
               key: 'service',
               api: serviceApi.current,
-              onCheck: noteCheck,
               onSaved: setSaveResult,
               onDirtyChange: setServiceDirty,
               onCredentialState: setCredentialState,
+              onLoadState: state => setReadError(state?.status === 'unknown'),
               onHint: setHint,
+              callObserver: callObserver,
+              saving: saving,
+              isSaving: () => savingRef.current,
             }) : null),
             tab === 'general'
               ? h('div', { className: 'vg-set' },

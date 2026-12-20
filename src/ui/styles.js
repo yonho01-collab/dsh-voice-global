@@ -110,6 +110,65 @@ export const SETTINGS_CSS = `
 .vg-set-row.pacing-row .vg-set-val { margin-left: auto; flex: 0 0 auto; text-align: right; font-size: 12px; color: #5b6068; }
 `
 
+/** v0.10.3 voice preview card: only the vt-* additions for this one card. */
+export const VOICE_PREVIEW_CSS = `
+.vt-shell { container-type: inline-size; }
+.vt-card .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vt-card .sp-card-note { white-space: nowrap; }
+.vt-body { gap: 10px; }
+.vt-head { align-items: flex-start; gap: 12px; }
+.vt-head .sp-check-copy p { margin-top: 0; }
+.vt-btn { flex: none; min-width: 88px; height: 30px; padding: 0 14px; font-size: var(--fs-body); }
+.vt-status {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--surface);
+  font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2);
+}
+.vt-ic { flex: none; width: 18px; height: 18px; display: grid; place-items: center; margin-top: 1px; color: var(--ink-3); }
+.vt-ic .icon { width: 16px; height: 16px; }
+.vt-main { min-width: 0; }
+.vt-text { display: block; }
+.vt-sub { margin: 2px 0 0; font-size: var(--fs-meta); line-height: 1.55; color: var(--ink-2); }
+.vt-status[data-kind="idle"] .vt-text { color: var(--ink-2); }
+.vt-status[data-kind="preparing"] .vt-text,
+.vt-status[data-kind="playing"] .vt-text,
+.vt-status[data-kind="done"] .vt-text,
+.vt-status[data-kind="fail"] .vt-text,
+.vt-status[data-kind="unconfigured"] .vt-text,
+.vt-status[data-kind="call"] .vt-text { color: var(--ink); }
+.vt-status[data-kind="done"] { border-color: color-mix(in srgb, var(--ok) 30%, var(--line)); background: color-mix(in srgb, var(--ok) 6%, var(--surface)); }
+.vt-status[data-kind="done"] .vt-ic { color: var(--ok); }
+.vt-status[data-kind="fail"] { border-color: color-mix(in srgb, var(--bad) 34%, var(--line)); background: var(--bad-soft); }
+.vt-status[data-kind="fail"] .vt-ic { color: var(--bad); }
+.vt-status[data-kind="preparing"] .vt-ic,
+.vt-status[data-kind="playing"] .vt-ic { color: var(--accent); }
+.vt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); display: block; }
+.vt-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: vt-rot .9s linear infinite; }
+@keyframes vt-rot { to { transform: rotate(360deg); } }
+.vt-bars { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.vt-bars i { width: 2px; height: 6px; border-radius: 1px; background: var(--accent); animation: vt-bar .9s ease-in-out infinite; }
+.vt-bars i:nth-child(2) { animation-delay: .15s; }
+.vt-bars i:nth-child(3) { animation-delay: .3s; }
+@keyframes vt-bar { 0%, 100% { transform: scaleY(.55); } 50% { transform: scaleY(1.6); } }
+@media (prefers-reduced-motion: reduce) { .vt-spin, .vt-bars i { animation: none; } }
+.vt-notice {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--line)); border-radius: var(--radius-ctl);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  font-size: var(--fs-meta); line-height: 1.55; color: var(--ink);
+}
+.vt-notice .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--warn); }
+.vt-notice p { margin: 0; }
+@container (max-width: 400px) {
+  .vt-card .sp-card-head { height: auto; min-height: 44px; padding: 8px var(--pad-card); flex-wrap: wrap; row-gap: 2px; }
+  .vt-card .sp-card-note { white-space: normal; text-align: right; }
+  .vt-card .sp-check { padding: 14px; }
+  .vt-card .vt-head { flex-wrap: wrap; gap: 10px; }
+  .vt-card .vt-btn { width: 100%; height: 34px; }
+  .vt-card .vt-status { padding: 8px 10px; }
+}
+`
+
 /** Sidebar entry styling: a quiet secondary row under New session. */
 export const SIDEBAR_CSS = `
   .vg-side-shell { display: grid; gap: 4px; width: 100%; min-width: 0; }
@@ -539,7 +598,7 @@ export function installStyles() {
   const style = document.createElement('style')
   style.dataset.plugin = 'dsh-voice-global'
   style.dataset.pluginCss = STYLE_ID
-  style.textContent = `${TOKENS}\n${PANEL}\n${SIDEBAR_CSS}\n${CALL_CSS}\n${COMPOSER_CSS}\n${SETTINGS_CSS}`
+  style.textContent = `${TOKENS}\n${PANEL}\n${SIDEBAR_CSS}\n${CALL_CSS}\n${COMPOSER_CSS}\n${SETTINGS_CSS}\n${VOICE_PREVIEW_CSS}`
   document.head.appendChild(style)
   return () => style.remove()
 }

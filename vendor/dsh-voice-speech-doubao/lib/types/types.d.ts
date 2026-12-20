@@ -29,6 +29,7 @@ export interface VoiceSpeechCatalog {
         apiKey: string;
         appId: string;
         accessToken: string;
+        deepseekApiKey?: string;
     };
     asrProvider?: 'deepseek' | 'doubao';
     ttsProvider?: 'deepseek' | 'doubao';
@@ -76,21 +77,29 @@ export interface VoiceAudioChunk {
     sampleRate?: number;
     /** Canonical base64 audio, using the catalog's sample rate. */
     audio: string;
+    /** The saved provider that actually performed this synthesis; absent on old Hosts. */
+    provider?: 'deepseek' | 'doubao';
 }
 declare module '@deepseek-ai/dsh-typert-protocol' {
     interface RemoteErrorDetailsMap {
         /** Invalid recording, synthesis text, or configured limit. */
         'voice-speech/invalid-request': {
             reason: 'audio' | 'text' | 'voice' | 'limit';
+            /** Present on TTS failures once the provider is known. */
+            provider?: 'deepseek' | 'doubao';
         };
         /** Neither supported credential combination resolved. */
         'voice-speech/missing-credentials': {
             operation: 'asr' | 'tts';
+            /** Present on TTS failures once the provider is known. */
+            provider?: 'deepseek' | 'doubao';
         };
         /** Speech provider failure; partial synthesis may already have been emitted. */
         'voice-speech/provider-failed': {
             operation: 'asr' | 'tts';
             reason: 'network' | 'protocol' | 'rejected' | 'timeout';
+            /** Present on TTS failures once the provider is known. */
+            provider?: 'deepseek' | 'doubao';
         };
     }
 }

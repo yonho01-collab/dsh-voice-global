@@ -1,0 +1,123 @@
+{
+  "baseline": "43df97f",
+  "mode": "stream",
+  "invocation": {
+    "kind": "direct"
+  },
+  "cancellation": {
+    "parameter": "signal"
+  },
+  "parameters": [
+    {
+      "name": "request",
+      "codec": {
+        "type": "object",
+        "properties": {
+          "deepseekSpeaker": {
+            "type": "string",
+            "enum": [
+              "stella",
+              "tide"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text to speak."
+          },
+          "voice": {
+            "type": "object",
+            "properties": {
+              "speaker": {
+                "type": "string",
+                "description": "Doubao speaker identifier."
+              },
+              "speechRate": {
+                "type": "number",
+                "description": "Integer provider rate from -50 through 100; zero keeps the original rate."
+              },
+              "pitch": {
+                "type": "number",
+                "description": "Integer provider pitch adjustment from -12 through 12."
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "natural",
+                  "gentle",
+                  "lively"
+                ],
+                "description": "Instruction preset; natural sends no style instruction."
+              }
+            },
+            "required": [
+              "speaker",
+              "speechRate",
+              "pitch",
+              "style"
+            ],
+            "additionalProperties": true,
+            "description": "Complete preview selection; omission captures the current saved Host defaults."
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": true
+      },
+      "strictCodec": {
+        "type": "object",
+        "properties": {
+          "deepseekSpeaker": {
+            "type": "string",
+            "enum": [
+              "stella",
+              "tide"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text to speak."
+          },
+          "voice": {
+            "type": "object",
+            "properties": {
+              "speaker": {
+                "type": "string",
+                "description": "Doubao speaker identifier."
+              },
+              "speechRate": {
+                "type": "number",
+                "description": "Integer provider rate from -50 through 100; zero keeps the original rate."
+              },
+              "pitch": {
+                "type": "number",
+                "description": "Integer provider pitch adjustment from -12 through 12."
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "natural",
+                  "gentle",
+                  "lively"
+                ],
+                "description": "Instruction preset; natural sends no style instruction."
+              }
+            },
+            "required": [
+              "speaker",
+              "speechRate",
+              "pitch",
+              "style"
+            ],
+            "additionalProperties": false,
+            "description": "Complete preview selection; omission captures the current saved Host defaults."
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

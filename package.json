@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-global",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Global phone-style voice channel for DeepSeek Harness with its own bundled speech stack: one call button in every conversation's composer, a draggable call window, and timestamped call history in a dedicated folder",
   "type": "module",
   "private": true,
@@ -55,7 +55,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node --check client.js && node --check index.js && node --check scripts/build.mjs && node --check scripts/vendor-patch.mjs && for f in $(find src -name '*.js'); do node --check \"$f\" || exit 1; done",
-    "test": "node test/harness.mjs && node test/endpoint.mjs && node test/pipeline.mjs && node test/host.mjs && node test/pacing.mjs",
+    "test": "node test/harness.mjs && node test/endpoint.mjs && node test/pipeline.mjs && node test/host.mjs && node test/pacing.mjs && node test/preview.mjs",
     "test:ui": "node test/ui-smoke.mjs && node test/settings-real-react.mjs",
     "vendor:patch": "node scripts/vendor-patch.mjs",
     "vendor:patch:revert": "node scripts/vendor-patch.mjs --revert",

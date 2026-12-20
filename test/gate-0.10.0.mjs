@@ -26,6 +26,7 @@ const SUITES = [
   { id: 'remotes', file: 'test/remotes.mjs', what: '浏览器侧 voiceSpeech/personalAgent 由本包挂载：顺序、幂等、卸载、失败回滚，不带 vendor UI' },
   { id: 'error-card', file: 'test/error-card.mjs', what: '错误卡只按当前错误出麦克风指引；语音/识别失败不串麦克风按钮与提示' },
   { id: 'pacing', file: 'test/pacing.mjs', what: '节奏：900/0 默认、续说撤销猜测、整句首读、垫音/说话状态、失败可见、旧 400/10 提示' },
+  { id: 'preview', file: 'test/preview.mjs', what: 'v0.10.3 语音测试：预检/独立 WebAudio/播放完成与超时/取消、result codec 与旧通话消费者兼容' },
   { id: 'wiring', file: 'test/settings-wiring.mjs', what: '设置页接线：speech 卡五个回调、失败不误报成功、切 tab 保草稿（静态断言）' },
   { id: 'settings', file: 'test/settings-real-react.mjs', what: '设置页真实 React：三 tab、草稿保留、保存防重入、凭据 set、providers 生效' },
   { id: 'ui-smoke', file: 'test/ui-smoke.mjs', what: '通话窗口 / 侧栏 / 输入框按钮 / 设置页其余检查（Playwright）' },

@@ -631,7 +631,8 @@ let VoiceSpeechDoubao = (() => {
 				credentialRefs: {
 					apiKey: this.config.apiKeyEnv,
 					appId: this.config.appIdEnv,
-					accessToken: this.config.accessTokenEnv
+					accessToken: this.config.accessTokenEnv,
+					deepseekApiKey: this.config.deepseekApiKeyEnv
 				},
 				asrProvider: this.config.asrProvider.get(),
 				ttsProvider: this.config.ttsProvider.get(),
@@ -688,6 +689,11 @@ let VoiceSpeechDoubao = (() => {
 		* @returns base64 audio chunks; a failure after output leaves partial audio.
 		*/
 		async *synthesize(request, signal) {
+			const provider = this.config.ttsProvider.get();
+			if (provider !== "deepseek" && provider !== "doubao") throw new RemoteError("voice-speech/provider-failed", "Speech service provider is not supported.", {
+				operation: "tts",
+				reason: "protocol"
+			});
 			const operation = this.begin(signal);
 			const chunks = [];
 			let notify = () => {};
@@ -705,11 +711,12 @@ let VoiceSpeechDoubao = (() => {
 					const emit = (audio) => {
 						chunks.push({
 							audio: audio.toString("base64"),
-							sampleRate: 24e3
+							sampleRate: 24e3,
+							provider
 						});
 						notify();
 					};
-					if (this.config.ttsProvider.get() === "deepseek") {
+					if (provider === "deepseek") {
 						const speaker = request.deepseekSpeaker ?? this.config.deepseekSpeaker.get();
 						if (speaker !== "stella" && speaker !== "tide") throw new RemoteError("voice-speech/invalid-request", "Choose a supported voice.", { reason: "voice" });
 						await deepseekSynthesize(text, speaker, this.config.deepseekTtsUrl, await this.deepseekAuth("tts"), this.config.maxSynthesisBytes, operation.signal, emit);
@@ -728,12 +735,13 @@ let VoiceSpeechDoubao = (() => {
 					}, operation.signal, (audio) => {
 						chunks.push({
 							audio: audio.toString("base64"),
-							sampleRate: this.config.sampleRate
+							sampleRate: this.config.sampleRate,
+							provider
 						});
 						notify();
 					});
 				} catch (error) {
-					state.failure = this.failure(error, "tts", operation.signal, signal);
+					state.failure = this.failure(error, "tts", operation.signal, signal, provider);
 				} finally {
 					state.done = true;
 					notify();
@@ -742,7 +750,7 @@ let VoiceSpeechDoubao = (() => {
 			})();
 			try {
 				while (true) {
-					if (operation.signal.aborted) throw this.failure(operation.signal.reason, "tts", operation.signal, signal);
+					if (operation.signal.aborted) throw this.failure(operation.signal.reason, "tts", operation.signal, signal, provider);
 					const chunk = chunks.shift();
 					if (chunk) {
 						yield chunk;
@@ -809,19 +817,27 @@ let VoiceSpeechDoubao = (() => {
 				"X-Api-Access-Key": token.value
 			};
 		}
-		failure(error, operation, signal, caller) {
+		failure(error, operation, signal, caller, provider) {
 			if (caller.aborted) return caller.reason instanceof Error ? caller.reason : /* @__PURE__ */ new Error("Speech request cancelled");
 			if (this.lifetime.signal.aborted) return /* @__PURE__ */ new Error("Doubao voice service unloaded");
-			if (signal.aborted) return new RemoteError("voice-speech/provider-failed", "Speech service timed out. Try a shorter utterance or sentence.", {
+			let failed;
+			if (signal.aborted) failed = new RemoteError("voice-speech/provider-failed", "Speech service timed out. Try a shorter utterance or sentence.", {
 				operation,
 				reason: "timeout"
 			});
-			if (error instanceof RemoteError) return error;
-			const reason = error instanceof SpeechProviderFailure ? error.reason : "network";
-			return new RemoteError("voice-speech/provider-failed", "Speech service failed. Check the configured credentials, resource access, and network before retrying.", {
-				operation,
-				reason
+			else if (error instanceof RemoteError) failed = error;
+			else {
+				const reason = error instanceof SpeechProviderFailure ? error.reason : "network";
+				failed = new RemoteError("voice-speech/provider-failed", "Speech service failed. Check the configured credentials, resource access, and network before retrying.", {
+					operation,
+					reason
+				});
+			}
+			if (provider !== void 0 && failed instanceof RemoteError) return new RemoteError(failed.code, failed.message, {
+				...failed.details,
+				provider
 			});
+			return failed;
 		}
 		validateUrl(value, secure, local) {
 			const url = new URL(value);

@@ -255,10 +255,11 @@ window.__ModuleLoader__.load({
     // dependencies, so they stay plain modules outside the loader envelope.
     const makeSidebarEntry = createSidebarEntry({ h, React })
     const makeComposerEntry = createComposerEntry({ h, React })
-    const makeSettingsPage = ctx => createSettingsPage({
+    const makeSettingsPage = (ctx, callObserver) => createSettingsPage({
       h,
       React,
       speechOf: () => speechHolder.service,
+      callObserver,
       cards: {
         speech: createSpeechCard({ h, React, ctx, remoteService, speechOf: () => speechHolder.service }),
         params: createParamsCard({ h }),
@@ -781,6 +782,17 @@ window.__ModuleLoader__.load({
         // call already running.
         const channels = new Map()
         const globalChannel = new VoiceChannel(ctx)
+        const callSubscribers = new Set()
+        let callActiveSeen = false
+        const publishCallChange = () => {
+          const active = liveChannel() !== null
+          if (active === callActiveSeen) return
+          callActiveSeen = active
+          for (const listener of [...callSubscribers]) {
+            try { listener(active) } catch { /* one preview card must not break another */ }
+          }
+        }
+        const watchCallChannel = channel => channel.subscribe(publishCallChange)
         if (globalThis.localStorage?.getItem(STORAGE.debug) === '1') {
           globalThis.__vgChannel = globalChannel
         }
@@ -791,6 +803,7 @@ window.__ModuleLoader__.load({
           if (own === undefined) {
             own = new VoiceChannel(ctx)
             channels.set(sessionId, own)
+            watchCallChannel(own)
           }
           return own
         }
@@ -804,6 +817,20 @@ window.__ModuleLoader__.load({
             if (own.getSnapshot().phase !== 'idle') return own
           }
           return null
+        }
+        watchCallChannel(globalChannel)
+        callActiveSeen = liveChannel() !== null
+        /**
+         * Read-only call state for the settings preview: true when any call
+         * channel is non-idle (including an un-dismissed error).
+         */
+        const callObserver = {
+          isActive: () => liveChannel() !== null,
+          subscribe(listener) {
+            callSubscribers.add(listener)
+            if (callSubscribers.size === 1) callActiveSeen = liveChannel() !== null
+            return () => { callSubscribers.delete(listener) }
+          },
         }
         /**
          * Dial one channel, refusing to steal a microphone that is in use.
@@ -955,7 +982,7 @@ window.__ModuleLoader__.load({
             trace(`${label}:pending ${String(error?.message ?? error).slice(0, 60)}`)
           }
         }
-        const SettingsPage = makeSettingsPage(ctx)
+        const SettingsPage = makeSettingsPage(ctx, callObserver)
         ctx.slots.inject(SLOTS.settings, () => ctx.slots.register({
           name: SLOTS.settings,
           id: 'voice-global',

@@ -192,7 +192,7 @@ const measured = await page.evaluate(async () => {
         voice: { speaker: 'zh_female_xiaohe_uranus_bigtts' },
         voices: [{ speaker: 'zh_female_xiaohe_uranus_bigtts', name: '小何' }],
         settingsNamespace: 'dsh-voice-speech-doubao',
-        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN', deepseekApiKey: 'DEEPSEEK_API_KEY' },
       }
     },
     synthesize: async () => ({ ok: false, error: { code: 'not-configured', details: {} } }),
@@ -276,7 +276,7 @@ const measured = await page.evaluate(async () => {
   // The draft survives a tab round-trip.
   tabs().find(node => text(node) === '语音服务')?.click()
   await settle()
-  out.serviceBack = text(host.querySelector('.sp-body')).includes('服务状态')
+  out.serviceBack = text(host.querySelector('.sp-body')).includes('语音测试')
   tabs().find(node => text(node) === '通用')?.click()
   await settle()
   out.draftSurvivesTabs = [...host.querySelectorAll('input.vg-set-input')]
@@ -359,8 +359,8 @@ check(measured.panelWidth === 610, 'the settings panel keeps its 610 width', mea
 // credential store, so the page is showing live state, not the fallback.
 check(measured.calls.catalog >= 1, 'the speech card asked the service for its catalogue', measured.calls.catalog)
 check(measured.calls.describe >= 1, 'the speech card probed the Host credential store', measured.calls.describe)
-check(measured.statusState === 'unset' && /未配置/.test(measured.status),
-  'with no credentials the header reads 未配置', measured.status)
+check(measured.statusState === 'saved' && measured.status === '已保存',
+  'with no credentials the header still reflects save state only', measured.status)
 check(measured.headerPrimaryButtons === 1 && measured.headerPrimaryInSave === true,
   'the header carries the only save action', { total: measured.headerPrimaryButtons, inSave: measured.headerPrimaryInSave })
 check(measured.serviceCards === 2, 'the 语音服务 tab renders both cards', measured.serviceCards)
@@ -427,7 +427,7 @@ const pacing = await page.evaluate(async () => {
     const speech = {
       catalog: async () => ({
         asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },
-        voices: [], settingsNamespace: 'ns', credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+        voices: [], settingsNamespace: 'ns', credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN', deepseekApiKey: 'DEEPSEEK_API_KEY' },
       }),
     }
     return { remote: { namespaces: { voiceSpeech: { service: speech } }, credentials: { describe: async refs => ({ ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: false }])) }), set: async () => {} } }, get: name => (name === 'configForms' ? forms : undefined) }
@@ -585,7 +585,7 @@ const pacingRace = await page.evaluate(async () => {
       catalog: async () => ({
         asrProvider: 'deepseek', ttsProvider: 'deepseek', voice: { speaker: 'sim' },
         voices: [], settingsNamespace: 'ns',
-        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN' },
+        credentialRefs: { apiKey: 'SPEECH_API_KEY', appId: 'SPEECH_APP_ID', accessToken: 'SPEECH_ACCESS_TOKEN', deepseekApiKey: 'DEEPSEEK_API_KEY' },
       }),
     }
     const remote = {

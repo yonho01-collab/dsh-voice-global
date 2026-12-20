@@ -1,120 +1,244 @@
 /**
- * The "speech service" settings card: providers, credentials and status.
+ * The "speech service" settings card: the voice preview and the saved
+ * providers/credentials it depends on.
  */
 import { t } from '../../../shared/i18n.js'
 import { CREDENTIAL_REFS } from '../../../shared/constants.js'
-import { RECOGNITION_SELF_CHECK_HINT, runSynthesisCheck } from '../../../speech/selfcheck.js'
-import { unwrap } from '../../../shared/remote.js'
+import { createVoicePreview, failureReasonText, providerName } from '../../../speech/preview.js'
+
+/**
+ * Build the S1–S7/N1 view from the preview snapshot. The provider in S1/S4/S5
+ * is the saved/actual one, never the form draft.
+ * @param {object} snapshot - preview controller snapshot.
+ * @param {{dirty?: boolean, saving?: boolean, busy?: boolean}} flags - view flags.
+ * @returns {object} text, kind and button state for the card.
+ */
+function previewView(snapshot, { dirty = false, saving = false, busy = false } = {}) {
+  const saved = providerName(snapshot.provider)
+  const actual = providerName(snapshot.runProvider)
+  let kind = 'idle'
+  let icon = 'dot'
+  let button = t('试听声音', 'Play a test voice')
+  let main = ''
+  let sub = ''
+  let disabled = false
+
+  if (snapshot.callActive) {
+    kind = 'call'
+    icon = 'phone'
+    disabled = true
+    main = t('通话中不可试听，挂断后再试', 'Preview is unavailable during a call. Hang up and try again.')
+    if (saved !== '') sub = t('当前生效服务商：', 'Current provider: ') + saved
+  } else if (snapshot.phase === 'preparing') {
+    kind = 'preparing'
+    icon = 'spin'
+    button = t('正在准备…', 'Preparing…')
+    disabled = true
+    main = t('正在准备声音…', 'Preparing the voice…')
+    if (actual !== '') main += ` · ${t('服务商：', 'Provider: ')}${actual}`
+  } else if (snapshot.phase === 'playing') {
+    kind = 'playing'
+    icon = 'bars'
+    button = t('正在播放…', 'Playing…')
+    disabled = true
+    main = t('正在播放…', 'Playing…')
+    if (actual !== '') main += ` · ${t('服务商：', 'Provider: ')}${actual}`
+  } else if (snapshot.phase === 'done') {
+    kind = 'done'
+    icon = 'check'
+    main = t('已播放完成', 'Playback complete')
+    if (actual !== '') main += ` · ${t('服务商：', 'Provider: ')}${actual}`
+    sub = t('没听到？检查系统音量和输出设备', "Didn't hear it? Check your system volume and output device.")
+  } else if (snapshot.phase === 'failed') {
+    kind = 'fail'
+    icon = 'alert'
+    button = t('重试', 'Retry')
+    main = t('播放失败', 'Playback failed')
+    if (actual !== '') main += ` · ${t('服务商：', 'Provider: ')}${actual}`
+    sub = failureReasonText(snapshot.reason)
+  } else if (snapshot.load === 'unconfigured') {
+    kind = 'unconfigured'
+    icon = 'info'
+    disabled = true
+    main = t('未配置可用于合成的凭据，先在下方配置后再试听',
+      'No usable speech synthesis credentials. Configure them below and try again.')
+    if (saved !== '') sub = `${t('当前生效服务商：', 'Current provider: ')}${saved} · ${t('不会发起请求', 'no request will be made')}`
+  } else if (snapshot.load === 'unknown') {
+    kind = 'unconfigured'
+    icon = 'info'
+    disabled = true
+    main = t('无法确认可用的语音合成配置，请检查语音服务后再试听',
+      'Could not confirm a usable speech synthesis configuration. Check the speech service and try again.')
+  } else if (snapshot.load === 'loading') {
+    kind = 'idle'
+    icon = 'dot'
+    disabled = true
+    main = t('尚未试听', 'Not tried yet')
+  } else {
+    kind = 'idle'
+    icon = 'dot'
+    main = saved === ''
+      ? t('尚未试听', 'Not tried yet')
+      : `${t('尚未试听', 'Not tried yet')} · ${t('当前生效服务商：', 'Current provider: ')}${saved}`
+  }
+
+  let notice = ''
+  if (dirty && (kind === 'idle' || kind === 'done' || kind === 'fail')) {
+    notice = saved === ''
+      ? t('有未保存的修改：本次试听仍按已保存的配置进行，保存后才会使用新配置。',
+        'Unsaved changes: this preview still uses the saved configuration; save to use the new settings.')
+      : t(`有未保存的修改：本次试听仍按已保存的配置（${saved}）进行，保存后才会使用新配置。`,
+        `Unsaved changes: this preview still uses the saved configuration (${saved}); save to use the new settings.`)
+  }
+  if (saving || busy) disabled = true
+  return { kind, icon, button, disabled, main, sub, notice }
+}
 
 export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
-    /**
-     * Independent speech-service settings.
-     *
-     * The bundle ships its own speech stack, so this page has to own what the
-     * official voice-call settings page used to own: ASR/TTS provider choice and
-     * the Doubao credentials. Preferences go through the speech plugin's
-     * ConfigForm; credentials go through the Host credential store and are never
-     * echoed back.
-     * @param {any} ctx - client plugin context.
-     * @returns {Function} React component.
-     */
+  const svgProps = {
+    className: 'icon',
+    viewBox: '0 0 24 24',
+    'aria-hidden': 'true',
+    focusable: 'false',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+  }
+  const checkGlyph = () => h('svg', svgProps,
+    h('path', { d: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0' }),
+    h('path', { d: 'M9 12l2 2l4 -4' }))
+  const alertGlyph = () => h('svg', svgProps,
+    h('path', { d: 'M12 9v4' }),
+    h('path', { d: 'M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0' }),
+    h('path', { d: 'M12 16h.01' }))
+  const infoGlyph = () => h('svg', svgProps,
+    h('path', { d: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0' }),
+    h('path', { d: 'M12 9h.01' }),
+    h('path', { d: 'M11 12h1v4h1' }))
+  const phoneGlyph = () => h('svg', svgProps,
+    h('path', { d: 'M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2' }))
+  const statusGlyph = icon => {
+    if (icon === 'spin') return h('span', { className: 'vt-spin' })
+    if (icon === 'bars') return h('span', { className: 'vt-bars' }, h('i'), h('i'), h('i'))
+    if (icon === 'check') return checkGlyph()
+    if (icon === 'alert') return alertGlyph()
+    if (icon === 'info') return infoGlyph()
+    if (icon === 'phone') return phoneGlyph()
+    return h('span', { className: 'vt-dot' })
+  }
+
+  /**
+   * Independent speech-service settings.
+   *
+   * The bundle ships its own speech stack, so this page has to own what the
+   * official voice-call settings page used to own: ASR/TTS provider choice and
+   * the Doubao credentials. Preferences go through the speech plugin's
+   * ConfigForm; credentials go through the Host credential store and are never
+   * echoed back.
+   * @param {any} ctx - client plugin context.
+   * @returns {Function} React component.
+   */
   return function VoiceServiceSettings(props = {}) {
-        const [catalog, setCatalog] = React.useState(null)
-        const [credentials, setCredentials] = React.useState(null)
-        /** DeepSeek ref is not in catalog(); undefined means "cannot tell". */
-        const [deepseek, setDeepseek] = React.useState(null)
+        const previewRef = React.useRef(null)
+        const busyRef = React.useRef(false)
+        const synthesisDirtyRef = React.useRef(false)
+        if (previewRef.current === null) {
+          previewRef.current = createVoicePreview({
+            getSpeech: () => speechOf() ?? remoteService(ctx, 'voiceSpeech'),
+            getCredentials: () => ctx.remote?.credentials,
+            callObserver: props.callObserver,
+            canStart: () => busyRef.current === false && props.isSaving?.() !== true,
+            createAudioContext: props.createAudioContext,
+            timeoutMs: props.timeoutMs,
+          })
+        }
+        const preview = previewRef.current
+        const [snapshot, setSnapshot] = React.useState(() => preview.getSnapshot())
         const [formState, setFormState] = React.useState(null)
         const [providers, setProviders] = React.useState({ asrProvider: '', ttsProvider: '' })
         const [draft, setDraft] = React.useState({ apiKey: '', appId: '', accessToken: '' })
         const [failure, setFailure] = React.useState('')
         const [note, setNote] = React.useState('')
         const [busy, setBusy] = React.useState(false)
-        /** In-memory self-check result: null | {state:'ok'|'fail', provider, reason}. */
-        const [check, setCheck] = React.useState(null)
-        const [checking, setChecking] = React.useState(false)
         const [dirtyCount, setDirtyCount] = React.useState(0)
         const formRef = React.useRef(null)
 
-        const load = React.useCallback(async () => {
-          setFailure('')
-          const speech = speechOf() ?? remoteService(ctx, 'voiceSpeech')
-          if (!speech) {
-            setFailure(t('语音服务还没挂载：重启一次应用，或检查插件是否启用。',
-              'The speech service is not mounted: restart the app or check the plugin.'))
-            return
+        /**
+         * Read the saved form snapshot (not the saved key values) and, for the
+         * initial load / a successful save, adopt its provider selection.
+         * A failed save keeps the user's draft so they can retry.
+         */
+        const adoptSavedForm = (currentSnapshot = preview.getSnapshot(), resetProviders = true) => {
+          const catalog = currentSnapshot.catalog
+          const defaults = {
+            asrProvider: catalog?.asrProvider ?? 'deepseek',
+            ttsProvider: catalog?.ttsProvider ?? 'deepseek',
           }
-          try {
-            const next = unwrap(await speech.catalog(new AbortController().signal))
-            setCatalog(next)
-            const defaults = {
-              asrProvider: next.asrProvider ?? 'deepseek',
-              ttsProvider: next.ttsProvider ?? 'deepseek',
-            }
-            const forms = ctx.get?.('configForms')
-            let saved = null
-            let snapshot = null
-            if (forms && next.settingsNamespace) {
-              const form = forms.get(next.settingsNamespace)
-              formRef.current = form
-              snapshot = form.getSnapshot()
-              setFormState(snapshot)
-              if (snapshot.status === 'ready' && snapshot.value) {
-                saved = {
-                  asrProvider: snapshot.value.asrProvider ?? defaults.asrProvider,
-                  ttsProvider: snapshot.value.ttsProvider ?? defaults.ttsProvider,
-                  speaker: snapshot.value.speaker ?? next.voice?.speaker ?? '',
-                }
+          const forms = ctx.get?.('configForms')
+          let saved = null
+          let snapshotValue = null
+          if (forms && catalog?.settingsNamespace) {
+            const form = forms.get(catalog.settingsNamespace)
+            formRef.current = form
+            snapshotValue = form.getSnapshot()
+            setFormState(snapshotValue)
+            if (snapshotValue.status === 'ready' && snapshotValue.value) {
+              saved = {
+                asrProvider: snapshotValue.value.asrProvider ?? defaults.asrProvider,
+                ttsProvider: snapshotValue.value.ttsProvider ?? defaults.ttsProvider,
+                speaker: snapshotValue.value.speaker ?? catalog.voice?.speaker ?? '',
               }
             }
-            setProviders(saved ?? defaults)
-            const remote = ctx.remote
-            if (next.credentialRefs && remote?.credentials) {
-              try {
-                // C11: probe the Doubao refs from catalog() plus the DeepSeek ref,
-                // which catalog() never reports. Booleans only, values never read.
-                const refs = [...Object.values(next.credentialRefs), CREDENTIAL_REFS.deepseekApiKey]
-                const response = await remote.credentials.describe(refs)
-                if (response?.ok) {
-                  const infos = response.value
-                  const known = infos[CREDENTIAL_REFS.deepseekApiKey]
-                  setDeepseek(known && typeof known.configured === 'boolean' ? known.configured : null)
-                  // C11 + D1: tell the page whether this profile has any usable key.
-                  const doubaoReady = infos[next.credentialRefs.apiKey]?.configured === true
-                    || infos[next.credentialRefs.appId]?.configured === true
-                    || infos[next.credentialRefs.accessToken]?.configured === true
-                  const deepseekReady = known?.configured === true
-                  props.onCredentialState?.(doubaoReady || deepseekReady ? 'configured' : 'missing')
-                  setCredentials({
-                    apiKey: { ref: next.credentialRefs.apiKey, ...infos[next.credentialRefs.apiKey] },
-                    appId: { ref: next.credentialRefs.appId, ...infos[next.credentialRefs.appId] },
-                    accessToken: { ref: next.credentialRefs.accessToken, ...infos[next.credentialRefs.accessToken] },
-                  })
-                } else {
-                  setCredentials(null)
-                }
-              } catch {
-                setCredentials(null)
-              }
-            }
-          } catch (error) {
-            setCatalog(null)
-            setFailure(String(error?.message ?? error))
+          } else {
+            setFormState(null)
+          }
+          if (resetProviders) setProviders(saved ?? defaults)
+        }
+
+        React.useEffect(() => {
+          let alive = true
+          const unsubscribe = preview.subscribe(() => {
+            if (alive) setSnapshot(preview.getSnapshot())
+          })
+          void preview.refresh().then(current => {
+            if (alive && current?.catalog) adoptSavedForm(current, true)
+          })
+          return () => {
+            alive = false
+            unsubscribe()
+            preview.dispose()
           }
         }, [])
 
-        React.useEffect(() => { void load() }, [load])
+        React.useEffect(() => {
+          props.onLoadState?.({ status: snapshot.load })
+          if (snapshot.load === 'ready') props.onCredentialState?.('configured')
+          else if (snapshot.load === 'unconfigured') props.onCredentialState?.('missing')
+          else if (snapshot.load === 'unknown') props.onCredentialState?.('unknown')
+        }, [snapshot.load])
 
-        const saved = Boolean(draft.apiKey || draft.appId || draft.accessToken)
+        const catalog = snapshot.catalog
+        const credentials = snapshot.credentials
+        const deepseek = credentials === null ? null : credentials.deepseekApiKey?.configured === true
+        const apiKeyConfigured = credentials?.apiKey?.configured === true
+        const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? ''
+        const synthesisDirty = (savedTtsProvider !== '' && providers.ttsProvider !== savedTtsProvider)
+          || Boolean(draft.apiKey || draft.appId || draft.accessToken)
+        synthesisDirtyRef.current = synthesisDirty
+
         const save = async () => {
-          if (busy) return { ok: true, total: 0, failures: [] }
+          if (busyRef.current) return { ok: true, total: 0, failures: [] }
+          const invalidatingPreview = synthesisDirtyRef.current
+          busyRef.current = true
+          setBusy(true)
           setNote('')
           setFailure('')
-          setBusy(true)
+          if (invalidatingPreview) preview.cancelRun()
           const failures = []
           const savedDraft = { apiKey: '', appId: '', accessToken: '' }
           let total = 0
-          // One failure per field, in the user's words. A key that could not be
-          // written must never be reported as saved, nor silently dropped.
           const failedKeys = []
           try {
             const remote = ctx.remote
@@ -131,7 +255,6 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             for (const [key, ref, value] of entries) {
               total += 1
               if (!ref || !remote?.credentials?.set) {
-                // No ref to write to: the key is NOT stored. Say so per field.
                 failures.push(credentialLabels[key])
                 failedKeys.push(key)
                 continue
@@ -175,40 +298,26 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             if (failures.length === 0) {
               setNote(t('已应用', 'Applied'))
               setTimeout(() => setNote(''), 1600)
-              await load()
             }
+            // A save that had synthesis-relevant edits invalidates the old
+            // result even on failure; keeping a stale "play completed" badge
+            // for a newly saved provider would be a false endorsement.
+            if (invalidatingPreview) preview.clearResult()
+            await preview.refresh()
+            if (failures.length === 0) adoptSavedForm(preview.getSnapshot(), true)
             const result = { ok: failures.length === 0, total, failures }
             props.onSaved?.(result)
             return result
           } catch (error) {
             setFailure(String(error?.message ?? error))
+            if (invalidatingPreview) preview.clearResult()
+            try { await preview.refresh() } catch { /* the read state reports it */ }
             const result = { ok: false, total: Math.max(1, total), failures: [t('语音服务', 'Speech service')] }
             props.onSaved?.(result)
             return result
           } finally {
+            busyRef.current = false
             setBusy(false)
-          }
-        }
-
-        /**
-         * Synthesize one short sentence for real. Never touches the call
-         * channel (C12); the result stays in memory only.
-         */
-        const runCheck = async () => {
-          if (checking || busy) return
-          const speech = speechOf() ?? remoteService(ctx, 'voiceSpeech')
-          const label = providers.ttsProvider === 'doubao' ? t('豆包', 'Doubao') : 'DeepSeek'
-          setChecking(true)
-          setCheck(null)
-          try {
-            const result = await runSynthesisCheck({ speech })
-            const next = result.ok
-              ? { state: 'ok', provider: label }
-              : { state: 'fail', provider: label, reason: result.reason || t('未知原因', 'unknown reason') }
-            setCheck(next)
-            props.onCheck?.(next)
-          } finally {
-            setChecking(false)
           }
         }
 
@@ -222,7 +331,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             type: 'button',
             'aria-pressed': String(providers[key] === 'deepseek'),
             onClick: () => setProviders({ ...providers, [key]: 'deepseek' }),
-          }, t('DeepSeek', 'DeepSeek')),
+          }, 'DeepSeek'),
         )
 
         const credential = (key, label, nowConfigured) => h('input', {
@@ -251,54 +360,43 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           if (props.api) props.api.save = save
         })
 
-        const apiKeyConfigured = credentials?.apiKey?.configured === true
-        const providerLabel = providers.ttsProvider === 'doubao' ? t('豆包', 'Doubao') : 'DeepSeek'
-        const resultState = check?.state ?? 'idle'
-        const resultStatus = checking
-          ? t('测试中…', 'Testing…')
-          : check === null ? t('未验证', 'Not verified')
-            : check.state === 'ok' ? t('可用', 'Works') : t('失败', 'Failed')
+        const view = previewView(snapshot, { dirty: synthesisDirty, saving: Boolean(props.saving), busy })
         return h('div', { style: { display: 'grid', gap: 12 } },
-          // Card 1: service status + self-check.
-          h('section', { className: 'sp-card' },
-            h('div', { className: 'sp-card-head' },
-              h('h3', null, t('服务状态', 'Service status')),
-              h('span', { className: 'sp-card-note' }, t('豆包 · 控制台 API Key', 'Doubao · console API key'), ' · ',
-                h('span', { className: 'sp-tag', 'data-ok': String(apiKeyConfigured) },
-                  apiKeyConfigured ? t('已配置', 'Configured') : t('未配置', 'Not configured'))),
-            ),
-            h('div', { className: 'sp-check' },
-              h('div', { className: 'sp-check-head' },
-                h('div', { className: 'sp-check-copy' },
-                  h('b', null, t('自检', 'Self-check')),
-                  h('p', null, t('会说一句 1 秒的测试语音。会消耗一次合成额度。',
-                    'Speaks a one-second test sentence. Uses one synthesis request.'))),
-                h('button', {
-                  type: 'button',
-                  className: 'sp-btn primary sm',
-                  disabled: checking || busy,
-                  onClick: () => void runCheck(),
-                }, checking ? t('测试中…', 'Testing…') : t('试一句', 'Try it')),
-              ),
-              h('ul', { className: 'sp-results' },
-                h('li', { className: 'sp-result', 'data-state': resultState },
-                  h('span', { className: 'sp-ic' }, check?.state === 'ok' ? '✓' : check?.state === 'fail' ? '✕' : '–'),
-                  h('div', { className: 'sp-result-main' },
-                    h('div', { className: 'sp-result-line' },
-                      h('b', null, t('合成', 'Synthesis')),
-                      h('span', null, resultStatus),
-                      h('em', null, providerLabel),
-                      check?.state === 'fail' && check.reason ? h('i', null, check.reason) : null))),
-                h('li', { className: 'sp-result', 'data-state': 'idle' },
-                  h('span', { className: 'sp-ic' }, '–'),
-                  h('div', { className: 'sp-result-main' },
-                    h('div', { className: 'sp-result-line' },
-                      h('b', null, t('识别', 'Recognition')),
-                      h('span', null, t('0.11.0 提供', 'Coming in 0.11.0')),
-                      h('em', null, t('需要 Key 与一段录音', 'Needs a key and a recording')))))),
-            ),
-          ),
-          // Card 2: providers and credentials.
+          // Card 1: voice preview (the old self-check card, reworked in place).
+          h('div', { className: 'vt-shell' },
+            h('section', { className: 'sp-card vt-card' },
+              h('div', { className: 'sp-card-head' },
+                h('h3', null, t('语音测试', 'Voice test')),
+                h('span', { className: 'sp-card-note' }, t('固定短句 · 不读会话', 'Fixed sentence · no conversation'))),
+              h('div', { className: 'sp-check vt-body' },
+                h('div', { className: 'sp-check-head vt-head' },
+                  h('div', { className: 'sp-check-copy' },
+                    h('p', null,
+                      t('播放一句测试语音，不用开麦。', 'Play a test sentence without opening the microphone.'),
+                      h('br'),
+                      t('每次试听会发起一次语音合成请求，费用按服务商规则计算。',
+                        'Each preview makes one speech synthesis request; provider billing rules apply.'))),
+                  h('button', {
+                    type: 'button',
+                    className: 'sp-btn primary vt-btn',
+                    disabled: view.disabled,
+                    onClick: () => { void preview.start() },
+                  }, view.button)),
+                view.notice
+                  ? h('div', { className: 'vt-notice', role: 'note' }, infoGlyph(), h('p', null, view.notice))
+                  : null,
+                h('div', {
+                  className: 'vt-status',
+                  'data-kind': view.kind,
+                  role: 'status',
+                  'aria-live': 'polite',
+                },
+                  h('span', { className: 'vt-ic', 'aria-hidden': 'true' }, statusGlyph(view.icon)),
+                  h('div', { className: 'vt-main' },
+                    h('span', { className: 'vt-text' }, view.main),
+                    view.sub ? h('p', { className: 'vt-sub' }, view.sub) : null))
+              ))),
+          // Card 2: providers and credentials (unchanged).
           h('section', { className: 'sp-card' },
             h('div', { className: 'sp-card-head' },
               h('h3', null, t('语音服务商与凭据', 'Providers and credentials')),
