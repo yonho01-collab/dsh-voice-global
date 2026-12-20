@@ -368,7 +368,7 @@ export function createVoicePreview(options = {}) {
     const audio = chunk.audio
     // An explicitly empty chunk has nothing to play; it is not a failure by
     // itself. A non-string audio value, however, cannot be treated as silent.
-    if (audio === '' || audio === undefined || audio === null) return
+    if (audio === '') return
     if (typeof audio !== 'string') {
       failRun(run, 'decode')
       return
@@ -525,6 +525,40 @@ export function createVoicePreview(options = {}) {
   }
 
   /**
+   * A click may create/resume the AudioContext, but no synthesis request may
+   * be sent until it is actually running. Wait inside the same run/deadline;
+   * cancellation or a late resume must never turn into a late request.
+   * @param {object} run - current run token.
+   * @param {number} deadline - click-time wall deadline.
+   * @returns {Promise<boolean>} whether the context is confirmed playable.
+   */
+  async function waitForPlayableContext(run, deadline) {
+    if (activeRun !== run || run.finished) return false
+    if (!run.context || run.contextError || run.resumeFailed) return false
+    if (run.context.state === 'running') return true
+    if (!run.resume) return false
+    let timer = null
+    const timeout = new Promise(resolve => {
+      timer = clock.setTimeout(() => resolve('timeout'), Math.max(0, deadline - clock.now()))
+    })
+    try {
+      const outcome = await Promise.race([
+        run.resume.then(() => 'resolved', () => 'rejected'),
+        timeout,
+      ])
+      if (activeRun !== run || run.finished) return false
+      if (outcome === 'rejected') {
+        run.resumeFailed = true
+        return false
+      }
+      if (outcome === 'timeout') return false
+      return run.resumeFailed !== true && run.context?.state === 'running'
+    } finally {
+      clearTimer(timer)
+    }
+  }
+
+  /**
    * Start one user-initiated preview attempt. Returns synchronously only after
    * the synchronous latch and AudioContext creation are in place.
    * @returns {Promise<boolean>} whether a request was started.
@@ -575,8 +609,9 @@ export function createVoicePreview(options = {}) {
       if (run.gain?.gain) run.gain.gain.value = 1
       run.gain.connect(context.destination)
       run.onStateChange = () => {
-        if (activeRun !== run || run.finished) return
-        if (run.started && context.state !== 'running') failRun(run, 'interrupted')
+        if (activeRun !== run || run.finished || context.state === 'running') return
+        if (run.started) failRun(run, 'interrupted')
+        else if (run.requested) failRun(run, 'blocked')
       }
       context.addEventListener?.('statechange', run.onStateChange)
       if (typeof context.resume === 'function') {
@@ -615,24 +650,32 @@ export function createVoicePreview(options = {}) {
       return false
     }
 
+    if (!(await waitForPlayableContext(run, deadline))) {
+      if (activeRun !== run) return false
+      failRun(run, 'blocked')
+      return false
+    }
+    if (activeRun !== run) return false
+    if (clock.now() >= deadline) {
+      failRun(run, 'blocked')
+      return false
+    }
+
     const speech = outcome.speech ?? getSpeech()
-    run.requested = true
     let response
     try {
       if (!speech || typeof speech.synthesize !== 'function') {
         failRun(run, 'not-ready')
         return true
       }
+      run.requested = true
       // The fixed short sentence, saved voice settings, no draft overrides.
       response = speech.synthesize({ text: VOICE_TEST_TEXT }, run.ac.signal)
     } catch (error) {
       failFromError(run, error)
       return true
     }
-    if (run.contextError || run.resumeFailed) {
-      failRun(run, 'blocked')
-      return true
-    }
+    if (activeRun !== run || run.finished) return true
     run.firstTimer = clock.setTimeout(() => {
       run.firstTimer = null
       if (activeRun !== run || run.finished) return

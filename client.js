@@ -30,12 +30,6 @@ var FILLER_MIN_INTERVAL_MS = 25e3;
 var DEFAULT_MAX_TEXT = 600;
 var VOICE_TEST_TEXT = "你好，这是一段语音测试。";
 var VOICE_TEST_TIMEOUT_MS = 15e3;
-var CREDENTIAL_REFS = {
-  deepseekApiKey: "DEEPSEEK_API_KEY",
-  speechApiKey: "SPEECH_API_KEY",
-  speechAppId: "SPEECH_APP_ID",
-  speechAccessToken: "SPEECH_ACCESS_TOKEN"
-};
 
 // src/bus.js
 var BUS = BUS_EVENTS;
@@ -19083,7 +19077,7 @@ function createVoicePreview(options = {}) {
       return;
     }
     const audio = chunk.audio;
-    if (audio === "" || audio === void 0 || audio === null) return;
+    if (audio === "") return;
     if (typeof audio !== "string") {
       failRun(run, "decode");
       return;
@@ -19243,6 +19237,31 @@ function createVoicePreview(options = {}) {
     if (run.lastEnded) settleCompleted(run);
     else armEndTimer(run);
   }
+  async function waitForPlayableContext(run, deadline) {
+    if (activeRun !== run || run.finished) return false;
+    if (!run.context || run.contextError || run.resumeFailed) return false;
+    if (run.context.state === "running") return true;
+    if (!run.resume) return false;
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = clock.setTimeout(() => resolve("timeout"), Math.max(0, deadline - clock.now()));
+    });
+    try {
+      const outcome = await Promise.race([
+        run.resume.then(() => "resolved", () => "rejected"),
+        timeout
+      ]);
+      if (activeRun !== run || run.finished) return false;
+      if (outcome === "rejected") {
+        run.resumeFailed = true;
+        return false;
+      }
+      if (outcome === "timeout") return false;
+      return run.resumeFailed !== true && run.context?.state === "running";
+    } finally {
+      clearTimer(timer);
+    }
+  }
   async function start2() {
     if (disposed || state.callActive || activeRun !== null) return false;
     if (state.phase === "idle" && state.load !== "ready") return false;
@@ -19289,8 +19308,9 @@ function createVoicePreview(options = {}) {
       if (run.gain?.gain) run.gain.gain.value = 1;
       run.gain.connect(context.destination);
       run.onStateChange = () => {
-        if (activeRun !== run || run.finished) return;
-        if (run.started && context.state !== "running") failRun(run, "interrupted");
+        if (activeRun !== run || run.finished || context.state === "running") return;
+        if (run.started) failRun(run, "interrupted");
+        else if (run.requested) failRun(run, "blocked");
       };
       context.addEventListener?.("statechange", run.onStateChange);
       if (typeof context.resume === "function") {
@@ -19327,23 +19347,30 @@ function createVoicePreview(options = {}) {
       emit({ phase: "idle", runProvider: "", reason: "" });
       return false;
     }
+    if (!await waitForPlayableContext(run, deadline)) {
+      if (activeRun !== run) return false;
+      failRun(run, "blocked");
+      return false;
+    }
+    if (activeRun !== run) return false;
+    if (clock.now() >= deadline) {
+      failRun(run, "blocked");
+      return false;
+    }
     const speech = outcome.speech ?? getSpeech();
-    run.requested = true;
     let response;
     try {
       if (!speech || typeof speech.synthesize !== "function") {
         failRun(run, "not-ready");
         return true;
       }
+      run.requested = true;
       response = speech.synthesize({ text: VOICE_TEST_TEXT }, run.ac.signal);
     } catch (error51) {
       failFromError(run, error51);
       return true;
     }
-    if (run.contextError || run.resumeFailed) {
-      failRun(run, "blocked");
-      return true;
-    }
+    if (activeRun !== run || run.finished) return true;
     run.firstTimer = clock.setTimeout(() => {
       run.firstTimer = null;
       if (activeRun !== run || run.finished) return;
@@ -19601,6 +19628,12 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       }
       if (resetProviders) setProviders(saved ?? defaults);
     };
+    const adoptSavedFormBaseline = () => {
+      const form = formRef.current;
+      if (!form?.getSnapshot) return;
+      const formSnapshot = form.getSnapshot();
+      if (formSnapshot) setFormState(formSnapshot);
+    };
     React.useEffect(() => {
       let alive = true;
       const unsubscribe = preview.subscribe(() => {
@@ -19625,6 +19658,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
     const credentials = snapshot.credentials;
     const deepseek = credentials === null ? null : credentials.deepseekApiKey?.configured === true;
     const apiKeyConfigured = credentials?.apiKey?.configured === true;
+    const deepseekCredentialRef = typeof catalog?.credentialRefs?.deepseekApiKey === "string" && catalog.credentialRefs.deepseekApiKey.trim() !== "" ? catalog.credentialRefs.deepseekApiKey : "";
     const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? "";
     const synthesisDirty = savedTtsProvider !== "" && providers.ttsProvider !== savedTtsProvider || Boolean(draft.apiKey || draft.appId || draft.accessToken);
     synthesisDirtyRef.current = synthesisDirty;
@@ -19640,6 +19674,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
       const savedDraft = { apiKey: "", appId: "", accessToken: "" };
       let total = 0;
       const failedKeys = [];
+      let providerSaved = false;
       try {
         const remote = ctx.remote;
         const refs = catalog?.credentialRefs;
@@ -19678,6 +19713,7 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             try {
               const accepted = await formRef.current.update({ ...formValue, ...chosen });
               if (!accepted) failures.push(t("厂商", "provider"));
+              else providerSaved = true;
             } catch {
               failures.push(t("厂商", "provider"));
             }
@@ -19694,7 +19730,11 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
         }
         if (invalidatingPreview) preview.clearResult();
         await preview.refresh();
-        if (failures.length === 0) adoptSavedForm(preview.getSnapshot(), true);
+        const refreshed = preview.getSnapshot();
+        if (providerSaved || failures.length === 0) {
+          if (refreshed?.catalog) adoptSavedForm(refreshed, false);
+          else if (providerSaved) adoptSavedFormBaseline();
+        }
         const result = { ok: failures.length === 0, total, failures };
         props.onSaved?.(result);
         return result;
@@ -19868,19 +19908,29 @@ function createSpeechCard({ h, React, ctx, remoteService: remoteService2, speech
             h("a", {
               className: "sp-link",
               href: "#",
-              title: t("Harness 设置 → 凭据 → DEEPSEEK_API_KEY", "Harness settings → Credentials → DEEPSEEK_API_KEY"),
+              title: deepseekCredentialRef ? t(
+                `Harness 设置 → 凭据 → ${deepseekCredentialRef}`,
+                `Harness settings → Credentials → ${deepseekCredentialRef}`
+              ) : t("Harness 设置 → 凭据", "Harness settings → Credentials"),
               onClick: (event) => {
                 event.preventDefault();
-                try {
-                  void globalThis.navigator?.clipboard?.writeText?.(CREDENTIAL_REFS.deepseekApiKey);
+                if (deepseekCredentialRef === "") {
                   props.onHint?.(t(
-                    `已复制 ${CREDENTIAL_REFS.deepseekApiKey}，去 Harness 设置 → 凭据粘贴。`,
-                    `Copied ${CREDENTIAL_REFS.deepseekApiKey}; paste it under Harness settings → Credentials.`
+                    "去 Harness 设置 → 凭据查看 DeepSeek 凭据。",
+                    "Open Harness settings → Credentials to find the DeepSeek credential."
+                  ));
+                  return;
+                }
+                try {
+                  void globalThis.navigator?.clipboard?.writeText?.(deepseekCredentialRef);
+                  props.onHint?.(t(
+                    `已复制 ${deepseekCredentialRef}，去 Harness 设置 → 凭据粘贴。`,
+                    `Copied ${deepseekCredentialRef}; paste it under Harness settings → Credentials.`
                   ));
                 } catch {
                   props.onHint?.(t(
-                    `去 Harness 设置 → 凭据，填入 ${CREDENTIAL_REFS.deepseekApiKey}。`,
-                    `Open Harness settings → Credentials and fill ${CREDENTIAL_REFS.deepseekApiKey}.`
+                    `去 Harness 设置 → 凭据，填入 ${deepseekCredentialRef}。`,
+                    `Open Harness settings → Credentials and fill ${deepseekCredentialRef}.`
                   ));
                 }
               }

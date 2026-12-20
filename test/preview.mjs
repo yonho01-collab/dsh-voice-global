@@ -110,6 +110,8 @@ class FakeAudioContext {
   resume() {
     this.resumeCalls += 1
     if (this.resumeBehavior === 'reject') return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }))
+    if (this.resumeBehavior === 'hang') return new Promise(() => {})
+    if (this.resumeBehavior === 'stay-suspended') return Promise.resolve()
     if (this.resumeBehavior === 'defer') {
       return new Promise((resolve, reject) => { this.resumeGate = { resolve, reject } })
     }
@@ -257,7 +259,10 @@ function makeRig(options = {}) {
     getSpeech: () => speech,
     getCredentials: () => credentials,
     createAudioContext: () => {
+      if (options.contextCreate === 'throw') throw new Error('AudioContext unavailable')
       const context = new FakeAudioContext()
+      if (options.contextState) context.state = options.contextState
+      if (options.resumeBehavior) context.resumeBehavior = options.resumeBehavior
       contexts.push(context)
       return context
     },
@@ -435,63 +440,124 @@ function sameSamples(actual, expected) {
     'same latch settles S4 once when stream done arrives after the last ended')
 }
 
-// ================================= S2 provider label + deferred context resume
+// ================================= S2 provider label + pending resume handshake
 {
-  const rig = makeRig({ provider: 'doubao', configured: ['SPEECH_API_KEY'] })
-  await rig.preview.refresh()
-  const ctxRef = rig.contexts
-  // Replace the next context's resume() with a deferred handshake.
-  const preview = rig.preview
-  // Make the first context suspended until the deferred resume is released.
-  const originalCreate = () => {
-    const context = new FakeAudioContext()
-    context.state = 'suspended'
-    context.resumeBehavior = 'defer'
-    ctxRef.push(context)
-    return context
-  }
-  // We cannot swap the factory after creation; build a dedicated rig instead.
-  const rig2 = makeRig({ provider: 'doubao', configured: ['SPEECH_API_KEY'] })
-  await rig2.preview.refresh()
-  // The factory in makeRig created running contexts; test the "defer" contract
-  // with a new controller built inline (same fake classes).
-  const contexts = []
-  const clock = makeClock()
-  const p2 = createVoicePreview({
-    getSpeech: () => rig2.speech,
-    getCredentials: () => rig2.credentials,
-    clock,
-    createAudioContext: () => {
-      const context = new FakeAudioContext()
-      context.state = 'suspended'
-      context.resumeBehavior = 'defer'
-      contexts.push(context)
-      return context
-    },
+  // A running context with a still-pending resume handshake is already
+  // playable; a provider-bearing chunk may arrive while source.start waits
+  // for that handshake, so S2 can show the real provider without guessing.
+  const rig = makeRig({
+    provider: 'doubao', configured: ['SPEECH_API_KEY'],
+    contextState: 'running', resumeBehavior: 'defer',
   })
-  await p2.refresh()
-  await p2.start()
+  await rig.preview.refresh()
+  await rig.preview.start()
   await tick()
-  const context = contexts[0]
-  const stream = rig2.streams.at(-1)
+  const context = rig.contexts[0]
+  const stream = rig.streams.at(-1)
   stream.push({ audio: RATE_24.blocks[0], sampleRate: 24000, provider: 'doubao' })
   await tick()
-  let snapshot = p2.getSnapshot()
+  let snapshot = rig.preview.getSnapshot()
   check(snapshot.phase === 'preparing' && snapshot.runProvider === 'doubao',
     'S2: a provider-bearing chunk before start stays preparing, but can show its actual provider',
     snapshot)
-  check(context.sources.length === 0, 'no source.start happens while AudioContext is not running')
-  context.state = 'running'
+  check(context.sources.length === 0, 'no source.start happens while the resume handshake is pending')
   context.resumeGate.resolve()
   await tick()
-  snapshot = p2.getSnapshot()
+  snapshot = rig.preview.getSnapshot()
   check(snapshot.phase === 'playing' && context.sources.length === 1,
     'S3: only a running context + successful source.start enters playing')
   stream.end()
   await tick()
   context.sources[0].onended()
   await tick()
-  check(p2.getSnapshot().phase === 'done', 'deferred-resume preview completes normally')
+  check(rig.preview.getSnapshot().phase === 'done', 'deferred-resume preview completes normally')
+}
+
+// ==================== confirm playable before spending a synthesis request
+{
+  const created = makeRig({
+    provider: 'doubao', configured: ['SPEECH_API_KEY'], contextCreate: 'throw',
+  })
+  await created.preview.refresh()
+  const started = await created.preview.start()
+  await tick()
+  let snapshot = created.preview.getSnapshot()
+  check(started === false && snapshot.phase === 'failed' && snapshot.reason === 'blocked',
+    'a failed AudioContext construction is S5 blocked, not a credential error', snapshot)
+  check(created.calls.synthesize === 0 && created.contexts.length === 0,
+    'no synthesize request is sent when AudioContext creation fails', created.calls)
+
+  const rejected = makeRig({
+    provider: 'doubao', configured: ['SPEECH_API_KEY'],
+    contextState: 'suspended', resumeBehavior: 'reject',
+  })
+  await rejected.preview.refresh()
+  const rejectedStart = await rejected.preview.start()
+  await tick()
+  snapshot = rejected.preview.getSnapshot()
+  check(rejectedStart === false && snapshot.phase === 'failed' && snapshot.reason === 'blocked',
+    'a rejected resume is S5 blocked, not a credential error', snapshot)
+  check(rejected.calls.synthesize === 0 && rejected.contexts[0].closeCalls === 1,
+    'a rejected resume sends no synthesize request and closes its context', rejected.calls)
+
+  const stayed = makeRig({
+    provider: 'doubao', configured: ['SPEECH_API_KEY'],
+    contextState: 'suspended', resumeBehavior: 'stay-suspended',
+  })
+  await stayed.preview.refresh()
+  const stayedStart = await stayed.preview.start()
+  await tick()
+  snapshot = stayed.preview.getSnapshot()
+  check(stayedStart === false && snapshot.phase === 'failed' && snapshot.reason === 'blocked',
+    'a resume that resolves while the context is still not running is S5 blocked', snapshot)
+  check(stayed.calls.synthesize === 0 && stayed.contexts[0].closeCalls === 1,
+    'a non-running context sends no synthesize request', stayed.calls)
+
+  const hangingOptions = {
+    provider: 'doubao', configured: ['SPEECH_API_KEY'],
+    contextState: 'suspended', resumeBehavior: 'hang', timeoutMs: 500,
+  }
+  const hanging = makeRig(hangingOptions)
+  await hanging.preview.refresh()
+  let pending = hanging.preview.start()
+  await tick()
+  check(hanging.calls.synthesize === 0, 'a hanging resume has not sent synthesize before its deadline')
+  hanging.clock.advance(500)
+  const hangingStart = await pending
+  await tick()
+  snapshot = hanging.preview.getSnapshot()
+  check(hangingStart === false && snapshot.phase === 'failed' && snapshot.reason === 'blocked',
+    'a resume timeout is S5 blocked and retryable', snapshot)
+  check(hanging.calls.synthesize === 0 && hanging.contexts[0].closeCalls === 1,
+    'a resume timeout sends no synthesize request and closes its context', hanging.calls)
+
+  hangingOptions.resumeBehavior = 'run'
+  hangingOptions.contextState = 'running'
+  const retry = await hanging.preview.start()
+  await tick()
+  check(retry === true && hanging.calls.synthesize === 1
+    && hanging.preview.getSnapshot().phase === 'preparing',
+  'retrying after a blocked context can synthesize once the next context is playable',
+  { snapshot: hanging.preview.getSnapshot(), calls: hanging.calls })
+
+  const cancelledOptions = {
+    provider: 'doubao', configured: ['SPEECH_API_KEY'],
+    contextState: 'suspended', resumeBehavior: 'defer',
+  }
+  const cancelled = makeRig(cancelledOptions)
+  await cancelled.preview.refresh()
+  pending = cancelled.preview.start()
+  await tick()
+  const cancelContext = cancelled.contexts[0]
+  check(cancelled.calls.synthesize === 0 && cancelContext.resumeGate !== null,
+    'a cancelled run waits on resume before calling synthesize')
+  cancelled.preview.cancelRun()
+  cancelContext.resumeGate.resolve()
+  await pending
+  await tick()
+  check(cancelled.calls.synthesize === 0 && cancelled.preview.getSnapshot().phase === 'idle',
+    'a late resume after cancel never sends synthesize or revives the run',
+    { calls: cancelled.calls, snapshot: cancelled.preview.getSnapshot() })
 }
 
 // ===================================================== invalid audio → S5
@@ -502,6 +568,9 @@ function sameSamples(actual, expected) {
     ['zero sample rate', { audio: RATE_24.blocks[0], sampleRate: 0 }],
     ['non-finite sample rate', { audio: RATE_24.blocks[0], sampleRate: null }],
     ['non-string audio', { audio: 123, sampleRate: 24000 }],
+    ['null audio', { audio: null, sampleRate: 24000 }],
+    ['undefined audio', { audio: undefined, sampleRate: 24000 }],
+    ['missing audio', { sampleRate: 24000 }],
   ]) {
     const rig = makeRig({ provider: 'doubao', configured: ['SPEECH_API_KEY'] })
     await rig.preview.refresh()
@@ -514,6 +583,20 @@ function sameSamples(actual, expected) {
       `invalid chunk → S5 decode: ${label}`, snapshot)
     check(rig.contexts[0].closeCalls === 1, `invalid chunk closes the private context: ${label}`)
   }
+
+  const nullThenValid = makeRig({ provider: 'doubao', configured: ['SPEECH_API_KEY'] })
+  await nullThenValid.preview.refresh()
+  await nullThenValid.preview.start()
+  await tick()
+  nullThenValid.streams[0].push({ audio: null, sampleRate: 24000, provider: 'doubao' })
+  await tick()
+  nullThenValid.streams[0].push({ audio: RATE_24.blocks[0], sampleRate: 24000, provider: 'doubao' })
+  nullThenValid.streams[0].end()
+  await tick()
+  const nullThenValidSnap = nullThenValid.preview.getSnapshot()
+  check(nullThenValidSnap.phase === 'failed' && nullThenValidSnap.reason === 'decode'
+    && nullThenValid.contexts[0].buffers.length === 0,
+  'a null-audio item fails before a following valid block can play', nullThenValidSnap)
 
   const empty = makeRig({ provider: 'doubao', configured: ['SPEECH_API_KEY'] })
   await empty.preview.refresh()

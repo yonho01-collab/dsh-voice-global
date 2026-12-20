@@ -2,11 +2,12 @@
  *
  * It mounts the REAL client.js factory and the REAL React code. The speech
  * service, credential store, call observer and AudioContext clock are fakes.
- * Synthesis is driven by the fixed PCM16 fixture. Chromium's AudioContext
- * clock is frozen in this environment, so playback (still the production
- * createGain/createBuffer/copyToChannel/createBufferSource/start/stop/close
- * path) runs against an explicitly advanced test clock. That is simulated
- * output, not an output capture and not evidence of physical audibility.
+ * Synthesis is driven by the fixed PCM16 fixture. This state suite advances
+ * an explicit test clock so start/ended transitions are deterministic; it
+ * still runs the production createGain/createBuffer/copyToChannel/
+ * createBufferSource/start/stop/close path. That is simulated output, not an
+ * output capture and not evidence of physical audibility. A separate suite
+ * (voice-preview-real-audio.mjs) runs the browser's real, muted AudioContext.
  */
 (function () {
   'use strict'
@@ -73,7 +74,10 @@
 
     class DeterministicAudioContext {
       constructor() {
-        this.state = 'suspended'
+        if (H.audioScenario?.create === 'throw') {
+          throw new Error('synthetic AudioContext construction failure')
+        }
+        this.state = H.audioScenario?.initialState ?? 'suspended'
         this.currentTime = H.audioNow
         this.destination = { kind: 'destination' }
         this.listeners = new Map()
@@ -99,6 +103,15 @@
 
       async resume() {
         stats.resumes += 1
+        if (H.audioScenario?.resume === 'reject') {
+          throw new Error('synthetic AudioContext resume rejection')
+        }
+        if (H.audioScenario?.resume === 'hang') {
+          return new Promise(() => {})
+        }
+        if (H.audioScenario?.resume === 'stay-suspended') {
+          return
+        }
         if (H.deferAudioResume) {
           await new Promise(resolve => H.resumeWaiters.push(resolve))
         }
@@ -207,6 +220,11 @@
     H.audioSources = []
     H.deferAudioResume = false
     H.resumeWaiters = []
+    H.audioScenario = null
+  }
+
+  H.setAudioScenario = function setAudioScenario(scenario) {
+    H.audioScenario = scenario ?? null
   }
 
   H.setDeferAudioResume = function setDeferAudioResume(value) {
@@ -337,6 +355,8 @@
         aborts: 0,
         returns: 0,
         credentialSet: 0,
+        credentialSetAttempts: 0,
+        credentialFailures: [],
         setRefs: [],
         updateValues: [],
       },
@@ -356,6 +376,8 @@
     const refsFor = () => {
       const refs = { ...DEFAULT_REFS }
       if (rt.catalogMode === 'missing-deepseek') delete refs.deepseekApiKey
+      if (rt.options.deepseekRef === null) delete refs.deepseekApiKey
+      else if (typeof rt.options.deepseekRef === 'string') refs.deepseekApiKey = rt.options.deepseekRef
       return refs
     }
     const speech = {
@@ -426,6 +448,12 @@
         }
       },
       async set(ref) {
+        rt.calls.credentialSetAttempts += 1
+        if (Array.isArray(rt.options.credentialSetFailures)
+          && rt.options.credentialSetFailures.includes(ref)) {
+          rt.calls.credentialFailures.push(ref)
+          throw new Error('synthetic credential write failure')
+        }
         rt.calls.credentialSet += 1
         rt.calls.setRefs.push(ref)
         rt.credentialStore.add(ref)
@@ -438,6 +466,8 @@
           update: async next => {
             rt.calls.update += 1
             rt.calls.updateValues.push({ ...next })
+            if (rt.options.updateMode === 'reject') return false
+            if (rt.options.updateMode === 'throw') throw new Error('synthetic form update failure')
             Object.assign(rt.formValue, next)
             return true
           },
@@ -454,6 +484,7 @@
     const rt = makeRuntime(options)
     H.rt = rt
     const { forms, remote } = makeMocks(rt)
+    rt.remote = remote
     const host = document.createElement('div')
     host.id = 'vg-preview-host'
     host.style.width = `${options.width ?? 610}px`
@@ -538,6 +569,8 @@
       aborts: rt.calls.aborts,
       returns: rt.calls.returns,
       credentialSet: rt.calls.credentialSet,
+      credentialSetAttempts: rt.calls.credentialSetAttempts,
+      credentialFailures: [...rt.calls.credentialFailures],
       setRefs: [...rt.calls.setRefs],
       updateValues: rt.calls.updateValues.map(value => ({ ...value })),
       formValue: { ...rt.formValue },
@@ -647,6 +680,7 @@
     const rt = makeRuntime(options)
     H.rt = rt
     const { forms, remote } = makeMocks(rt)
+    rt.remote = remote
     const host = document.createElement('div')
     host.id = 'vg-preview-host'
     host.className = 'vg-set'

@@ -391,6 +391,237 @@ const finishStream = async () => {
     { calls: await calls(), audio: await audio() })
 }
 
+// ---------------- G976 P1: partial save keeps the accepted provider baseline
+{
+  await mount({ width: 610, credentialSetFailures: ['SPEECH_API_KEY'] })
+  await clickPreview(20)
+  await page.evaluate(() => window.__vgPreviewHarness.pushBlock(0))
+  await waitKind('playing', 1500)
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential('bad-key-not-real'))
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const partial = await dom()
+  let c = await calls()
+  check(partial.kind === 'idle'
+    && partial.statusText === '尚未试听 · 当前生效服务商：豆包'
+    && partial.notice.includes('已保存的配置（豆包）'),
+  'G976 P1: provider success + credential failure shows S1 with the accepted 豆包 provider',
+  partial)
+  check(partial.headerState === 'dirty' && partial.headerText === '未保存的改动 1 项'
+    && c.credentialSet === 0 && c.credentialSetAttempts === 1,
+  'G976 P1: the remaining dirty count is the one failed credential, not the saved provider',
+  { dom: partial, calls: c })
+  check(c.update === 1 && c.formValue.ttsProvider === 'doubao' && c.synthesize === 1,
+    'G976 P1: the provider update was accepted once and the old in-flight run was cancelled',
+    c)
+  check(await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === 'bad-key-not-real',
+    'G976 P1: the failed credential draft stays for retry')
+
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential(''))
+  const cleared = await dom()
+  c = await calls()
+  check(cleared.headerState === 'partial'
+    && cleared.headerText === '已保存 1/2：豆包 API Key未生效'
+    && cleared.notice === ''
+    && cleared.statusText === '尚未试听 · 当前生效服务商：豆包',
+  'G976 P1: clearing the failed input leaves zero pending fields and an honest partial header',
+  cleared)
+  check(c.update === 1 && cleared.buttonDisabled === false,
+    'G976 P1: clearing the failed draft does not resubmit the saved provider', c)
+
+  await page.evaluate(() => {
+    window.__vgPreviewHarness.rt.options.credentialSetFailures = []
+  })
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential('good-key-not-real'))
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const recovered = await dom()
+  c = await calls()
+  check(recovered.headerState === 'saved' && recovered.headerText === '已保存'
+    && recovered.notice === ''
+    && recovered.statusText === '尚未试听 · 当前生效服务商：豆包',
+  'G976 P1: retrying only the failed credential returns to a clean saved state', recovered)
+  check(c.update === 1 && c.credentialSet === 1 && c.credentialSetAttempts === 2,
+    'G976 P1: the retry writes the credential without updating the already saved provider', c)
+
+  // Opposite path: the credential write succeeds but the provider update rejects.
+  await mount({ width: 610, updateMode: 'reject' })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential('good-key-not-real'))
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const providerRejected = await dom()
+  c = await calls()
+  check(providerRejected.kind === 'idle'
+    && providerRejected.statusText === '尚未试听 · 当前生效服务商：DeepSeek'
+    && providerRejected.notice.includes('已保存的配置（DeepSeek）')
+    && providerRejected.headerText === '未保存的改动 1 项',
+  'G976 P1 opposite: a rejected provider update keeps the saved DeepSeek baseline and one dirty draft',
+  providerRejected)
+  check(c.update === 1 && c.formValue.ttsProvider === 'deepseek'
+    && c.credentialSet === 1 && c.credentialSetAttempts === 1,
+  'G976 P1 opposite: the successful credential is cleared but the rejected provider is not adopted',
+  c)
+  check(await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === '',
+    'G976 P1 opposite: a successful credential draft is cleared even when the provider update fails')
+
+  await page.evaluate(() => { window.__vgPreviewHarness.rt.options.updateMode = 'ok' })
+  await page.evaluate(() => window.__vgPreviewHarness.clickSave())
+  const retriedProvider = await dom()
+  c = await calls()
+  check(retriedProvider.headerState === 'saved' && retriedProvider.headerText === '已保存'
+    && retriedProvider.notice === ''
+    && retriedProvider.statusText === '尚未试听 · 当前生效服务商：豆包',
+  'G976 P1 opposite: retrying the rejected provider update saves it once', retriedProvider)
+  check(c.update === 2 && c.credentialSet === 1,
+    'G976 P1 opposite: only the provider was retried; the credential was not written again', c)
+}
+
+// ------------------------- G976 P2: DeepSeek guidance uses the catalog ref
+{
+  await mount({
+    width: 610,
+    deepseekRef: 'TEAM_DEEPSEEK_KEY',
+    configured: ['TEAM_DEEPSEEK_KEY', 'SPEECH_API_KEY'],
+  })
+  await page.evaluate(() => {
+    window.__copied = null
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async text => { window.__copied = text } },
+      })
+    } catch { /* about:blank may not allow replacing it */ }
+  })
+  const setupLink = page.locator('a.sp-link').filter({ hasText: '去设置' }).first()
+  const customTitle = await setupLink.getAttribute('title')
+  await setupLink.click()
+  await page.waitForTimeout(80)
+  const customHint = await page.evaluate(() => ({
+    hint: document.querySelector('.sp-hint')?.innerText ?? '',
+    copied: window.__copied,
+  }))
+  check(customTitle.includes('TEAM_DEEPSEEK_KEY')
+    && !customTitle.includes('DEEPSEEK_API_KEY')
+    && customHint.copied === 'TEAM_DEEPSEEK_KEY'
+    && customHint.hint.includes('TEAM_DEEPSEEK_KEY')
+    && !customHint.hint.includes('DEEPSEEK_API_KEY'),
+  'G976 P2: the DeepSeek settings link/copy hint uses the catalog credential ref, not the constant',
+  { customTitle, customHint })
+
+  await mount({ width: 610, deepseekRef: null, configured: ['SPEECH_API_KEY'] })
+  await page.evaluate(() => {
+    window.__copied = null
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async text => { window.__copied = text } },
+      })
+    } catch { /* about:blank may not allow replacing it */ }
+  })
+  const unknownLink = page.locator('a.sp-link').filter({ hasText: '去设置' }).first()
+  const unknownTitle = await unknownLink.getAttribute('title')
+  await unknownLink.click()
+  await page.waitForTimeout(80)
+  const unknownHint = await page.evaluate(() => ({
+    hint: document.querySelector('.sp-hint')?.innerText ?? '',
+    copied: window.__copied,
+  }))
+  check(!unknownTitle.includes('DEEPSEEK_API_KEY')
+    && unknownHint.copied === null
+    && !unknownHint.hint.includes('DEEPSEEK_API_KEY')
+    && unknownHint.hint.includes('Harness 设置 → 凭据'),
+  'G976 P2: without a catalog ref the guidance invents no credential name and copies nothing',
+  { unknownTitle, unknownHint })
+}
+
+// ---------------- G976 P1: a provider draft created during save is not overwritten
+{
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('豆包'))
+  await page.evaluate(() => window.__vgPreviewHarness.setCredential('during-save-key'))
+  await page.evaluate(() => {
+    const H = window.__vgPreviewHarness
+    window.__setGate = { started: false, resolve: null }
+    H.rt.remote.credentials.set = ref => new Promise(resolve => {
+      window.__setGate.started = true
+      window.__setGate.resolve = () => {
+        H.rt.credentialStore.add(ref)
+        resolve()
+      }
+    })
+  })
+  await page.evaluate(() => document.querySelector('.sp-save .sp-btn').click())
+  await page.waitForFunction(() => window.__setGate?.started === true, null, { timeout: 2000 })
+  await page.evaluate(() => window.__vgPreviewHarness.setTtsProvider('DeepSeek'))
+  await page.evaluate(() => window.__setGate.resolve())
+  await page.waitForFunction(() => {
+    const button = document.querySelector('.sp-save .sp-btn')
+    return button && !button.disabled
+  }, null, { timeout: 2000 })
+  await page.waitForTimeout(80)
+  // The page's post-save 已保存 note is short-lived by design; wait for it to
+  // clear before asserting the persistent dirty-count text.
+  await page.waitForTimeout(1700)
+
+  const draft = await dom()
+  const c = await calls()
+  const chosen = await page.evaluate(() => {
+    const group = [...document.querySelectorAll('.sp-seg')]
+      .find(node => node.getAttribute('aria-label') === '合成')
+    return group?.querySelector('button[aria-pressed="true"]')?.innerText ?? ''
+  })
+  check(draft.statusText === '尚未试听 · 当前生效服务商：豆包'
+    && draft.notice.includes('已保存的配置（豆包）')
+    && draft.headerState === 'dirty' && draft.headerText === '未保存的改动 1 项',
+  'G976 P1: a DeepSeek draft made while saving is preserved against the accepted 豆包 baseline',
+  draft)
+  check(chosen === 'DeepSeek' && c.update === 1 && c.formValue.ttsProvider === 'doubao'
+    && await page.evaluate(() => window.__vgPreviewHarness.credentialInputValue()) === '',
+  'G976 P1: the in-flight save commits only what it sent; the later DeepSeek draft stays unsaved',
+  { chosen, calls: c })
+}
+
+// -------------------- G976 P2: local playback failure before any synthesize
+{
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setAudioScenario({ create: 'throw' }))
+  await page.evaluate(() => window.__vgPreviewHarness.clickPreview(40))
+  const createdFail = await waitKind('fail', 1500)
+  const createdDom = await dom()
+  let c = await calls()
+  let a = await audio()
+  check(createdFail && createdDom.statusText === '播放失败'
+    && createdDom.statusSub === '音频无法播放：系统阻止了播放。'
+    && createdDom.buttonText === '重试' && createdDom.buttonDisabled === false,
+  'G976 P2: a failed AudioContext construction shows a retryable local playback error', createdDom)
+  check(c.synthesize === 0 && c.requests.length === 0 && a.contexts === 0,
+    'G976 P2: a failed AudioContext construction sends zero synthesize requests', { calls: c, audio: a })
+  check(!createdDom.statusSub.includes('凭据'),
+    'G976 P2: the blocked message never points at credentials')
+
+  await page.evaluate(() => window.__vgPreviewHarness.setAudioScenario(null))
+  const createdRetry = await clickPreview(30)
+  check(createdRetry.kind === 'preparing' && (await calls()).synthesize === 1,
+    'G976 P2: retrying after clearing the local failure synthesizes once')
+  await page.evaluate(() => window.__vgPreviewHarness.pushBlock(0))
+  await waitKind('playing', 1500)
+  const createdDone = await finishStream()
+  check(createdDone.done && createdDone.dom.statusText === '已播放完成 · 服务商：DeepSeek',
+    'G976 P2: the retry after a local failure completes normally', createdDone.dom)
+
+  await mount({ width: 610 })
+  await page.evaluate(() => window.__vgPreviewHarness.setAudioScenario({ resume: 'reject' }))
+  await page.evaluate(() => window.__vgPreviewHarness.clickPreview(40))
+  const rejectedFail = await waitKind('fail', 1500)
+  const rejectedDom = await dom()
+  c = await calls()
+  a = await audio()
+  check(rejectedFail && rejectedDom.statusSub === '音频无法播放：系统阻止了播放。'
+    && rejectedDom.buttonText === '重试' && rejectedDom.buttonDisabled === false,
+  'G976 P2: a rejected AudioContext resume shows a retryable local playback error', rejectedDom)
+  check(c.synthesize === 0 && a.contexts === 1 && a.closes === 1,
+    'G976 P2: a rejected resume sends zero synthesize requests and closes its context', { calls: c, audio: a })
+}
+
 // --------------------------- narrow (<=400px) long rejection reason
 {
   await page.setViewportSize({ width: 360, height: 800 })

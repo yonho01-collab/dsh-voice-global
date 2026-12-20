@@ -3,7 +3,6 @@
  * providers/credentials it depends on.
  */
 import { t } from '../../../shared/i18n.js'
-import { CREDENTIAL_REFS } from '../../../shared/constants.js'
 import { createVoicePreview, failureReasonText, providerName } from '../../../speech/preview.js'
 
 /**
@@ -200,6 +199,18 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           if (resetProviders) setProviders(saved ?? defaults)
         }
 
+        /**
+         * Re-read the saved form snapshot after a provider update the Host
+         * accepted. Keep providers/draft state untouched: anything typed or
+         * toggled while the save was in flight is still a local draft.
+         */
+        const adoptSavedFormBaseline = () => {
+          const form = formRef.current
+          if (!form?.getSnapshot) return
+          const formSnapshot = form.getSnapshot()
+          if (formSnapshot) setFormState(formSnapshot)
+        }
+
         React.useEffect(() => {
           let alive = true
           const unsubscribe = preview.subscribe(() => {
@@ -226,6 +237,10 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
         const credentials = snapshot.credentials
         const deepseek = credentials === null ? null : credentials.deepseekApiKey?.configured === true
         const apiKeyConfigured = credentials?.apiKey?.configured === true
+        const deepseekCredentialRef = typeof catalog?.credentialRefs?.deepseekApiKey === 'string'
+          && catalog.credentialRefs.deepseekApiKey.trim() !== ''
+          ? catalog.credentialRefs.deepseekApiKey
+          : ''
         const savedTtsProvider = formState?.value?.ttsProvider ?? snapshot.provider ?? ''
         const synthesisDirty = (savedTtsProvider !== '' && providers.ttsProvider !== savedTtsProvider)
           || Boolean(draft.apiKey || draft.appId || draft.accessToken)
@@ -243,6 +258,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
           const savedDraft = { apiKey: '', appId: '', accessToken: '' }
           let total = 0
           const failedKeys = []
+          let providerSaved = false
           try {
             const remote = ctx.remote
             const refs = catalog?.credentialRefs
@@ -286,6 +302,7 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                 try {
                   const accepted = await formRef.current.update({ ...formValue, ...chosen })
                   if (!accepted) failures.push(t('厂商', 'provider'))
+                  else providerSaved = true
                 } catch {
                   failures.push(t('厂商', 'provider'))
                 }
@@ -307,7 +324,11 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
             // for a newly saved provider would be a false endorsement.
             if (invalidatingPreview) preview.clearResult()
             await preview.refresh()
-            if (failures.length === 0) adoptSavedForm(preview.getSnapshot(), true)
+            const refreshed = preview.getSnapshot()
+            if (providerSaved || failures.length === 0) {
+              if (refreshed?.catalog) adoptSavedForm(refreshed, false)
+              else if (providerSaved) adoptSavedFormBaseline()
+            }
             const result = { ok: failures.length === 0, total, failures }
             props.onSaved?.(result)
             return result
@@ -430,17 +451,27 @@ export function createSpeechCard({ h, React, ctx, remoteService, speechOf }) {
                 h('a', {
                   className: 'sp-link',
                   href: '#',
-                  title: t('Harness 设置 → 凭据 → DEEPSEEK_API_KEY', 'Harness settings → Credentials → DEEPSEEK_API_KEY'),
+                  title: deepseekCredentialRef
+                    ? t(`Harness 设置 → 凭据 → ${deepseekCredentialRef}`,
+                      `Harness settings → Credentials → ${deepseekCredentialRef}`)
+                    : t('Harness 设置 → 凭据', 'Harness settings → Credentials'),
                   onClick: event => {
                     event.preventDefault()
-                    // No stable deep link into the Host credential UI: copy the ref and say where it goes.
+                    // No stable deep link into the Host credential UI. Copy only
+                    // the ref name the catalog actually reported; never invent
+                    // one when the read could not confirm it.
+                    if (deepseekCredentialRef === '') {
+                      props.onHint?.(t('去 Harness 设置 → 凭据查看 DeepSeek 凭据。',
+                        'Open Harness settings → Credentials to find the DeepSeek credential.'))
+                      return
+                    }
                     try {
-                      void globalThis.navigator?.clipboard?.writeText?.(CREDENTIAL_REFS.deepseekApiKey)
-                      props.onHint?.(t(`已复制 ${CREDENTIAL_REFS.deepseekApiKey}，去 Harness 设置 → 凭据粘贴。`,
-                        `Copied ${CREDENTIAL_REFS.deepseekApiKey}; paste it under Harness settings → Credentials.`))
+                      void globalThis.navigator?.clipboard?.writeText?.(deepseekCredentialRef)
+                      props.onHint?.(t(`已复制 ${deepseekCredentialRef}，去 Harness 设置 → 凭据粘贴。`,
+                        `Copied ${deepseekCredentialRef}; paste it under Harness settings → Credentials.`))
                     } catch {
-                      props.onHint?.(t(`去 Harness 设置 → 凭据，填入 ${CREDENTIAL_REFS.deepseekApiKey}。`,
-                        `Open Harness settings → Credentials and fill ${CREDENTIAL_REFS.deepseekApiKey}.`))
+                      props.onHint?.(t(`去 Harness 设置 → 凭据，填入 ${deepseekCredentialRef}。`,
+                        `Open Harness settings → Credentials and fill ${deepseekCredentialRef}.`))
                     }
                   },
                 }, t('去设置', 'Settings')))),
